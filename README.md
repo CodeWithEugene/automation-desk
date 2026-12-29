@@ -23,16 +23,11 @@ Use them as they are, adapt them, or call only the decision logic from Make, Zap
 
 Every automation has the same three stages, so you can replace the first or last one with your own tools and keep the logic.
 
-```mermaid
-flowchart LR
-    T([Schedule or webhook]) --> C[Collect<br/>Read from APIs, sheets and databases]
-    C --> D[Decide<br/>Validate the data and apply the rules]
-    D --> A{Approval<br/>needed?}
-    A -- Yes --> P[Ask a person]
-    A -- No --> X[Act<br/>Update systems, notify and log]
-    P -- Approved --> X
-    P -- Declined --> L[Take no action and record it]
-```
+| Stage | What happens |
+| --- | --- |
+| **1. Collect** | A schedule or webhook starts the run, which reads the data it needs from APIs, spreadsheets and databases. |
+| **2. Decide** | The data is validated and the rules are applied. This stage has no side effects, so it can be tested and reused on its own. |
+| **3. Act** | Systems are updated, people are notified and the result is logged. Sensitive steps wait for approval first. |
 
 ## Quick start
 
