@@ -11,9 +11,9 @@
         -40
       ],
       "parameters": {
-        "content": "## M-PESA paybill payments matched to invoices\nChecks each paybill payment against M-PESA's own transaction list, matches it to open QuickBooks invoices even when the account number is mistyped, books the sure ones and asks an accountant about the rest.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the table: CREATE TABLE mpesa_payments (trans_id text PRIMARY KEY, amount numeric NOT NULL, reference text, payer text, paid_at text NOT NULL, received_at timestamptz NOT NULL, status text NOT NULL, note text, qbo_id text).\n2. In the Daraja portal, go live with C2B and Pull Transactions. Register the webhook address as ConfirmationURL. Register the paybill once for pulling.\n3. Safaricom refuses addresses that contain words such as mpesa, safaricom or query. The path here avoids them.\n4. Connect the Daraja consumer key and secret as Basic Auth, and QuickBooks Online as OAuth2 with the accounting scope.\n5. Put the paybill, the QuickBooks company address, the ID of your M-PESA bank account and the Slack channel in Settings. In Python and Rust, MATCH_RULES holds the rules as JSON.\n6. Print \"Account number: your invoice number\" on every invoice. It is the cheapest improvement you can make.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "content": "## M-PESA paybill payments matched to invoices\nChecks each paybill payment against M-PESA's own transaction list, matches it to open QuickBooks invoices even when the account number is mistyped, books the sure ones and asks an accountant about the rest.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the table: CREATE TABLE mpesa_payments (trans_id text PRIMARY KEY, amount numeric NOT NULL, reference text, payer text, paid_at text NOT NULL, received_at timestamptz NOT NULL, status text NOT NULL, note text, qbo_id text).\n2. In the Daraja portal, go live with C2B and Pull Transactions. Register the webhook address as ConfirmationURL. Register the paybill once for pulling.\n3. Safaricom refuses addresses that contain words such as mpesa, safaricom or query. The path here avoids them.\n4. Connect the Daraja consumer key and secret as Basic Auth, and QuickBooks Online as OAuth2 with the accounting scope.\n5. Put the paybill, the QuickBooks company address, the ID of your M-PESA bank account and the Slack channel in Settings. In Python and Rust, MATCH_RULES holds the rules as JSON.\n6. Print \"Account number: your invoice number\" on every invoice. It is the cheapest improvement you can make.\n7. Check the Pull Transactions query in the sandbox. This flow sends POST, but a public copy of Safaricom's page also says GET. Safaricom does not publish the page size there, so if more payments can arrive in 48 hours than one answer returns, set pageSize to that number and check the portal when warned.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
         "width": 460,
-        "height": 599
+        "height": 645
       }
     },
     {
@@ -238,7 +238,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status) VALUES ($1, $2::numeric, $3, $4, $5, now(), 'new') ON CONFLICT (trans_id) DO NOTHING RETURNING trans_id",
+        "query": "WITH done AS (INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status) VALUES ($1, $2::numeric, $3, $4, $5, now(), 'new') ON CONFLICT (trans_id) DO NOTHING RETURNING trans_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.trans_id, $json.amount, $json.reference, $json.payer, $json.paid_at] }}"
         }
@@ -326,7 +326,8 @@
       "parameters": {
         "operation": "executeQuery",
         "query": "SELECT trans_id, amount::float8 AS amount, reference, payer, paid_at, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS received_at, status FROM mpesa_payments WHERE received_at > now() - interval '47 hours' ORDER BY paid_at"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "fda0bc81-02c7-5bfa-bf92-ba03a939259f",
@@ -368,7 +369,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "3e9680d5-7447-5ea5-9241-de8f22cdeb4d",
@@ -423,7 +425,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "a16a31ea-24ef-5b9e-ba56-ab9df2357ace",
@@ -451,6 +454,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "Phone numbers link a payer to a customer",
       "notesInFlow": true
     },
@@ -669,7 +673,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "query": "WITH done AS (INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.suggest.map((d) => d.row))] }}"
         }
@@ -771,11 +775,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "query": "WITH done AS (INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($('Match payments').first().json.suggest.map((d) => ({ ...d.row, status: 'suspense' })))] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "c53f4a26-4d4b-554f-91d0-4b7985829f34",
@@ -794,7 +799,8 @@
           "value": "={{ $('Settings').first().json.slackChannel }}"
         },
         "text": "=Not booked. Book these by hand once the payer is known: {{ $('Match payments').first().json.suggest.map((d) => d.transId).join(', ') }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "b2a9e28c-1e7f-513f-b392-6b7712cedcfd",
@@ -841,7 +847,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "query": "WITH done AS (INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify([{ ...$('Payments to book').item.json.row, status: 'settled', qbo_id: $json.Payment.Id }])] }}"
         }
@@ -908,7 +914,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "query": "WITH done AS (INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.close.map((d) => d.row))] }}"
         }

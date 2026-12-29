@@ -1,0 +1,70 @@
+title: Offboard a leaver and prove the accounts are closed
+summary: Takes a leaver from HR, lists what they hold, gets the plan approved, acts at the leaving time, then re-reads every system to confirm the access is gone.
+effort: L
+tags: [security, identity, offboarding, okta, google-workspace]
+problem: >
+  Offboarding is a checklist run by hand across the identity provider, mail, files, code hosting and hardware. A step gets
+  skipped, app tokens keep working after the account is suspended, files vanish with the mailbox, and nobody can show an
+  auditor when access ended. A resignation that was withdrawn can still be processed by a ticket raised weeks earlier.
+who: [IT operations, Security teams, People operations]
+bottlenecks:
+  - {before: IT finds out what the person had by asking around, after: "Accounts, apps, roles, owned keys and hardware are collected into one plan"}
+  - {before: Accounts are closed days early or days late, after: "The run waits for the leaving time; involuntary leavers are closed at once"}
+  - {before: Suspension leaves sessions and tokens alive, after: Sessions and OAuth tokens are revoked and both systems are read again}
+  - {before: Shared keys and documents have no owner afterwards, after: "Each owned item gets a named successor, and secrets are flagged for rotation"}
+trigger: {type: webhook, detail: "HR system posts {email, type: voluntary or involuntary, effectiveAt}."}
+inputs:
+  - {name: request, type: "{email, type, effectiveAt}", source: HR webhook, required: true}
+  - {name: hr, type: "leaver row or null", source: Leavers tab, required: true, notes: "email, status, type, effectiveAt, managerEmail, githubLogin"}
+  - {name: "okta, roles, apps", type: objects and arrays, source: Okta API, required: true}
+  - {name: "google, manager", type: objects, source: Google Admin SDK, required: true}
+  - {name: "owned, assets", type: arrays, source: Owned and Assets tabs, required: false}
+outputs:
+  - {name: status, type: ready or blocked, destination: Routing}
+  - {name: actions, type: object, destination: "Okta, Google and GitHub"}
+  - {name: manual, type: array, destination: Jira ticket}
+  - {name: successor, type: text, destination: Drive transfer}
+  - {name: message, type: text, destination: "Approver and audit tab"}
+steps:
+  - {name: Take the request, kind: trigger, detail: Checks the address domain and time format., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Cross-check HR, kind: decision, detail: The request must match a confirmed row in the leaver list., make: Google Sheets and Router, zapier: Google Sheets and Filter}
+  - {name: Inventory access, kind: fetch, detail: "Okta account, apps and admin roles, Google account, owned items and hardware.", make: "HTTP, Google Workspace", zapier: "Webhooks, Google Workspace"}
+  - {name: Plan, kind: logic, detail: "Chooses actions, a successor and manual tasks.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Approve, kind: human, detail: Privileged accounts go to a security approver., make: Slack, zapier: Slack}
+  - {name: Wait and re-check, kind: decision, detail: "At the leaving time the HR row is read again.", make: Sleep and Filter, zapier: Delay and Filter}
+  - {name: Close accounts, kind: action, detail: "Suspend, revoke, sign out, transfer Drive and remove from GitHub.", make: "HTTP, GitHub", zapier: "Webhooks, GitHub"}
+  - {name: Verify, kind: decision, detail: Reads Okta and Google again and reports what is still open., make: HTTP and Router, zapier: Webhooks and Paths}
+  - {name: Hand over and record, kind: store, detail: A ticket for manual work and an audit row for every outcome., make: "Jira, Google Sheets", zapier: "Jira, Google Sheets"}
+decision_rules:
+  - "No HR row, a status other than confirmed, or a different date or type than HR holds: block."
+  - "Any failed read of Okta or Google blocks. An unread account is not an absent one."
+  - "Involuntary runs at once; voluntary runs at effectiveAt."
+  - "An Okta admin role or Google admin flag sends approval to security."
+  - "Okta ACTIVE is suspended; any other live status is deactivated; SUSPENDED and DEPROVISIONED are left. Sessions are cleared unless deprovisioned."
+  - "Google is suspended if not already, signed out, and Drive moved to the manager. A suspended, missing or self-named manager is replaced by the fallback account."
+  - "Apps on the manual list, owned items and hardware become manual tasks. Keys, tokens and service accounts are flagged for rotation."
+failure_modes:
+  - {what: The resignation is withdrawn while the run waits, handling: The HR row is read again and nothing is changed}
+  - {what: An account call fails halfway, handling: "The run stops with an error. Rerunning is safe because closed accounts are detected and skipped"}
+  - {what: A system still shows the account active, handling: The report and ticket say NOT complete and the audit row says incomplete}
+  - {what: Apps without single sign-on or on the manual list, handling: "They are only covered if listed; review the list against your app inventory"}
+idempotency: Actions depend on the current state, so a second run skips suspended accounts. The Drive transfer and the follow-up ticket are repeated if the run is repeated.
+security: Nothing changes without approval. The HR webhook needs a header secret and every request is matched with the HR list. Okta and Google admin tokens are powerful, so give the workflow its own service accounts.
+limits: >
+  Covers Okta, Google Workspace and GitHub. It does not forward mail, remove Slack accounts or delete anything. The Drive transfer is asynchronous and its completion is not checked.
+  A long wait depends on the runtime staying up; the Python and Rust versions lose it on restart.
+  Okta says revoking sessions does not end sessions already created inside web or native apps.
+metrics: [Hours from leaving time to verified closure, Share of offboardings reported incomplete, Manual items still open after a week]
+setup:
+  - "Create a Google Sheet with tabs Leavers, Owned (owner, item, kind, successor), Assets (email, asset, tag) and Audit (email, outcome, detail, loggedAt)."
+  - "Create an Okta API token (value for the header: SSWS followed by the token), a Google service account with directory, security and data transfer scopes, and a GitHub org token."
+  - "Set domain, Okta URL, organisation, channels, manual app list and fallback account in Settings."
+  - "Call the Data Transfer applications list once and check that the Drive application is named Drive and Docs. Google's docs do not confirm that name, and the run stops at the transfer if it differs."
+  - "Have HR's system post to the webhook and keep the Leavers tab current."
+  - "Run it on a test account first and check each system by hand."
+sources:
+  - {title: "Okta API: revoke all user sessions", url: "https://developer.okta.com/docs/api/openapi/okta-management/management/tags/usersessions/other/revokeusersessions", note: "The oauthTokens flag is off by default"}
+  - {title: "Okta API: suspend a user", url: "https://developer.okta.com/docs/api/openapi/okta-management/management/tags/userlifecycle/other/suspenduser", note: Only active users can be suspended}
+  - {title: "Google Admin SDK: users.signOut", url: "https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/signOut", note: Ends web and device sessions}
+  - {title: "Google Data Transfer API: transfers", url: "https://developers.google.com/workspace/admin/data-transfer/reference/rest/v1/transfers", note: Ownership transfer fields}
+  - {title: "GitHub REST API: organisation members", url: "https://docs.github.com/en/rest/orgs/members", note: Removing a membership}

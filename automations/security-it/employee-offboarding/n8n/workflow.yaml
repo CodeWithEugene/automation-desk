@@ -1,0 +1,337 @@
+nodes:
+  - name: HR leaver webhook
+    section: 1. Take the request
+    type: webhook
+    params: {httpMethod: POST, path: hr-leaver, authentication: headerAuth, options: {}}
+    note: "{email, type, effectiveAt}"
+  - name: Settings
+    type: set
+    json:
+      companyDomain: example.com
+      oktaUrl: https://example.okta.com
+      githubOrg: example-org
+      sheetId: YOUR_SHEET_ID
+      hrChannel: "#people-ops"
+      itChannel: "#it-offboarding"
+      securityChannel: "#security"
+      manualApps: [Figma, Notion, Zoom]
+      fallbackOwner: it-archive@example.com
+      fallbackOwnerId: "100000000000000000000"
+      jiraProjectId: "10000"
+      jiraIssueTypeId: "10001"
+  - name: Check the request
+    type: code
+    code: |
+      const body = $('HR leaver webhook').first().json.body ?? {};
+      const { companyDomain } = $('Settings').first().json;
+      const email = String(body.email ?? '').trim().toLowerCase();
+      const type = String(body.type ?? '');
+      const effectiveAt = String(body.effectiveAt ?? '');
+      const ok = /^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(email) && email.split('@')[1] === companyDomain && ['voluntary', 'involuntary'].includes(type) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(effectiveAt);
+      return [{ json: { ok, email, type, effectiveAt, now: new Date().toISOString() } }];
+  - {name: "Usable request?", type: if, when: "$json.ok"}
+  - name: Reject the request
+    type: slack
+    after: "Usable request?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "=:warning: An offboarding request was refused. It needs a company address, type voluntary or involuntary, and effectiveAt like 2027-01-15T17:00:00Z."}
+  - name: Read HR record
+    section: 2. Find everything they hold
+    type: googleSheets
+    after: "Usable request?:true"
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Leavers}
+  - name: Find the leaver
+    type: code
+    note: One item, however many rows the sheet has
+    code: |
+      const email = $('Check the request').first().json.email;
+      const row = $input.all().map((i) => i.json).find((r) => String(r.email ?? '').toLowerCase() === email);
+      return [{ json: { managerEmail: String(row?.managerEmail ?? '').toLowerCase() || $('Settings').first().json.fallbackOwner } }];
+  - name: Okta account
+    type: httpRequest
+    after: Find the leaver
+    onError: continue
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - name: Okta applications
+    type: httpRequest
+    after: Okta account
+    onError: continue
+    always: true
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}/appLinks"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - name: Okta admin roles
+    type: httpRequest
+    after: Okta account
+    onError: continue
+    always: true
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ $('Okta account').first().json.id }}/roles"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - name: Google account
+    type: httpRequest
+    after: Find the leaver
+    onError: continue
+    params:
+      url: "=https://admin.googleapis.com/admin/directory/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      options: {}
+  - name: Manager account
+    type: httpRequest
+    after: Find the leaver
+    onError: continue
+    params:
+      url: "=https://admin.googleapis.com/admin/directory/v1/users/{{ encodeURIComponent($('Find the leaver').first().json.managerEmail) }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      options: {}
+  - name: Read owned items
+    type: googleSheets
+    after: "Usable request?:true"
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Owned}
+  - name: Read hardware
+    type: googleSheets
+    after: "Usable request?:true"
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Assets}
+  - name: Wait for the inventory
+    type: merge
+    after: [Okta applications, Okta admin roles, Google account, Manager account, Read owned items, Read hardware]
+    params: {}
+  - name: Build input
+    section: 3. Plan and approve
+    type: code
+    code: |
+      const { now, email, type, effectiveAt } = $('Check the request').first().json;
+      const { manualApps, fallbackOwner, fallbackOwnerId } = $('Settings').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const mine = (name, field) => all(name).filter((r) => String(r[field] ?? '').toLowerCase() === email);
+      const hr = mine('Read HR record', 'email')[0];
+      const okta = $('Okta account').first().json;
+      const google = $('Google account').first().json;
+      const manager = $('Manager account').first().json;
+      const readErrors = [['Okta account', okta], ['Okta applications', all('Okta applications')[0]], ['Okta admin roles', all('Okta admin roles')[0]], ['Google account', google]].filter(([, r]) => r.error).map(([name]) => name);
+      return [{ json: {
+        now, request: { email, type, effectiveAt },
+        hr: hr ? { status: hr.status, type: hr.type, effectiveAt: hr.effectiveAt, managerEmail: hr.managerEmail, githubLogin: hr.githubLogin || null } : null,
+        okta: { id: okta.id ?? null, status: okta.status ?? null },
+        roles: all('Okta admin roles').filter((r) => r.type).map((r) => r.type),
+        apps: all('Okta applications').filter((a) => a.label).map((a) => a.label),
+        google: { exists: Boolean(google.id), id: google.id ?? null, suspended: google.suspended === true, isAdmin: google.isAdmin === true || google.isDelegatedAdmin === true },
+        manager: manager.id ? { id: manager.id, suspended: manager.suspended === true } : null,
+        owned: mine('Read owned items', 'owner').map((o) => ({ item: o.item, kind: o.kind, successor: o.successor || null })),
+        assets: mine('Read hardware', 'email').map((a) => ({ asset: a.asset, tag: a.tag })),
+        readErrors, settings: { manualApps, fallbackOwner, fallbackOwnerId },
+      } }];
+  - {name: Plan the offboarding, type: logic}
+  - {name: "Plan is safe?", type: if, when: "$json.status === 'ready'"}
+  - name: Report the block
+    type: slack
+    after: "Plan is safe?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "={{ $json.message }}"}
+  - name: Log blocked
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Audit}
+      columns: {mappingMode: defineBelow, value: {email: "={{ $('Check the request').first().json.email }}", outcome: blocked, detail: "={{ $('Plan the offboarding').first().json.message }}", loggedAt: "={{ $('Check the request').first().json.now }}"}, schema: []}
+  - name: Approve the plan
+    type: slack
+    after: "Plan is safe?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $json.privileged ? $('Settings').first().json.securityChannel : $('Settings').first().json.itChannel }}"}
+      message: "={{ $json.message }}\n\nRun this plan?"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data.approved === true"}
+  - name: Report refusal
+    type: slack
+    after: "Approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "=:no_entry: The offboarding plan for {{ $('Check the request').first().json.email }} was not approved. Nothing was changed."}
+  - name: Log refusal
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Audit}
+      columns: {mappingMode: defineBelow, value: {email: "={{ $('Check the request').first().json.email }}", outcome: declined, detail: "={{ $('Plan the offboarding').first().json.message }}", loggedAt: "={{ $('Check the request').first().json.now }}"}, schema: []}
+  - name: Wait for the leaving time
+    section: 4. Act at the right moment
+    type: wait
+    after: "Approved?:true"
+    note: Involuntary leavers run at once
+    params: {resume: specificTime, dateTime: "={{ $('Plan the offboarding').first().json.runAt }}"}
+  - name: Read HR record again
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Leavers}
+      options: {}
+  - name: "Still leaving?"
+    type: code
+    code: |
+      // A resignation can be withdrawn or moved while the workflow waits.
+      const { email, effectiveAt } = $('Check the request').first().json;
+      const row = $input.all().map((i) => i.json).find((r) => String(r.email ?? '').toLowerCase() === email);
+      return [{ json: { go: row?.status === 'confirmed' && row.effectiveAt === effectiveAt } }];
+  - {name: "Unchanged?", type: if, when: "$json.go"}
+  - name: Report withdrawal
+    type: slack
+    after: "Unchanged?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "=:pause_button: The HR record for {{ $('Check the request').first().json.email }} changed while waiting. Nothing was done."}
+  - name: Log withdrawal
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Audit}
+      columns: {mappingMode: defineBelow, value: {email: "={{ $('Check the request').first().json.email }}", outcome: withdrawn, detail: "={{ $('Plan the offboarding').first().json.message }}", loggedAt: "={{ $('Check the request').first().json.now }}"}, schema: []}
+  - {name: "Suspend Okta?", type: if, after: "Unchanged?:true", when: "$('Plan the offboarding').first().json.actions.okta === 'suspend'", section: '5. Close the accounts'}
+  - name: Suspend Okta
+    type: httpRequest
+    after: "Suspend Okta?:true"
+    params:
+      method: POST
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}/lifecycle/suspend"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - {name: "Deactivate Okta?", type: if, after: "Suspend Okta?:false", when: "$('Plan the offboarding').first().json.actions.okta === 'deactivate'"}
+  - name: Deactivate Okta
+    type: httpRequest
+    after: "Deactivate Okta?:true"
+    params:
+      method: POST
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}/lifecycle/deactivate"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - {name: "Sessions to clear?", type: if, after: ["Suspend Okta", "Deactivate Okta", "Deactivate Okta?:false"], when: "$('Plan the offboarding').first().json.actions.clearSessions"}
+  - name: Clear Okta sessions
+    type: httpRequest
+    after: "Sessions to clear?:true"
+    note: Suspending alone leaves app tokens alive
+    params:
+      method: DELETE
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ $('Okta account').first().json.id }}/sessions?oauthTokens=true"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - {name: "Suspend Google?", type: if, after: ["Clear Okta sessions", "Sessions to clear?:false"], when: "$('Plan the offboarding').first().json.actions.suspendGoogle"}
+  - name: Suspend Google
+    type: httpRequest
+    after: "Suspend Google?:true"
+    params:
+      method: PUT
+      url: "=https://admin.googleapis.com/admin/directory/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ suspended: true }) }}"
+      options: {}
+  - {name: "Google account?", type: if, after: ["Suspend Google", "Suspend Google?:false"], when: "$('Plan the offboarding').first().json.actions.signOutGoogle"}
+  - name: Sign out Google
+    type: httpRequest
+    after: "Google account?:true"
+    params:
+      method: POST
+      url: "=https://admin.googleapis.com/admin/directory/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}/signOut"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      options: {}
+  - name: Find Drive application
+    type: httpRequest
+    params:
+      url: "https://admin.googleapis.com/admin/datatransfer/v1/applications"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      options: {}
+  - name: Transfer Drive
+    type: httpRequest
+    params:
+      method: POST
+      url: "https://admin.googleapis.com/admin/datatransfer/v1/transfers"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ oldOwnerUserId: $('Build input').first().json.google.id, newOwnerUserId: $('Plan the offboarding').first().json.successorId, applicationDataTransfers: [{ applicationId: $json.applications.find((a) => a.name === 'Drive and Docs').id, applicationTransferParams: [{ key: 'PRIVACY_LEVEL', value: ['PRIVATE', 'SHARED'] }] }] }) }}"
+      options: {}
+  - {name: "GitHub account?", type: if, after: ["Transfer Drive", "Google account?:false"], when: "$('Plan the offboarding').first().json.actions.removeGithub"}
+  - name: Remove from GitHub
+    type: httpRequest
+    after: "GitHub account?:true"
+    params:
+      method: DELETE
+      url: "=https://api.github.com/orgs/{{ $('Settings').first().json.githubOrg }}/memberships/{{ encodeURIComponent($('Build input').first().json.hr.githubLogin) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - name: Check Okta after
+    section: 6. Prove it and hand over
+    type: httpRequest
+    after: ["Remove from GitHub", "GitHub account?:false"]
+    onError: continue
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - name: Check Google after
+    type: httpRequest
+    onError: continue
+    params:
+      url: "=https://admin.googleapis.com/admin/directory/v1/users/{{ encodeURIComponent($('Check the request').first().json.email) }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      options: {}
+  - name: Verify
+    type: code
+    code: |
+      // Trust what the systems say now, not the fact that the calls returned.
+      const plan = $('Plan the offboarding').first().json;
+      const before = $('Build input').first().json;
+      const okta = $('Check Okta after').first().json;
+      const google = $('Check Google after').first().json;
+      const open = [];
+      if (before.okta.id && !['SUSPENDED', 'DEPROVISIONED'].includes(okta.status)) open.push(`Okta still shows ${okta.status ?? 'an error'}`);
+      if (before.google.exists && google.suspended !== true) open.push('Google is not confirmed suspended');
+      const head = open.length ? `:rotating_light: Offboarding ${before.request.email} is NOT complete: ${open.join('; ')}` : `:white_check_mark: Offboarding ${before.request.email} verified. ${plan.manual.length} item(s) left to do by hand.`;
+      return [{ json: { verified: open.length === 0, head, ticket: [head, ...plan.manual].join('\n') } }];
+  - name: Open follow-up ticket
+    type: jira
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Offboarding follow-up: {{ $('Check the request').first().json.email }}"
+      additionalFields: {description: "={{ $json.ticket }}"}
+  - name: Report result
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.itChannel }}"}, text: "={{ $('Verify').first().json.head }}"}
+  - name: Log result
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Audit}
+      columns: {mappingMode: defineBelow, value: {email: "={{ $('Check the request').first().json.email }}", outcome: "={{ $('Verify').first().json.verified ? 'completed' : 'incomplete' }}", detail: "={{ $('Plan the offboarding').first().json.message }}", loggedAt: "={{ $('Check the request').first().json.now }}"}, schema: []}

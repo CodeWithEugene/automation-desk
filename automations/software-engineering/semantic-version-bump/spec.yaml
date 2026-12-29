@@ -1,0 +1,58 @@
+title: Next semantic version and release pull request
+summary: On every push to main, works out the next version from the commits since the last tag, questions it when public files disappeared, and keeps one release pull request up to date.
+effort: M
+tags: [releases, semver, conventional-commits, github]
+problem: >
+  Choosing the version number is left to whoever cuts the release. A breaking change goes out as a patch because one
+  commit message said "fix", or nothing is released for weeks because nobody wants to work it out.
+who: [Library and SDK maintainers, Platform teams publishing internal packages, Open-source projects]
+bottlenecks:
+  - {before: Somebody reads the log to choose a number, after: The number follows written rules on every push}
+  - {before: A removed public file ships as a minor release, after: The team is asked before the pull request is written}
+  - {before: A script rewrites the release branch over manual edits, after: Hand-made commits stop the run and are reported}
+trigger: {type: webhook, detail: "GitHub push events on the main branch, except the release commit itself."}
+inputs:
+  - {name: lastTag, type: text, source: GitHub tags, required: true}
+  - {name: "commits and files", type: arrays, source: GitHub compare, required: true}
+  - {name: manifest, type: text, source: package.json at the pushed commit, required: true}
+  - {name: "releasePr, branchCommits and branchExists", type: object, source: GitHub, required: false}
+  - {name: settings, type: "{publicPaths}", source: Settings, required: true}
+outputs:
+  - {name: status, type: "write, blocked or none", destination: Routing}
+  - {name: "normal and breaking", type: "{version, title, body, manifest}", destination: "Release branch and pull request"}
+  - {name: needsConfirm, type: boolean, destination: Approval}
+steps:
+  - {name: Push to main, kind: trigger, detail: Other branches and release commits are ignored., make: GitHub webhook, zapier: GitHub trigger}
+  - {name: Read history, kind: fetch, detail: "Last version tag, commits, changed files and package.json.", make: GitHub API, zapier: Webhooks by Zapier}
+  - {name: Read the open release, kind: fetch, detail: "Release pull request, its commits and the branch.", make: GitHub API, zapier: Webhooks by Zapier}
+  - {name: Work out the version, kind: logic, detail: "Commit levels, reverts, Release-As and the public file check.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Stop safely, kind: decision, detail: "Nothing to release, already bumped or hand-edited branch.", make: Router, zapier: Paths}
+  - {name: Confirm a doubtful version, kind: human, detail: Asks whether removed public files make it breaking., make: Slack, zapier: Slack}
+  - {name: Write the release branch, kind: action, detail: One commit that changes package.json on top of main., make: GitHub Git data API, zapier: Webhooks by Zapier}
+  - {name: Log, kind: store, detail: "Every push gets an outcome.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Breaking (! or a BREAKING CHANGE footer) is major, feat is minor, fix, perf and revert are patch. Other types release nothing."
+  - "Below 1.0.0 a breaking change moves the minor number."
+  - "A revert of a commit in the same range cancels both."
+  - "Release-As: x.y.z wins if it is newer than the last tag."
+  - "A removed or renamed file under a public path, without a declared break, asks before choosing."
+  - "No new pull request content, a version already in package.json, or manual commits on release/next: nothing is written."
+failure_modes:
+  - {what: No version tag, handling: A message asks for one; nothing is guessed}
+  - {what: Commits are not Conventional Commits, handling: They do not count and are listed on the pull request}
+  - {what: "Nobody answers the version question", handling: No answer keeps the version the commits give}
+  - {what: A tag is not created after merging, handling: The version stays ahead of the tag and the flow waits}
+idempotency: The same commits give the same title and body, so an existing release pull request is left alone.
+security: "Needs contents and pull requests write. Only release/next is ever force-updated. Protect main so the release pull request is reviewed."
+limits: "One package.json at the root; lockfiles, monorepos and pre-releases are not handled. It does not tag or publish. The first 250 commits and 300 files are read."
+metrics: [Days between a fix and its release, Releases whose number was corrected by hand, Share of commits that did not count]
+setup:
+  - "Tag the current release, for example v1.4.2, and use Conventional Commit titles when squash merging."
+  - "Create a Google Sheet tab Versions (loggedAt, repo, head, outcome, detail). Add a push webhook and connect GitHub, Slack and Google Sheets."
+  - "Set publicPaths to the folders that form your public interface, and tag the merge commit after merging a release pull request."
+sources:
+  - {title: "Semantic Versioning 2.0.0", url: "https://semver.org/", note: Version rules and the unstable 0.y.z range}
+  - {title: "Conventional Commits 1.0.0", url: "https://www.conventionalcommits.org/en/v1.0.0/", note: Commit types and breaking change markers}
+  - {title: "release-please", url: "https://github.com/googleapis/release-please", note: "The release pull request practice and Release-As"}
+  - {title: "GitHub REST API: Git trees", url: "https://docs.github.com/en/rest/git/trees", note: Writing a file change from plain text}
+  - {title: "GitHub REST API: Git references", url: "https://docs.github.com/en/rest/git/refs", note: Creating and force-updating the release branch}

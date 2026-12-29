@@ -1,0 +1,57 @@
+title: Incremental API extract with a safe checkpoint
+summary: Copies only changed Zendesk tickets and users into Postgres, and moves the saved cursor only after the rows are confirmed in the table.
+effort: M
+tags: [incremental-sync, elt, zendesk, postgres, checkpointing]
+problem: >
+  Scripts that pull an API on a timer usually save the new position first and load second, or filter on an updated
+  time that the source does not bump for every change. A crash, a rate limit or one odd record then leaves a hole
+  that nobody sees until a report disagrees with the source months later.
+who: [Data engineers, Analytics engineers, Support operations analysts]
+bottlenecks:
+  - {before: A failed load still advances the bookmark, after: The cursor is saved only when the database confirms every row}
+  - {before: Re-reading a page creates duplicates or restores an old version, after: An upsert keeps one row per ID and ignores older copies}
+  - {before: The pipeline is silent for days, after: "Refused tokens, held pages and stale streams reach Slack and Jira"}
+trigger: {type: schedule, detail: "Every 15 minutes, one page of up to 1,000 records for each stream. A backlog is worked off over later runs."}
+inputs:
+  - {name: pages, type: "array of {stream, state, httpStatus, items, afterCursor, endOfStream}", source: Zendesk and Postgres, required: true}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Hold a page above 5% bad records, ticket after 3 failures, stale after 6 hours"}
+  - {name: now, type: text, source: Clock, required: true}
+outputs:
+  - {name: rows, type: array, destination: Postgres raw_records}
+  - {name: rejects, type: array, destination: Postgres extract_quarantine}
+  - {name: states, type: array, destination: Postgres extract_state}
+  - {name: alerts, type: array, destination: Slack}
+  - {name: tickets, type: array, destination: Jira}
+steps:
+  - {name: Schedule, kind: trigger, detail: Runs often enough to keep up with the rate limit., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Plan requests, kind: decision, detail: "Uses the saved cursor. Without one, starts 10 minutes before the watermark.", make: Postgres, zapier: PostgreSQL}
+  - {name: Fetch a page, kind: fetch, detail: Calls the cursor based incremental export. A failure is passed on rather than ending the run., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Assess pages, kind: logic, detail: "Classifies each reply, removes repeats, quarantines bad records and works out the next checkpoint.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Load, kind: store, detail: Upserts rows without letting an older copy win., make: Postgres, zapier: PostgreSQL}
+  - {name: Verify and checkpoint, kind: decision, detail: Counts the rows now present and saves a cursor only for streams that are complete., make: Postgres, zapier: PostgreSQL}
+  - {name: Report, kind: action, detail: "Posts problems, opens a ticket for the ones that need a person and logs the run.", make: "Slack, Jira", zapier: "Slack, Jira"}
+decision_rules:
+  - "HTTP 429 changes nothing and counts as no failure. The next run asks again."
+  - "HTTP 400 or 422 on a saved cursor drops the cursor. The next run restarts from the watermark."
+  - "HTTP 401 or 403 opens a ticket at once, one time."
+  - "If more than 5% of a page lacks an id or a UTC updated_at, nothing from it is loaded. At 5% or less the bad records are quarantined."
+  - "For a repeated id, the copy with the newest updated_at wins."
+  - "If more data is reported but the cursor does not change, the stream is marked stalled."
+  - "A third failure in a row opens a ticket. No success for 6 hours is added to the alert."
+  - A cursor is saved only after the rows of that stream are counted in the table.
+failure_modes:
+  - {what: The run dies between load and checkpoint, handling: The next run reads the same page again and the upsert makes it harmless}
+  - {what: A record is changed without a new updated_at, handling: "Zendesk exports by generated_timestamp, so system changes are returned, and an equal updated_at still overwrites"}
+  - {what: Deleted records, handling: Deleted tickets and inactive users arrive in the stream and are flagged rather than removed}
+  - {what: A backlog larger than one page, handling: "Each run takes one page per stream. Shorten the interval, within the rate limit, to catch up faster"}
+idempotency: Rows are keyed on stream and id and written with an upsert. Checkpoints are written last. A repeated run can repeat a quarantine row and an alert.
+security: Raw payloads hold names and email addresses, so restrict the schema as you would the source. Use a read-only token where your plan allows it. Alerts carry counts and status codes only.
+limits: "The exact status Zendesk returns for an expired cursor was not confirmed, so 400 and 422 are both treated that way. Hard-deleted records that never appear in the export are not detected. Zendesk limits incremental exports to about 10 requests a minute."
+metrics: [Minutes between a change and its row, Failed runs per week, Quarantined records, Streams catching up]
+setup:
+  - "Create raw_records (stream, id, updated_at, deleted, payload, primary key stream and id), extract_state (stream primary key, cursor, watermark, failures, status, last_success_at), extract_quarantine and extract_runs."
+  - "Set the Zendesk subdomain, start time, channel and Jira project in Settings, and connect Zendesk, Postgres, Slack and Jira."
+  - "For another API, change the plan and input steps. The checkpoint rules stay the same."
+sources:
+  - {title: "Zendesk incremental exports", url: "https://developer.zendesk.com/api-reference/ticketing/ticket-management/incremental_exports/", note: "Cursor endpoints, after_cursor, end_of_stream, rate limits and the one-minute exclusion"}
+  - {title: "Airbyte incremental append and deduped", url: "https://docs.airbyte.com/platform/using-airbyte/core-concepts/sync-modes/incremental-append-deduped", note: "How cursor and primary key are used, and that delivery is at least once"}

@@ -1,0 +1,65 @@
+title: VIP ticket escalation with reply deadlines
+summary: Grades tickets from key accounts, pages when it must, and keeps checking for a real reply, going to the lead and then the director.
+effort: M
+tags: [vip, escalation, zendesk, pagerduty, sla]
+problem: >
+  A key account reports an outage in the same queue as everybody else. A trigger raises the priority and posts an
+  alert, and after that nothing checks whether anyone answered. Night and weekend tickets are the ones that slip.
+who: [Support leads, Account managers of enterprise customers]
+bottlenecks:
+  - {before: Agents spot the big customer by memory, after: The account sheet sets the tier and the reply target}
+  - {before: An alert is posted and forgotten, after: The ticket is read again at the deadline}
+  - {before: Every VIP ticket pages somebody, after: Only outages and out-of-hours platinum problems page}
+  - {before: Zendesk updates fire the same alert again, after: A ticket is escalated again only if it got worse}
+trigger: {type: webhook, detail: A Zendesk trigger on new and updated tickets.}
+inputs:
+  - {name: ticket, type: "{id, subject, description, priority, status, tags}", source: Zendesk, required: true}
+  - {name: account, type: "{name, tier, manager} or null", source: Accounts tab, required: false}
+  - {name: comments, type: "array of {public, fromAgent}", source: Zendesk, required: true}
+  - {name: openCount, type: number, source: Zendesk organisation tickets, required: false}
+  - {name: log, type: "array of {severity}", source: Escalations tab, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: action, type: "escalate or skip", destination: Routing}
+  - {name: severity, type: "1, 2 or 3", destination: "Zendesk and log"}
+  - {name: ackBy and finalBy, type: ISO time, destination: Wait steps}
+  - {name: page, type: boolean, destination: PagerDuty}
+  - {name: summary, type: text, destination: "Slack and Gmail"}
+steps:
+  - {name: Ticket changes, kind: trigger, detail: Receives the ticket ID., make: Zendesk webhook, zapier: Zendesk}
+  - {name: Collect the facts, kind: fetch, detail: "Ticket, replies, other open tickets, account tier and earlier escalations.", make: "Zendesk, Google Sheets", zapier: "Zendesk, Google Sheets"}
+  - {name: Grade the ticket, kind: logic, detail: Severity and reply deadlines in working or calendar time., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Escalate, kind: action, detail: "Raises priority, pages, posts and emails the account manager.", make: "Zendesk, PagerDuty, Slack, Gmail", zapier: "Zendesk, PagerDuty, Slack, Gmail"}
+  - {name: Check at the deadline, kind: decision, detail: Looks for a public reply from staff., make: Sleep and Zendesk, zapier: Delay and Zendesk}
+  - {name: "Lead, then director", kind: human, detail: "Goes up a level each time a deadline passes.", make: "Slack, Gmail", zapier: "Slack, Gmail"}
+  - {name: Record, kind: store, detail: "Logs skipped, escalated, answered and missed.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Only platinum and gold accounts. A vip tag counts as gold when the account row is missing."
+  - "Solved tickets and tickets with a public reply from staff are skipped."
+  - "Urgent priority or words such as outage or down are severity 1. High priority or words such as error or broken are severity 2. The rest is severity 3."
+  - "Three or more open tickets from the organisation raise the severity by one."
+  - "A ticket is escalated again only at a worse severity."
+  - "Reply targets in minutes: platinum 15, 60, 240; gold 30, 120, 480."
+  - "Severity 3 counts only working time, Monday to Friday 09:00 to 17:00 UTC."
+  - "Severity 1 pages. Severity 2 pages only for platinum outside working time."
+failure_modes:
+  - {what: The organisation ticket list fails, handling: The count is zero and the run continues}
+  - {what: "Zendesk or Gmail fails", handling: The execution fails. Set an n8n error workflow so someone is told}
+  - {what: Two updates arrive at once, handling: Both can escalate before either is logged. PagerDuty refuses a second incident with the same key while one is open. The run goes on and the Slack message says so}
+  - {what: The workflow is restarted during a wait, handling: n8n keeps waiting executions. The Python and Rust versions lose the wait}
+idempotency: The log is read before escalating. The PagerDuty incident key is the ticket ID. Updating the priority can fire the Zendesk trigger again, which the log or the key absorbs.
+security: Protect the webhook with a header secret. Account tiers and summaries stay in Zendesk, Slack and email.
+limits: >
+  One working-hours calendar in UTC with no holidays. Severity comes from English words. The reply targets are examples; use the ones in your contracts.
+  Zendesk's docs do not say that include=users on ticket comments returns the authors with their roles; check one ticket, or agent replies are not recognised.
+metrics: [Share of VIP tickets answered before the first deadline, Pages per week, Director emails per month]
+setup:
+  - "Create a Google Sheet with tabs Accounts (orgId, name, tier, manager) and Escalations (ticketId, severity, outcome, detail, at)."
+  - Add a Zendesk trigger that posts ticket_id for new and updated tickets, with a header secret.
+  - Connect PagerDuty, Slack and Gmail and set the service ID and channels.
+sources:
+  - {title: Zendesk Tickets API, url: "https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/", note: "Organisation tickets, priority update"}
+  - {title: Zendesk Ticket Comments API, url: "https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_comments/", note: Public flag and the users side-load}
+  - {title: PagerDuty create incident, url: "https://docs.pagerduty.com/developer/api/reference/rest/incidents/create-incident", note: Request body and From header}
+  - {title: "n8n template: escalate VIP Zendesk tickets", url: "https://n8n.io/workflows/14530", note: An alert-and-summary approach without a follow-up check}

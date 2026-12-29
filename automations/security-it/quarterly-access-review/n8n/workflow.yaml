@@ -1,0 +1,179 @@
+nodes:
+  - name: Every weekday
+    section: 1. Wake up
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 7 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json:
+      oktaUrl: https://example.okta.com
+      sheetId: YOUR_SHEET_ID
+      slackChannel: "#security"
+      auditor: compliance@example.com
+      serviceAccounts: [ci-bot@example.com]
+      conflicts: [[0oaPAYROLL, 0oaBANK]]
+      unusedDays: 90
+      remindDay: 7
+      escalateDay: 14
+      closeDay: 21
+  - name: Start the clock
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const since = new Date(Date.parse(now) - $('Settings').first().json.unusedDays * 86400000).toISOString();
+      return [{ json: { now, since } }];
+  - name: Read events
+    section: 2. Read state and access
+    type: googleSheets
+    after: Start the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+  - name: Read items
+    type: googleSheets
+    after: Start the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Items}
+  - name: Read roster
+    type: googleSheets
+    after: Start the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Roster}
+  - name: Read apps
+    type: googleSheets
+    after: Start the clock
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Apps}
+  - name: List app accounts
+    type: httpRequest
+    after: Read apps
+    note: One call per app
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/apps/{{ $json.appId }}/users"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: limit, value: "500"}
+      options: {response: {response: {fullResponse: true}}}
+  - name: List sign-ins
+    type: httpRequest
+    after: Read apps
+    note: A full page means usage is unknown
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/logs"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: filter, value: "=eventType eq \"user.authentication.sso\" and target.id eq \"{{ $json.appId }}\""}
+          - {name: since, value: "={{ $('Start the clock').first().json.since }}"}
+          - {name: limit, value: "1000"}
+      options: {response: {response: {fullResponse: true}}}
+  - name: Wait for state
+    type: merge
+    after: [Read events, Read items, Read roster, List app accounts, List sign-ins]
+    params: {}
+  - name: Build input
+    section: 3. Work out where we are
+    type: code
+    code: |
+      const { now } = $('Start the clock').first().json;
+      const { serviceAccounts, conflicts, unusedDays, remindDay, escalateDay, closeDay, auditor } = $('Settings').first().json;
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);
+      const apps = rows('Read apps', 'appId').map((a) => ({ app: a.app, appId: a.appId, reviewer: a.reviewer, backup: a.backup }));
+      const users = $('List app accounts').all().map((i) => i.json.body);
+      const logs = $('List sign-ins').all().map((i) => i.json.body);
+      if (users.length !== apps.length || users.some((u) => !Array.isArray(u) || u.length >= 500)) throw new Error('An app user list is missing or cut off, so nothing can be concluded');
+      return [{ json: {
+        now, apps,
+        accounts: apps.flatMap((a, i) => users[i].map((u) => ({ appId: a.appId, userId: u.id, username: u.credentials?.userName ?? u.id, role: u.profile?.role ?? null, created: u.created }))),
+        lastUse: apps.flatMap((a, i) => [...new Set(logs[i].map((e) => e.actor.id))].map((userId) => ({ appId: a.appId, userId }))),
+        truncated: apps.filter((a, i) => logs[i].length >= 1000).map((a) => a.appId),
+        roster: rows('Read roster', 'email').map((p) => ({ email: p.email, status: p.status })),
+        items: rows('Read items', 'itemId').map((r) => ({ campaign: r.campaign, itemId: r.itemId, app: r.app, appId: r.appId, userId: r.userId, username: r.username, decision: r.decision ?? '', decidedBy: r.decidedBy ?? '' })),
+        events: rows('Read events', 'event').map((e) => ({ campaign: e.campaign, event: e.event, itemId: e.itemId ?? '', at: e.at })),
+        settings: { serviceAccounts, conflicts, unusedDays, remindDay, escalateDay, closeDay, auditor },
+      } }];
+  - {name: Run the campaign, type: logic}
+  - {name: Route by phase, type: switch, route: "['open', 'followup', 'close', 'idle'].indexOf($json.phase)", outputs: 4}
+  - {name: One per new item, type: splitOut, after: "Route by phase:0", section: "4. Open a campaign", params: {fieldToSplitOut: newItems, options: {}}}
+  - name: Add review items
+    type: googleSheets
+    after: One per new item
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Items}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - {name: One per review request, type: splitOut, after: "Route by phase:0", params: {fieldToSplitOut: emails, options: {}}}
+  - name: Ask reviewers
+    type: gmail
+    after: One per review request
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - {name: "Leavers with access?", type: if, after: "Route by phase:0", when: "$json.leavers !== ''"}
+  - name: Alert security
+    type: slack
+    after: "Leavers with access?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.leavers }}"}
+  - {name: One per opening event, type: splitOut, after: "Route by phase:0", params: {fieldToSplitOut: events, options: {}}}
+  - name: Record opening
+    type: googleSheets
+    after: One per opening event
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - {name: One per removal, type: splitOut, after: "Route by phase:1", section: "5. Follow up every day", params: {fieldToSplitOut: revocations, options: {}}}
+  - name: Remove app access
+    type: httpRequest
+    after: One per removal
+    note: Retried daily until the account is gone
+    params:
+      method: DELETE
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/apps/{{ $json.appId }}/users/{{ $json.userId }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - {name: One per chaser, type: splitOut, after: "Route by phase:1", params: {fieldToSplitOut: emails, options: {}}}
+  - name: Chase reviewers
+    type: gmail
+    after: One per chaser
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - {name: One per follow-up event, type: splitOut, after: "Route by phase:1", params: {fieldToSplitOut: events, options: {}}}
+  - name: Record follow-up
+    type: googleSheets
+    after: One per follow-up event
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - {name: One per report, type: splitOut, after: "Route by phase:2", section: "6. Close with evidence", params: {fieldToSplitOut: emails, options: {}}}
+  - name: Send the evidence
+    type: gmail
+    after: One per report
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Announce closure
+    type: slack
+    after: "Route by phase:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.summary }}"}
+  - {name: One per closing event, type: splitOut, after: "Route by phase:2", params: {fieldToSplitOut: events, options: {}}}
+  - name: Record closure
+    type: googleSheets
+    after: One per closing event
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - {name: Nothing due, type: noOp, after: "Route by phase:3", params: {}}

@@ -1,0 +1,59 @@
+title: Flaky test quarantine with a way back
+summary: Finds tests that both pass and fail on the same commit, keeps real breakage out, quarantines the flaky ones after a yes, releases them when stable and chases the ones left to rot.
+effort: L
+tags: [testing, ci, flaky-tests, postgres, github]
+problem: >
+  A flaky test fails a good build. People press rerun until it passes, and soon nobody believes any red result.
+  Skipping the test by hand works once, then the skip stays for a year. Retrying everything hides the flake and also
+  hides the race condition behind it.
+who: [Engineering teams with a shared CI pipeline, Developer productivity teams, QA leads]
+bottlenecks:
+  - {before: Somebody reruns the job and says it is flaky, after: The same-commit pass and fail is counted from history}
+  - {before: A real bug is skipped as flaky, after: A test failing every time on main is reported as broken and never quarantined}
+  - {before: Skipped tests are forgotten, after: "Each has an issue, a release rule and a reminder after two weeks"}
+trigger: {type: schedule, detail: Weekdays at 06:00 over the last 14 days of results.}
+inputs:
+  - {name: runs, type: "array of {testId, file, sha, runId, branch, passed, message, at, runFailed, runTotal}", source: Postgres table written by CI, required: true}
+  - {name: quarantine, type: "array of {testId, status, since, issueNumber, remindedAt, decidedAt}", source: Postgres, required: false}
+  - {name: codeowners, type: text or null, source: GitHub, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: candidates, type: array, destination: "Approval, GitHub issue and quarantine table"}
+  - {name: releases, type: array, destination: Quarantine table and issue}
+  - {name: broken, type: array, destination: Slack}
+  - {name: overdue, type: array, destination: Issue comment}
+  - {name: digest, type: text, destination: Slack}
+steps:
+  - {name: Weekday schedule, kind: trigger, detail: Runs before the working day., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read results, kind: fetch, detail: Failing and quarantined tests with how much of each run failed., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Read owners, kind: fetch, detail: CODEOWNERS names who is told., make: GitHub, zapier: Webhooks by Zapier}
+  - {name: Classify, kind: logic, detail: "Infrastructure runs out, then broken, flaky or watch.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report broken, kind: action, detail: Real failures go to the channel at once., make: Slack, zapier: Slack}
+  - {name: Approve quarantine, kind: human, detail: A person sees owners and counts and says yes or no., make: Slack, zapier: Slack}
+  - {name: Quarantine and track, kind: action, detail: Opens an issue and writes the table CI reads., make: "GitHub and PostgreSQL", zapier: "GitHub and PostgreSQL"}
+  - {name: Release or chase, kind: decision, detail: Stable tests come back and old ones get a reminder., make: Router, zapier: Paths}
+  - {name: Digest, kind: store, detail: Counts are posted and every decision is in the table., make: Slack, zapier: Slack}
+decision_rules:
+  - "A run of at least 20 tests with over 30% failing is treated as infrastructure and ignored."
+  - "Results 14 or more days old do not count."
+  - "Broken: the last 5 runs on main all failed. It is never quarantined."
+  - "Flaky: passed and failed on the same commit for at least 2 commits. One such commit is only watched."
+  - "A rejected test is not asked about again for 7 days. At most 10 tests are quarantined, flakiest first."
+  - "Released after 30 passing runs in a row since quarantine. After 14 days without that, the issue is reminded, at most weekly."
+failure_modes:
+  - {what: CI did not record results, handling: Nothing is classified from missing data; the digest shows zero proposals}
+  - {what: Quarantined tests are not executed at all, handling: "CI must still run them as non-blocking, or they can never be released"}
+  - {what: Nobody answers the approval, handling: No answer counts as no and the question returns after 7 days}
+  - {what: The issue cannot be created, handling: The run fails before the test is added. The next run asks again}
+idempotency: Quarantined tests are skipped by the classifier and the table has one row per test, so a second run proposes nothing twice.
+security: "Failure messages go into Slack and issues. Strip tokens and personal data in CI before writing them. The database user needs select on test_results and write on quarantine only."
+limits: "Same-commit evidence needs reruns or repeated runs of a commit. A test that is flaky across commits but never rerun is missed. It does not find the cause."
+metrics: [Builds failed only by flaky tests, Tests in quarantine and their age, Time from first flake to fix]
+setup:
+  - "Create test_results(test_id text, file text, sha text, run_id text, attempt int, branch text, passed boolean, message text, ran_at timestamptz) and quarantine(test_id text primary key, file text, status text, since timestamptz, issue_number int, reminded_at timestamptz, decided_at timestamptz)."
+  - "Have CI insert one row per test per run, and run tests listed as active in quarantine without failing the build."
+  - "Connect Postgres, GitHub and Slack, and set the repository and channel in Settings."
+sources:
+  - {title: "Google Testing Blog: Flaky Tests at Google and How We Mitigate Them", url: "https://testing.googleblog.com/2016/05/flaky-tests-at-google-and-how-we.html", note: "Definition of a flaky result as pass and fail on the same code, and quarantine practice"}
+  - {title: "Martin Fowler: Eradicating Non-Determinism in Tests", url: "https://martinfowler.com/articles/nonDeterminism.html", note: Why quarantine needs a limit on count and time}
+  - {title: "GitHub REST API: Issues and labels", url: "https://docs.github.com/en/rest/issues/labels", note: Labelled tracking issues}

@@ -1,0 +1,205 @@
+nodes:
+  - name: Secret scanning webhook
+    section: 1. Receive the alert
+    type: webhook
+    params: {httpMethod: POST, path: github-secret-scanning-7f3a, options: {}}
+    note: Only a hint. Every fact is read again from GitHub
+  - name: Settings
+    type: set
+    json: {org: example-org, sheetId: YOUR_SHEET_ID, securityChannel: "#security", securityOwner: security-team, jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Check the event
+    type: code
+    code: |
+      const body = $('Secret scanning webhook').first().json.body ?? {};
+      const { org } = $('Settings').first().json;
+      const repo = String(body.repository?.full_name ?? '');
+      const number = body.alert?.number;
+      const action = String(body.action ?? '');
+      const ok = ['created', 'reopened', 'publicly_leaked', 'validated'].includes(action) && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo) && repo.split('/')[0] === org && Number.isInteger(number) && number > 0;
+      return [{ json: { ok, repo, number, action, key: `${repo}#${number}:${action}`, now: new Date().toISOString() } }];
+  - {name: "Alert to handle?", type: if, when: "$json.ok"}
+  - name: Claim the alert
+    type: postgres
+    after: "Alert to handle?:true"
+    always: true
+    note: No row back means another delivery has it
+    params:
+      operation: executeQuery
+      query: "INSERT INTO secret_incidents (alert_key, claimed_at) VALUES ($1, $2) ON CONFLICT (alert_key) DO UPDATE SET claimed_at = $2 WHERE secret_incidents.outcome IS NULL AND secret_incidents.claimed_at < $2::timestamptz - interval '15 minutes' RETURNING alert_key"
+      options: {queryReplacement: "={{ [$json.key, $json.now] }}"}
+  - {name: "First delivery?", type: if, when: "Boolean($json.alert_key)"}
+
+  - name: Read the alert
+    section: 2. Gather the facts
+    type: httpRequest
+    after: "First delivery?:true"
+    note: The secret value is hidden
+    params:
+      url: "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendQuery: true
+      queryParameters: {parameters: [{name: hide_secret, value: "true"}]}
+      options: {}
+  - name: Read the locations
+    type: httpRequest
+    after: "First delivery?:true"
+    always: true
+    params:
+      url: "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}/locations"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendQuery: true
+      queryParameters: {parameters: [{name: per_page, value: "100"}]}
+      options: {}
+  - name: Read the repository
+    type: httpRequest
+    after: "First delivery?:true"
+    params:
+      url: "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      options: {}
+  - name: Read playbooks
+    type: googleSheets
+    after: "First delivery?:true"
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Playbooks}
+  - name: Wait for facts
+    type: merge
+    after: [Read the alert, Read the locations, Read the repository, Read playbooks]
+    params: {}
+  - name: Find the commit
+    type: code
+    code: |
+      const hit = $('Read the locations').all().map((i) => i.json).find((l) => l.type === 'commit' && /^[0-9a-f]{40}$/.test(l.details?.commit_sha ?? ''));
+      return [{ json: { sha: hit?.details.commit_sha ?? null } }];
+  - {name: "Commit known?", type: if, when: "Boolean($json.sha)"}
+  - name: Read the commit
+    type: httpRequest
+    after: "Commit known?:true"
+    note: Who pushed it, and since when
+    params:
+      url: "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/commits/{{ $json.sha }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      options: {}
+
+  - name: Build input
+    section: 3. Grade it
+    type: code
+    after: ["Read the commit", "Commit known?:false"]
+    code: |
+      const { now, repo, number, action } = $('Check the event').first().json;
+      const { securityChannel, securityOwner } = $('Settings').first().json;
+      const alert = $('Read the alert').first().json;
+      const commit = $input.first().json.commit ? $input.first().json : null;
+      return [{ json: {
+        now, repo, number, action,
+        alert: { secretType: alert.secret_type, validity: alert.validity ?? 'unknown', publiclyLeaked: alert.publicly_leaked === true,
+          bypassedBy: alert.push_protection_bypassed_by?.login ?? null, state: alert.state, createdAt: alert.created_at, url: alert.html_url },
+        visibility: $('Read the repository').first().json.visibility,
+        locations: $('Read the locations').all().map((i) => i.json).filter((l) => l.type).map((l) => ({ type: l.type, path: l.details?.path ?? null })),
+        author: commit?.author?.login ?? null, committedAt: commit?.commit?.author?.date ?? null,
+        playbooks: $('Read playbooks').all().map((i) => i.json),
+        settings: { securityChannel, securityOwner },
+      } }];
+  - {name: Grade the leak, type: logic}
+  - name: Tell the owner
+    type: slack
+    note: Never contains the secret
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.ownerChannel }}"}, text: "={{ $json.message }}"}
+  - {name: Route the response, type: switch, after: Grade the leak, route: "['revoke', 'rotate', 'review', 'close'].indexOf($json.route)", outputs: 4}
+
+  - name: Ask to revoke
+    section: 4. Revoke GitHub tokens
+    type: slack
+    after: "Route the response:0"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}
+      message: "={{ $json.summary }}\n\nRevoke it now? Whatever uses it stops working."
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Revoke approved?", type: if, when: "$json.data.approved === true"}
+  - name: Fetch the secret value
+    type: httpRequest
+    after: "Revoke approved?:true"
+    note: Used once, never posted or stored
+    params:
+      url: "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      options: {}
+  - name: Revoke at GitHub
+    type: httpRequest
+    note: This endpoint must be called without a token
+    params:
+      method: POST
+      url: https://api.github.com/credentials/revoke
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ credentials: [$json.secret] }) }}"
+      options: {}
+
+  - name: Open incident
+    section: 5. Track it
+    type: jira
+    after: ["Revoke at GitHub", "Revoke approved?:false", "Route the response:1", "Route the response:2"]
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $('Grade the leak').first().json.summary }}"
+      additionalFields: {description: "={{ $('Grade the leak').first().json.message }}"}
+  - name: Mark notified
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "UPDATE secret_incidents SET severity = $2, outcome = 'notified' WHERE alert_key = $1 RETURNING alert_key"
+      options: {queryReplacement: "={{ [$('Check the event').first().json.key, $('Grade the leak').first().json.severity] }}"}
+  - name: Wait for the deadline
+    type: wait
+    params: {resume: timeInterval, amount: "={{ $('Grade the leak').first().json.deadlineMinutes }}", unit: minutes}
+  - name: Check the alert again
+    type: httpRequest
+    params:
+      url: "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}?hide_secret=true&recheck=1"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      options: {}
+
+  - {name: "Contained?", section: 6. Verify and close, type: if, when: "$json.validity === 'inactive' || $json.state === 'resolved'"}
+  - {name: "Still open?", type: if, after: "Contained?:true", when: "$json.state === 'open'"}
+  - name: Resolve the alert
+    type: httpRequest
+    after: ["Still open?:true", "Route the response:3"]
+    params:
+      method: PATCH
+      url: "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: 'resolved', resolution: 'revoked', resolution_comment: 'GitHub reports the credential inactive. Closed by the response workflow.' }) }}"
+      options: {}
+  - name: Record contained
+    type: postgres
+    after: ["Resolve the alert", "Still open?:false"]
+    params:
+      operation: executeQuery
+      query: "UPDATE secret_incidents SET severity = $2, outcome = 'contained' WHERE alert_key = $1 RETURNING alert_key"
+      options: {queryReplacement: "={{ [$('Check the event').first().json.key, $('Grade the leak').first().json.severity] }}"}
+  - name: Report containment
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "=:white_check_mark: Contained: {{ $('Grade the leak').first().json.summary }}. Check the provider logs for use during the {{ $('Grade the leak').first().json.exposureHours }} exposed hour(s)."}
+  - name: Escalate
+    type: slack
+    after: "Contained?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "=:rotating_light: Deadline passed: {{ $('Grade the leak').first().json.summary }}. Not confirmed revoked after {{ $('Grade the leak').first().json.deadlineMinutes }} minutes. Owner: {{ $('Grade the leak').first().json.owner }}."}
+  - name: Record escalation
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "UPDATE secret_incidents SET outcome = 'escalated' WHERE alert_key = $1 RETURNING alert_key"
+      options: {queryReplacement: "={{ [$('Check the event').first().json.key] }}"}

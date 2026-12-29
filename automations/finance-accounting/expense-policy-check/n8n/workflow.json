@@ -11,9 +11,9 @@
         -40
       ],
       "parameters": {
-        "content": "## Expense report check against policy, receipts and earlier claims\nChecks every line of an expense report when it is submitted, returns simple mistakes to the employee, sends doubts to finance, and gives the manager one clear question.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables: CREATE TABLE expense_reports (report_id text, revision int, employee text NOT NULL, status text NOT NULL, findings jsonb, received_at timestamptz NOT NULL, decided_at timestamptz, PRIMARY KEY (report_id, revision)); CREATE TABLE expense_lines (report_id text, revision int, line_id text, spent_on date NOT NULL, merchant text NOT NULL, category text, amount numeric NOT NULL, currency text NOT NULL, home_amount numeric, PRIMARY KEY (report_id, revision, line_id)).\n2. Create a Google Sheet with three tabs. People: email, name, manager. Policy: category, limit, per, needsGuests, receiptAlways. To pay: reportId, employee, total, currency, approvedAt.\n3. Get a free GSA key at open.gsa.gov (header x-api-key) and a Google Vision key (header x-goog-api-key). Restrict the Vision key to that API.\n4. Send from your form: reportId, revision, employee and lines with date, category, merchant, amount, currency, city, state, nights, guests, reason and receiptUrl. Set a secret header on the webhook.\n5. Set receiptStore to the start of your own receipt links, and connect Google Sheets, Postgres, Slack, Gmail and Anthropic.\n6. Run last month's reports through it first, and adjust the limits until the findings match your own judgement.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "content": "## Expense report check against policy, receipts and earlier claims\nChecks every line of an expense report when it is submitted, returns simple mistakes to the employee, sends doubts to finance, and gives the manager one clear question.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables: CREATE TABLE expense_reports (report_id text, revision int, employee text NOT NULL, status text NOT NULL, findings jsonb, received_at timestamptz NOT NULL, decided_at timestamptz, PRIMARY KEY (report_id, revision)); CREATE TABLE expense_lines (report_id text, revision int, line_id text, spent_on date NOT NULL, merchant text NOT NULL, category text, amount numeric NOT NULL, currency text NOT NULL, home_amount numeric, PRIMARY KEY (report_id, revision, line_id)).\n2. Create a Google Sheet with three tabs. People: email, name, manager. Policy: category, limit, per, needsGuests, receiptAlways. To pay: reportId, employee, total, currency, approvedAt.\n3. Get a free GSA key at open.gsa.gov (header x-api-key) and a Google Vision key (header x-goog-api-key). Restrict the Vision key to that API.\n4. Send from your form: reportId, revision, employee and lines with date, category, merchant, amount, currency, city, state, nights, guests, reason and receiptUrl. Set a secret header on the webhook.\n5. Set receiptStore to the start of your own receipt links, and connect Google Sheets, Postgres, Slack, Gmail and Anthropic.\n6. Run last month's reports through it first, and adjust the limits until the findings match your own judgement.\n7. Check that the GSA answer has a row with City 'Standard Rate' for the states you travel to. GSA's documentation does not promise one for every state, and without it a city that is not listed is checked against the policy limit.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
         "width": 460,
-        "height": 580
+        "height": 626
       }
     },
     {
@@ -238,7 +238,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO expense_reports AS r (report_id, revision, employee, status, received_at) VALUES ($1, $2::int, $3, 'checking', now())\nON CONFLICT (report_id, revision) DO UPDATE SET received_at = now() WHERE r.status = 'checking' AND r.received_at < now() - interval '14 days'\nRETURNING report_id AS \"reportId\"",
+        "query": "WITH done AS (INSERT INTO expense_reports AS r (report_id, revision, employee, status, received_at) VALUES ($1, $2::int, $3, 'checking', now())\nON CONFLICT (report_id, revision) DO UPDATE SET received_at = now() WHERE r.status = 'checking' AND r.received_at < now() - interval '14 days'\nRETURNING report_id AS \"reportId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.report.id, $json.report.revision, $json.report.employee] }}"
         }
@@ -337,6 +337,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "The manager comes from here, never from the form",
       "notesInFlow": true
     },
@@ -361,7 +362,8 @@
           "value": "Policy"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "87dac5b2-26be-5014-8fbe-9a15137fa1dd",
@@ -380,6 +382,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Everybody's claims, because two people can claim one dinner",
       "notesInFlow": true
     },
@@ -406,7 +409,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "e6f249b8-f240-5caa-82f7-7153d0c0d746",
@@ -425,6 +429,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "What the US government pays for a night, by city and month",
       "notesInFlow": true
     },
@@ -615,7 +620,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO expense_lines (report_id, revision, line_id, spent_on, merchant, category, amount, currency, home_amount)\nSELECT $1, $2::int, id, date, merchant, category, amount, currency, home FROM jsonb_to_recordset($3::jsonb) AS x(id text, date date, merchant text, category text, amount numeric, currency text, home numeric)\nON CONFLICT (report_id, revision, line_id) DO NOTHING RETURNING line_id",
+        "query": "WITH done AS (INSERT INTO expense_lines (report_id, revision, line_id, spent_on, merchant, category, amount, currency, home_amount)\nSELECT $1, $2::int, id, date, merchant, category, amount, currency, home FROM jsonb_to_recordset($3::jsonb) AS x(id text, date date, merchant text, category text, amount numeric, currency text, home numeric)\nON CONFLICT (report_id, revision, line_id) DO NOTHING RETURNING line_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.report.id, $('Build input').first().json.report.revision, JSON.stringify($json.lines)] }}"
         }
@@ -684,7 +689,8 @@
             }
           }
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "566f16c4-b313-51a8-8dc9-eeab53796729",
@@ -701,6 +707,7 @@
         "emailType": "text",
         "message": "=Finance is looking at your expense report {{ $('Build input').first().json.report.id }}. You do not need to do anything now. They will write if they have a question."
       },
+      "executeOnce": true,
       "notes": "Neutral words. A match is not proof of anything",
       "notesInFlow": true
     },
@@ -786,7 +793,8 @@
         "subject": "=Please correct expense report {{ $('Build input').first().json.report.id }}",
         "emailType": "text",
         "message": "={{ $('Check against policy').first().json.employeeText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "9584e27c-92b8-53d8-9054-c897a9791086",
@@ -799,12 +807,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE expense_reports SET status = $3, findings = $4::jsonb, decided_at = now() WHERE report_id = $1 AND revision = $2::int RETURNING report_id",
+        "query": "WITH done AS (UPDATE expense_reports SET status = $3, findings = $4::jsonb, decided_at = now() WHERE report_id = $1 AND revision = $2::int RETURNING report_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.report.id, $('Build input').first().json.report.revision, 'returned', JSON.stringify($('Check against policy').first().json.findings)] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "3d393a0b-a559-5e5e-98ee-3cfe363fd209",
@@ -838,7 +847,8 @@
             }
           }
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "e9b68921-f77d-59ff-a3c5-92d7f2982cdc",
@@ -907,6 +917,7 @@
           "schema": []
         }
       },
+      "executeOnce": true,
       "notes": "Payroll pays from this list. Nothing here moves money",
       "notesInFlow": true
     },
@@ -921,12 +932,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE expense_reports SET status = $3, findings = $4::jsonb, decided_at = now() WHERE report_id = $1 AND revision = $2::int RETURNING report_id",
+        "query": "WITH done AS (UPDATE expense_reports SET status = $3, findings = $4::jsonb, decided_at = now() WHERE report_id = $1 AND revision = $2::int RETURNING report_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.report.id, $('Build input').first().json.report.revision, 'approved', JSON.stringify($('Check against policy').first().json.findings)] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "1c63a379-a99d-5073-be2f-42444f38d3b7",
@@ -942,7 +954,8 @@
         "subject": "=Expense report {{ $('Build input').first().json.report.id }} is approved",
         "emailType": "text",
         "message": "=Your expense report {{ $('Build input').first().json.report.id }} is approved. {{ $('Settings').first().json.homeCurrency }} {{ $('Check against policy').first().json.total.toFixed(2) }} is on the list for the next reimbursement run."
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "9c5b7456-122c-55d8-a99f-fe724e355a7c",
@@ -955,12 +968,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE expense_reports SET status = $3, findings = $4::jsonb, decided_at = now() WHERE report_id = $1 AND revision = $2::int RETURNING report_id",
+        "query": "WITH done AS (UPDATE expense_reports SET status = $3, findings = $4::jsonb, decided_at = now() WHERE report_id = $1 AND revision = $2::int RETURNING report_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.report.id, $('Build input').first().json.report.revision, 'refused', JSON.stringify($('Check against policy').first().json.findings)] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "3964c872-0870-59ba-93c0-73097ca9bb26",
@@ -976,7 +990,8 @@
         "subject": "=Expense report {{ $('Build input').first().json.report.id }} was not approved",
         "emailType": "text",
         "message": "=Your expense report {{ $('Build input').first().json.report.id }} was not approved, or nobody answered within 5 days. Please speak to your manager or to finance. You can send it again with the next revision number."
-      }
+      },
+      "executeOnce": true
     }
   ],
   "connections": {

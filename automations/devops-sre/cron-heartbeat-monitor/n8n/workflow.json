@@ -1,0 +1,1034 @@
+{
+  "name": "Cron heartbeat monitor that notices silent failures",
+  "nodes": [
+    {
+      "id": "cf732740-7356-56ea-9828-a0541878f95b",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Cron heartbeat monitor that notices silent failures\nJobs report start, success and failure; a sweep compares that with each job's cron schedule and finds runs that are missed, stuck, failed or finished far too fast.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables: pings(job text, event text, run_id text, at timestamptz, UNIQUE(job, run_id, event)) and monitor_state(job text PRIMARY KEY, status text, bad_since timestamptz, alerted_at timestamptz, escalated_at timestamptz).\n2. Create a Jobs tab with the columns listed under inputs, one row per job.\n3. In each job: run_id=$(date +%s)-$$, post start, run the command, then post success or fail with the same runId.\n4. Start the sweep every 5 minutes: make a second n8n workflow with a Schedule Trigger and an HTTP Request that posts {\"event\": \"sweep\"} to the webhook with its auth header, or call it with curl from cron on another machine. Without it, missed jobs are noticed only when another job pings. Then create a check at an outside dead man's switch service for watcherUrl.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 485
+      }
+    },
+    {
+      "id": "75d979d5-f1c9-50e5-aebc-5406ed47a5dd",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive",
+        "width": 1180,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "046948f9-91ff-5721-a46c-b37e6d6fe08c",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Record the ping",
+        "width": 460,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "c8d429bf-463f-55e9-8843-e16059124e22",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Load",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "5d2ffa02-643f-54fc-82ac-038863970983",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Judge",
+        "width": 220,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "b57f041d-3739-5403-b492-6ca158221f9f",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3050,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Act",
+        "width": 460,
+        "height": 1090,
+        "color": 6
+      }
+    },
+    {
+      "id": "28a10245-768f-5bb6-8113-b82d504bdcc7",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3590,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Watch the watcher",
+        "width": 700,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "d2beb5c1-87b3-5dd0-9478-dd26d5bcfe22",
+      "name": "Heartbeat received",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "heartbeat",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "48398ca8-b079-58c5-bc2c-653d60bde2a1",
+      "notes": "Jobs post start, success and fail. A timer posts sweep",
+      "notesInFlow": true
+    },
+    {
+      "id": "18389b76-ee17-58d3-802c-c4d8aa9ea2c6",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"opsChannel\": \"#ops\",\n  \"escalateTo\": \"ops-lead@example.com\",\n  \"watcherUrl\": \"https://watcher.example.com/ping/monitor\",\n  \"remindMin\": 240,\n  \"escalateMin\": 60,\n  \"shortRatio\": 0.2,\n  \"minHistory\": 5,\n  \"minMedianMin\": 5\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "49eae51e-b669-57c6-a7dc-3a5fca17c2a3",
+      "name": "Read request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = $('Heartbeat received').first().json.body ?? {};\nconst sweep = b.event === 'sweep';\nconst ping = ['start', 'success', 'fail'].includes(b.event) && /^[A-Za-z0-9._-]{1,80}$/.test(b.job ?? '') && /^[A-Za-z0-9._-]{1,80}$/.test(b.runId ?? '');\nreturn [{ json: { ok: sweep || ping, sweep, job: ping ? b.job : null, event: b.event ?? null, runId: ping ? b.runId : null, now: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "d18c7e73-8126-569a-8be7-3062dbd57c51",
+      "name": "Valid request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dd77d9c8-0063-5d3c-81ad-d1a3f692c670",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "12522ebb-c3e1-56fe-8a3b-599d6ca1b266",
+      "name": "Reject request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'send event start, success, fail or sweep, with job and runId for a run' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "e8805fb5-2168-597a-913c-924649ed5a8f",
+      "name": "Is it a sweep?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ea44c74e-d92b-578f-aec1-699a9fbb3ba8",
+              "leftValue": "={{ $json.sweep }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d7579da6-2c7f-5f9a-8881-66cdf975189a",
+      "name": "Store ping",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO pings (job, event, run_id, at) VALUES ($1, $2, $3, $4::timestamptz) ON CONFLICT (job, run_id, event) DO NOTHING RETURNING job) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.job, $json.event, $json.runId, $json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "A repeated ping is stored once",
+      "notesInFlow": true
+    },
+    {
+      "id": "d2ee6ece-b23a-5433-b47e-597acda391dd",
+      "name": "Answer ping",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { received: true } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "notes": "Answer before any alerting, so jobs never wait",
+      "notesInFlow": true
+    },
+    {
+      "id": "4b76ebf0-0733-5559-9f05-bd9882a27c7d",
+      "name": "Read job register",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Jobs"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "e5040899-7679-559f-88cb-5fb5be17c0a2",
+      "name": "Read recent pings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT job, event, run_id AS \"runId\", to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS at FROM pings WHERE at > $1::timestamptz - interval '35 days' ORDER BY pings.at",
+        "options": {
+          "queryReplacement": "={{ [$('Read request').first().json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "0fe25621-c8f3-5577-ab1e-a5cdb5c7e1ce",
+      "name": "Read job states",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT job, status, coalesce(to_char(bad_since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), '') AS \"badSince\", coalesce(to_char(alerted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), '') AS \"alertedAt\", coalesce(to_char(escalated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), '') AS \"escalatedAt\" FROM monitor_state",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "82313d44-6483-57ed-ad43-7530239c0224",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const request = $('Read request').first().json;\nconst settings = $('Settings').first().json;\nconst rows = (name) => $(name).all().map((i) => i.json).filter((r) => r.job);\nconst jobs = rows('Read job register').map((r) => ({\n  job: String(r.job), schedule: String(r.schedule ?? ''), graceMin: Number(r.graceMin) || 10, maxRunMin: Number(r.maxRunMin) || 60,\n  since: String(r.since || '2026-01-01'), pausedUntil: String(r.pausedUntil ?? ''), dependsOn: String(r.dependsOn ?? ''),\n  owner: String(r.owner ?? ''), channel: String(r.channel ?? ''), critical: String(r.critical).toLowerCase() === 'yes',\n}));\nconst { opsChannel, escalateTo, remindMin, escalateMin, shortRatio, minHistory, minMedianMin } = settings;\nreturn [{ json: { now: request.now, scope: request.job, jobs, pings: rows('Read recent pings'), states: rows('Read job states'),\n  settings: { opsChannel, escalateTo, remindMin, escalateMin, shortRatio, minHistory, minMedianMin } } }];"
+      }
+    },
+    {
+      "id": "cceb5809-0073-5a39-bc90-e600fad1d78b",
+      "name": "Judge heartbeats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst BAD = ['missed', 'overrun', 'failed', 'suspicious', 'invalid'];\nconst minute = (iso) => Math.floor(Date.parse(iso) / 60000);\nconst iso = (m) => new Date(m * 60000).toISOString();\n\n// One cron field: *, a, a-b, */n, a-b/n and comma lists. Returns the allowed values, or null when unreadable.\nfunction field(text, min, max) {\n  const allowed = new Set();\n  for (const part of text.split(',')) {\n    const m = /^(\\*|(\\d+)(?:-(\\d+))?)(?:\\/(\\d+))?$/.exec(part);\n    if (!m) return null;\n    const from = m[1] === '*' ? min : Number(m[2]);\n    const to = m[1] === '*' ? max : Number(m[3] ?? (m[4] ? max : m[2]));\n    const step = Number(m[4] ?? 1);\n    if (from < min || to > max || from > to || step < 1) return null;\n    for (let v = from; v <= to; v += step) allowed.add(v);\n  }\n  return allowed;\n}\n\nfunction parseCron(text) {\n  const parts = String(text).trim().split(/\\s+/);\n  if (parts.length !== 5) return null;\n  const limits = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];\n  const f = parts.map((p, i) => field(p, ...limits[i]));\n  if (f.includes(null)) return null;\n  if (f[4].has(7)) f[4].add(0);\n  return { f, anyDom: parts[2] === '*', anyDow: parts[4] === '*' };\n}\n\nfunction fires({ f, anyDom, anyDow }, m) {\n  const d = new Date(m * 60000);\n  if (!f[0].has(d.getUTCMinutes()) || !f[1].has(d.getUTCHours()) || !f[3].has(d.getUTCMonth() + 1)) return false;\n  const dom = f[2].has(d.getUTCDate());\n  const dow = f[4].has(d.getUTCDay());\n  // Cron runs on either day field when both are restricted.\n  if (!anyDom && !anyDow) return dom || dow;\n  return dom && dow;\n}\n\n// Scheduled minutes in (after, upTo], newest first, at most `limit`. Looks back 35 days.\nfunction slots(cron, upTo, after, limit) {\n  const found = [];\n  for (let m = upTo; m > Math.max(after, upTo - 35 * 1440) && found.length < limit; m -= 1) if (fires(cron, m)) found.push(m);\n  return found;\n}\n\nfunction judge(job, pings, now, settings) {\n  if (job.pausedUntil && job.pausedUntil >= iso(now).slice(0, 10)) return { status: 'paused', detail: `paused until ${job.pausedUntil}` };\n  const cron = parseCron(job.schedule);\n  if (!cron) return { status: 'invalid', detail: `the schedule \"${job.schedule}\" cannot be read` };\n\n  const runs = new Map();\n  for (const p of pings) {\n    const run = runs.get(p.runId) ?? {};\n    if (p.event === 'start') run.start = minute(p.at);\n    else Object.assign(run, { end: minute(p.at), result: p.event });\n    runs.set(p.runId, run);\n  }\n  const all = [...runs.values()];\n  const ended = all.filter((r) => r.end !== undefined).sort((a, b) => a.end - b.end);\n  const last = ended.at(-1);\n  const open = all.filter((r) => r.end === undefined && r.start !== undefined && r.start >= (last?.end ?? 0)).sort((a, b) => a.start - b.start).at(-1);\n\n  if (open && now - open.start > job.maxRunMin) return { status: 'overrun', detail: `started ${iso(open.start).slice(11, 16)} UTC and still not finished after ${now - open.start} min (limit ${job.maxRunMin})` };\n\n  // The newest slot whose grace time has passed. A ping up to one minute early counts for it.\n  const [due] = slots(cron, now - job.graceMin, 0, 1);\n  const seen = pings.map((p) => minute(p.at));\n  if (due !== undefined && due >= minute(`${job.since}T00:00:00.000Z`) && !seen.some((m) => m >= due - 1)) {\n    const lastSeen = seen.length ? Math.max(...seen) : minute(`${job.since}T00:00:00.000Z`) - 1;\n    const count = slots(cron, due, lastSeen, 100).length;\n    return { status: 'missed', detail: `no ping for the ${iso(due).slice(0, 16).replace('T', ' ')} UTC run (${count} run(s) missed)` };\n  }\n  if (last?.result === 'fail') return { status: 'failed', detail: `the last run reported failure at ${iso(last.end).slice(11, 16)} UTC` };\n\n  // A job that \"succeeds\" far faster than usual often did nothing.\n  if (last && last.start !== undefined) {\n    const earlier = ended.slice(0, -1).filter((r) => r.result === 'success' && r.start !== undefined).map((r) => r.end - r.start).sort((a, b) => a - b);\n    const mid = earlier.length >> 1;\n    const median = earlier.length % 2 ? earlier[mid] : (earlier[mid - 1] + earlier[mid]) / 2;\n    const took = last.end - last.start;\n    if (earlier.length >= settings.minHistory && median >= settings.minMedianMin && took < median * settings.shortRatio) {\n      return { status: 'suspicious', detail: `finished in ${took} min, the usual time is ${median} min` };\n    }\n  }\n  if (open) return { status: 'running', detail: 'a run is in progress' };\n  return { status: 'ok', detail: 'on schedule' };\n}\n\nmodule.exports = function run({ now, scope, jobs, pings, states, settings }) {\n  const at = minute(now);\n  const judged = new Map(jobs.map((j) => [j.job, judge(j, pings.filter((p) => p.job === j.job), at, settings)]));\n  const out = { status: 'ok', jobs: [], messages: [], pages: [], resolves: [], escalations: [], states: [] };\n  if (scope !== null && !judged.has(scope)) {\n    out.messages.push({ channel: settings.opsChannel, text: `:grey_question: A ping arrived for \"${scope}\", which is not in the job register.` });\n    return { ...out, status: 'attention' };\n  }\n  for (const job of jobs) {\n    if (scope !== null && job.job !== scope) continue;\n    let { status, detail } = judged.get(job.job);\n    // A job that waits for a broken upstream job is not a second problem.\n    const upstream = judged.get(job.dependsOn);\n    if (status === 'missed' && upstream && BAD.includes(upstream.status)) [status, detail] = ['blocked', `waiting for ${job.dependsOn}`];\n    out.jobs.push({ job: job.job, status });\n\n    const prev = states.find((s) => s.job === job.job);\n    const wasBad = Boolean(prev) && BAD.includes(prev.status);\n    const channel = job.channel || settings.opsChannel;\n    const dedupKey = `cron:${job.job}`;\n    const owner = job.owner || 'no owner';\n    if (BAD.includes(status)) {\n      const next = { job: job.job, status, badSince: wasBad ? prev.badSince : now, alertedAt: wasBad ? prev.alertedAt : now, escalatedAt: wasBad ? prev.escalatedAt : '' };\n      let changed = !wasBad || prev.status !== status;\n      if (changed) {\n        next.alertedAt = now;\n        out.messages.push({ channel, text: `:red_circle: ${job.job} is ${status}: ${detail}. Owner: ${owner}.` });\n        if (job.critical && status !== 'suspicious') out.pages.push({ dedupKey, summary: `${job.job} ${status}: ${detail}`, source: job.job });\n      } else if (at - minute(prev.alertedAt) >= settings.remindMin) {\n        changed = true;\n        next.alertedAt = now;\n        out.messages.push({ channel, text: `:repeat: ${job.job} is still ${status} since ${next.badSince.slice(0, 16).replace('T', ' ')} UTC: ${detail}.` });\n      }\n      if (job.critical && !next.escalatedAt && at - minute(next.badSince) >= settings.escalateMin) {\n        changed = true;\n        next.escalatedAt = now;\n        out.escalations.push({ to: settings.escalateTo, subject: `Critical job ${job.job} still ${status}`, text: `${job.job} has been failing since ${next.badSince.slice(0, 16).replace('T', ' ')} UTC.\\n${detail}.\\nOwner: ${owner}.` });\n      }\n      if (changed) out.states.push(next);\n    } else if (status === 'ok' && wasBad) {\n      // Only a finished, successful run recovers a job. A run in progress does not.\n      out.messages.push({ channel, text: `:white_check_mark: ${job.job} recovered after ${at - minute(prev.badSince)} min.` });\n      if (job.critical) out.resolves.push({ dedupKey });\n      out.states.push({ job: job.job, status, badSince: '', alertedAt: '', escalatedAt: '' });\n    }\n  }\n  if (out.jobs.some((j) => BAD.includes(j.status))) out.status = 'attention';\n  return out;\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "e007eb4f-b7cf-5981-a325-4753b46547c9",
+      "name": "One item per state",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "states",
+        "options": {}
+      }
+    },
+    {
+      "id": "56bd069d-c7b4-53c5-937c-55a87a6d8ddc",
+      "name": "Save job state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO monitor_state (job, status, bad_since, alerted_at, escalated_at) VALUES ($1, $2, NULLIF($3, '')::timestamptz, NULLIF($4, '')::timestamptz, NULLIF($5, '')::timestamptz) ON CONFLICT (job) DO UPDATE SET status = excluded.status, bad_since = excluded.bad_since, alerted_at = excluded.alerted_at, escalated_at = excluded.escalated_at RETURNING job) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.job, $json.status, $json.badSince, $json.alertedAt, $json.escalatedAt] }}"
+        }
+      }
+    },
+    {
+      "id": "f5116f7d-a206-53f6-8f3c-743c53ea9941",
+      "name": "One item per message",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "messages",
+        "options": {}
+      }
+    },
+    {
+      "id": "f9efecb5-0c27-581c-95b1-037b39aa6714",
+      "name": "Tell the job owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3360,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "d18eecdb-b221-5765-a726-5e1d51bec5b4",
+      "name": "One item per page",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "pages",
+        "options": {}
+      }
+    },
+    {
+      "id": "0f330e07-21a5-52b3-9eb8-56164499beda",
+      "name": "Page on-call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3360,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'trigger', dedup_key: $json.dedupKey, payload: { summary: $json.summary, source: $json.source, severity: 'critical' } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "6eafbbba-bd73-5284-a2d0-993b9daae6fc",
+      "name": "One item per recovered job",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        600
+      ],
+      "parameters": {
+        "fieldToSplitOut": "resolves",
+        "options": {}
+      }
+    },
+    {
+      "id": "d0e5e8a1-6cdf-5db4-a064-9ffcd338bdf5",
+      "name": "Resolve page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3360,
+        600
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'resolve', dedup_key: $json.dedupKey }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "cc438c75-a969-5b19-a37a-2418479ee5b9",
+      "name": "One item per escalation",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        800
+      ],
+      "parameters": {
+        "fieldToSplitOut": "escalations",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b06cf5-37ab-50b8-892a-6f84251deef4",
+      "name": "Email the ops lead",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3360,
+        800
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "397cf135-38f9-59a7-8ffb-dfd7121d34e8",
+      "name": "Was this a sweep?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1c18bfaf-7ed1-533c-ba68-47f777b94619",
+              "leftValue": "={{ $('Read request').first().json.sweep }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0634050d-023a-575f-a60d-a5755df24112",
+      "name": "Ping the outside watcher",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.watcherUrl }}"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "Silence here alerts someone outside n8n",
+      "notesInFlow": true
+    },
+    {
+      "id": "e0f4f88b-65b3-5dea-a1bc-48100ae861c6",
+      "name": "Answer sweep",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { checked: $('Judge heartbeats').first().json.jobs.length, status: $('Judge heartbeats').first().json.status } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Heartbeat received": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read request": {
+      "main": [
+        [
+          {
+            "node": "Valid request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid request?": {
+      "main": [
+        [
+          {
+            "node": "Is it a sweep?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is it a sweep?": {
+      "main": [
+        [
+          {
+            "node": "Read job register",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store ping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store ping": {
+      "main": [
+        [
+          {
+            "node": "Answer ping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer ping": {
+      "main": [
+        [
+          {
+            "node": "Read job register",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read job register": {
+      "main": [
+        [
+          {
+            "node": "Read recent pings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recent pings": {
+      "main": [
+        [
+          {
+            "node": "Read job states",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read job states": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge heartbeats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge heartbeats": {
+      "main": [
+        [
+          {
+            "node": "One item per state",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per recovered job",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per escalation",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Was this a sweep?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per state": {
+      "main": [
+        [
+          {
+            "node": "Save job state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per message": {
+      "main": [
+        [
+          {
+            "node": "Tell the job owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per page": {
+      "main": [
+        [
+          {
+            "node": "Page on-call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per recovered job": {
+      "main": [
+        [
+          {
+            "node": "Resolve page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per escalation": {
+      "main": [
+        [
+          {
+            "node": "Email the ops lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Was this a sweep?": {
+      "main": [
+        [
+          {
+            "node": "Ping the outside watcher",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ping the outside watcher": {
+      "main": [
+        [
+          {
+            "node": "Answer sweep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Heartbeat received": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "event": "sweep"
+          }
+        }
+      }
+    ],
+    "Store ping": [
+      {
+        "json": {
+          "job": "billing-sync"
+        }
+      }
+    ],
+    "Read job register": [
+      {
+        "json": {
+          "job": "nightly-backup",
+          "schedule": "0 2 * * *",
+          "graceMin": 30,
+          "maxRunMin": 120,
+          "since": "2026-01-01",
+          "pausedUntil": "",
+          "dependsOn": "",
+          "owner": "nightly-backup@example.com",
+          "channel": "",
+          "critical": "yes"
+        }
+      },
+      {
+        "json": {
+          "job": "export-report",
+          "schedule": "0 * * * *",
+          "graceMin": 10,
+          "maxRunMin": 60,
+          "since": "2026-01-01",
+          "pausedUntil": "",
+          "dependsOn": "",
+          "owner": "export-report@example.com",
+          "channel": "#reports",
+          "critical": "no"
+        }
+      },
+      {
+        "json": {
+          "job": "billing-sync",
+          "schedule": "30 7 * * *",
+          "graceMin": 10,
+          "maxRunMin": 60,
+          "since": "2026-01-01",
+          "pausedUntil": "",
+          "dependsOn": "",
+          "owner": "billing-sync@example.com",
+          "channel": "",
+          "critical": "yes"
+        }
+      },
+      {
+        "json": {
+          "job": "warehouse-load",
+          "schedule": "0 4 * * *",
+          "graceMin": 10,
+          "maxRunMin": 60,
+          "since": "2026-01-01",
+          "pausedUntil": "",
+          "dependsOn": "nightly-backup",
+          "owner": "warehouse-load@example.com",
+          "channel": "",
+          "critical": "no"
+        }
+      }
+    ],
+    "Read recent pings": [
+      {
+        "json": {
+          "job": "nightly-backup",
+          "event": "start",
+          "runId": "b1",
+          "at": "2026-01-04T02:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "job": "nightly-backup",
+          "event": "success",
+          "runId": "b1",
+          "at": "2026-01-04T02:40:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "job": "warehouse-load",
+          "event": "success",
+          "runId": "w1",
+          "at": "2026-01-04T04:05:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "job": "billing-sync",
+          "event": "start",
+          "runId": "s1",
+          "at": "2026-01-05T07:30:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "job": "billing-sync",
+          "event": "fail",
+          "runId": "s1",
+          "at": "2026-01-05T07:36:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "job": "export-report",
+          "event": "success",
+          "runId": "e1",
+          "at": "2026-01-05T08:00:00.000Z"
+        }
+      }
+    ],
+    "Read job states": [],
+    "Save job state": [
+      {
+        "json": {
+          "job": "nightly-backup"
+        }
+      }
+    ],
+    "Tell the job owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page on-call": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Resolve page": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email the ops lead": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ping the outside watcher": [
+      {
+        "json": {
+          "data": "OK"
+        }
+      }
+    ]
+  },
+  "tags": []
+}

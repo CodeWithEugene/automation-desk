@@ -1,0 +1,1448 @@
+{
+  "name": "Respond to a leaked secret before someone else uses it",
+  "nodes": [
+    {
+      "id": "295ea8d5-565f-5c40-852e-88487341ddbf",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Respond to a leaked secret before someone else uses it\nTakes a GitHub secret scanning alert, grades it by validity and exposure, revokes or assigns rotation, then checks at the deadline that the credential is really dead.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run schema.sql on a Postgres database.\n2. Create a Google Sheet tab Playbooks with columns secretType, provider, owner, channel, revoker, critical (yes or no), steps. Add a * row.\n3. Add an organisation webhook for Secret scanning alerts, and a GitHub token that can read and update those alerts and read contents.\n4. Set organisation, channels and Jira IDs in Settings and connect GitHub, Google Sheets, Slack, Jira and Postgres.\n5. Test with an already revoked token before relying on it.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 533
+      }
+    },
+    {
+      "id": "58259d3a-4ca7-5c7a-95da-41e144cc1290",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive the alert",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "e240c006-9026-5bc8-b2f7-bed6f989058d",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Gather the facts",
+        "width": 1180,
+        "height": 890,
+        "color": 3
+      }
+    },
+    {
+      "id": "00e13442-1761-58f7-83ba-31e3679d13bd",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Grade it",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "b6803299-e3b9-5bed-aea0-b66b61a530d4",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Revoke GitHub tokens",
+        "width": 940,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "fee0ce21-5333-59de-8aee-6684cde0e776",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4490,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Track it",
+        "width": 940,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "59476b29-3665-5b84-8a0a-8d5d3c95c172",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5510,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Verify and close",
+        "width": 1180,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "adbf6c3d-d340-5ecb-aad4-df575bf5c24f",
+      "name": "Secret scanning webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "github-secret-scanning-7f3a",
+        "options": {}
+      },
+      "webhookId": "31598076-fc88-53d4-8eaa-929880623558",
+      "notes": "Only a hint. Every fact is read again from GitHub",
+      "notesInFlow": true
+    },
+    {
+      "id": "f13347d0-e62d-5d26-850e-ea1014323286",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"org\": \"example-org\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"securityChannel\": \"#security\",\n  \"securityOwner\": \"security-team\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "b15fcf80-8711-5918-b99c-c67917c1e65b",
+      "name": "Check the event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const body = $('Secret scanning webhook').first().json.body ?? {};\nconst { org } = $('Settings').first().json;\nconst repo = String(body.repository?.full_name ?? '');\nconst number = body.alert?.number;\nconst action = String(body.action ?? '');\nconst ok = ['created', 'reopened', 'publicly_leaked', 'validated'].includes(action) && /^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(repo) && repo.split('/')[0] === org && Number.isInteger(number) && number > 0;\nreturn [{ json: { ok, repo, number, action, key: `${repo}#${number}:${action}`, now: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "7b1f2e7e-8a83-57c9-a19a-38b81a594f0e",
+      "name": "Alert to handle?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "63843261-8ef0-5f30-8bf1-1e087e4669f1",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "493518b1-daa8-5ecf-9f4d-2c3605c9e9e1",
+      "name": "Claim the alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO secret_incidents (alert_key, claimed_at) VALUES ($1, $2) ON CONFLICT (alert_key) DO UPDATE SET claimed_at = $2 WHERE secret_incidents.outcome IS NULL AND secret_incidents.claimed_at < $2::timestamptz - interval '15 minutes' RETURNING alert_key) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.key, $json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "No row back means another delivery has it",
+      "notesInFlow": true
+    },
+    {
+      "id": "b5027686-0e67-57ba-b73b-d7a844e340a7",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b7ddd8e3-5b94-51a3-9fb1-93fd55fde358",
+              "leftValue": "={{ Boolean($json.alert_key) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bd264fcd-2348-508b-93da-c9722ad777cd",
+      "name": "Read the alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "hide_secret",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "The secret value is hidden",
+      "notesInFlow": true
+    },
+    {
+      "id": "604840a9-01ad-559b-ae60-9c5e55c8cdbc",
+      "name": "Read the locations",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}/locations",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "100"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "3a4ba7c1-8d43-5a18-8e6f-938c1562546d",
+      "name": "Read the repository",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        400
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "8d95ad90-84fa-5718-8516-f4e8095a5b87",
+      "name": "Read playbooks",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Playbooks"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "5dd20ce3-e9a0-52b5-8cd9-578ad8167d38",
+      "name": "Wait for facts",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "62e4c394-4f24-5689-8f27-14df0fa7ff5e",
+      "name": "Find the commit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const hit = $('Read the locations').all().map((i) => i.json).find((l) => l.type === 'commit' && /^[0-9a-f]{40}$/.test(l.details?.commit_sha ?? ''));\nreturn [{ json: { sha: hit?.details.commit_sha ?? null } }];"
+      }
+    },
+    {
+      "id": "c7cdd694-eb35-5941-b7b9-9af768ce2224",
+      "name": "Commit known?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1531fa43-8b19-5616-b056-05595388016a",
+              "leftValue": "={{ Boolean($json.sha) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5a4720b3-7b80-5f3f-a303-c9ccb0b1842e",
+      "name": "Read the commit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/commits/{{ $json.sha }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Who pushed it, and since when",
+      "notesInFlow": true
+    },
+    {
+      "id": "f2f251d8-ec03-5079-861f-a91ec27a36d3",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, repo, number, action } = $('Check the event').first().json;\nconst { securityChannel, securityOwner } = $('Settings').first().json;\nconst alert = $('Read the alert').first().json;\nconst commit = $input.first().json.commit ? $input.first().json : null;\nreturn [{ json: {\n  now, repo, number, action,\n  alert: { secretType: alert.secret_type, validity: alert.validity ?? 'unknown', publiclyLeaked: alert.publicly_leaked === true,\n    bypassedBy: alert.push_protection_bypassed_by?.login ?? null, state: alert.state, createdAt: alert.created_at, url: alert.html_url },\n  visibility: $('Read the repository').first().json.visibility,\n  locations: $('Read the locations').all().map((i) => i.json).filter((l) => l.type).map((l) => ({ type: l.type, path: l.details?.path ?? null })),\n  author: commit?.author?.login ?? null, committedAt: commit?.commit?.author?.date ?? null,\n  playbooks: $('Read playbooks').all().map((i) => i.json),\n  settings: { securityChannel, securityOwner },\n} }];"
+      }
+    },
+    {
+      "id": "e56a0274-fda8-55c2-a825-96a3d4296562",
+      "name": "Grade the leak",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst TEST_PATH = /(^|\\/)(tests?|fixtures?|examples?|testdata|docs)\\//i;\nconst DEADLINE = { P1: 60, P2: 240, P3: 1440, P4: 0 };\n\n// The longest matching prefix wins, so a row for \"github_\" covers every GitHub token type. \"*\" is the fallback.\nfunction playbookFor(rows, type) {\n  const hits = rows.filter((r) => r.secretType !== '*' && type.startsWith(r.secretType)).sort((a, b) => b.secretType.length - a.secretType.length);\n  return hits[0] ?? rows.find((r) => r.secretType === '*') ?? null;\n}\n\nmodule.exports = function run(data) {\n  const { now, repo, number, alert, visibility, locations, author, committedAt, playbooks, settings } = data;\n  const book = playbookFor(playbooks, alert.secretType);\n  const critical = book?.critical === 'yes';\n  const isPublic = visibility === 'public' || alert.publiclyLeaked;\n  const testOnly = locations.length > 0 && locations.every((l) => l.path && TEST_PATH.test(l.path));\n  const exposureHours = Math.max(0, Math.floor((Date.parse(now) - Date.parse(committedAt ?? alert.createdAt)) / 3600000));\n  const reasons = [`Validity reported by GitHub: ${alert.validity}`, isPublic ? 'Publicly exposed' : `Repository is ${visibility}`];\n  if (critical) reasons.push(`${book.provider} keys are marked critical`);\n  if (alert.bypassedBy) reasons.push(`Push protection was bypassed by ${alert.bypassedBy}`);\n  if (!book) reasons.push('No playbook row matches this secret type');\n\n  let severity, route;\n  if (alert.validity === 'inactive') [severity, route] = ['P4', 'close'];\n  else if (testOnly && alert.validity !== 'active' && !isPublic) {\n    [severity, route] = ['P3', 'review'];\n    reasons.push('Every location is a test, example or docs path');\n  } else {\n    if (alert.validity === 'active') severity = isPublic || critical ? 'P1' : 'P2';\n    else if (isPublic) severity = critical ? 'P1' : 'P2';\n    else severity = critical ? 'P2' : 'P3';\n    route = book?.revoker === 'github' ? 'revoke' : 'rotate';\n  }\n\n  const owner = book?.owner || settings.securityOwner;\n  const ownerChannel = book?.channel || settings.securityChannel;\n  const steps = book?.steps || 'Find who owns this credential, issue a new one, replace it everywhere, then disable the old one at the provider.';\n  const who = author ? ` by ${author}` : '';\n  const summary = `${severity} leaked ${alert.secretType} in ${repo} (alert #${number})`;\n  const message = [`${summary}. Exposed for ${exposureHours} hour(s)${who}.`, ...reasons.map((r) => `- ${r}`), `Owner: ${owner}`, `Do now: ${steps}`, alert.url].join('\\n');\n  return { severity, route, deadlineMinutes: DEADLINE[severity], owner, ownerChannel, exposureHours, reasons, steps, summary, message };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "6d754006-87d8-5967-9a29-65648b1b0dfa",
+      "name": "Tell the owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.ownerChannel }}"
+        },
+        "text": "={{ $json.message }}"
+      },
+      "notes": "Never contains the secret",
+      "notesInFlow": true
+    },
+    {
+      "id": "ecbb04a9-c0dd-5db2-92b9-045d0f577bc1",
+      "name": "Route the response",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3240,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['revoke', 'rotate', 'review', 'close'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "b79a222e-b401-51c6-84bd-b53d6dbc8270",
+      "name": "Ask to revoke",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "message": "={{ $json.summary }}\n\nRevoke it now? Whatever uses it stops working.",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "9208396b-2994-5cfb-a59a-84e805d649d6",
+      "name": "Revoke approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "89973242-1c0a-5f40-add8-40b348e44060",
+              "leftValue": "={{ $json.data.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "44614e0f-9efc-5dc9-b11c-25ba5def8687",
+      "name": "Fetch the secret value",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "Used once, never posted or stored",
+      "notesInFlow": true
+    },
+    {
+      "id": "93cbdf05-2367-5866-b1d2-0801bfc0501b",
+      "name": "Revoke at GitHub",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/credentials/revoke",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ credentials: [$json.secret] }) }}",
+        "options": {}
+      },
+      "notes": "This endpoint must be called without a token",
+      "notesInFlow": true
+    },
+    {
+      "id": "efd5b871-2d1d-5224-a80f-b51a846974da",
+      "name": "Open incident",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $('Grade the leak').first().json.summary }}",
+        "additionalFields": {
+          "description": "={{ $('Grade the leak').first().json.message }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "dd995d80-c033-57b5-b044-ff3f85b4250a",
+      "name": "Mark notified",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE secret_incidents SET severity = $2, outcome = 'notified' WHERE alert_key = $1 RETURNING alert_key) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check the event').first().json.key, $('Grade the leak').first().json.severity] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "f6d3f903-bfe9-50a5-92ba-e152a6e96389",
+      "name": "Wait for the deadline",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $('Grade the leak').first().json.deadlineMinutes }}",
+        "unit": "minutes"
+      },
+      "webhookId": "6ece621c-e8d2-5bfd-a528-e75661f654ce"
+    },
+    {
+      "id": "cb6ed362-93ab-577c-8391-40852c55b45d",
+      "name": "Check the alert again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}?hide_secret=true&recheck=1",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "39b7fbc9-b935-535f-bb30-17f718c67539",
+      "name": "Contained?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "48435b89-8329-5957-bf6f-4fd3577c266c",
+              "leftValue": "={{ $json.validity === 'inactive' || $json.state === 'resolved' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "213e4995-f64a-5210-8584-3645452fff2f",
+      "name": "Still open?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "388ab7e8-1852-526b-87ad-7bfb06d491a3",
+              "leftValue": "={{ $json.state === 'open' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "40cab68b-b532-577a-b82d-a95a6766c0b4",
+      "name": "Resolve the alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.github.com/repos/{{ $('Check the event').first().json.repo }}/secret-scanning/alerts/{{ $('Check the event').first().json.number }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'resolved', resolution: 'revoked', resolution_comment: 'GitHub reports the credential inactive. Closed by the response workflow.' }) }}",
+        "options": {}
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "93eed09a-fde0-527f-8268-9f76aa5f2b8d",
+      "name": "Record contained",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE secret_incidents SET severity = $2, outcome = 'contained' WHERE alert_key = $1 RETURNING alert_key) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check the event').first().json.key, $('Grade the leak').first().json.severity] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "099f1e95-f689-591a-8cfb-808e319eec64",
+      "name": "Report containment",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "=:white_check_mark: Contained: {{ $('Grade the leak').first().json.summary }}. Check the provider logs for use during the {{ $('Grade the leak').first().json.exposureHours }} exposed hour(s)."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "f1fd33f3-0477-534e-a6cd-7dbb8facc202",
+      "name": "Escalate",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5820,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "=:rotating_light: Deadline passed: {{ $('Grade the leak').first().json.summary }}. Not confirmed revoked after {{ $('Grade the leak').first().json.deadlineMinutes }} minutes. Owner: {{ $('Grade the leak').first().json.owner }}."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "c111f212-4730-5646-85f0-7db19c6c1743",
+      "name": "Record escalation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6060,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE secret_incidents SET outcome = 'escalated' WHERE alert_key = $1 RETURNING alert_key) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check the event').first().json.key] }}"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Secret scanning webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check the event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the event": {
+      "main": [
+        [
+          {
+            "node": "Alert to handle?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert to handle?": {
+      "main": [
+        [
+          {
+            "node": "Claim the alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim the alert": {
+      "main": [
+        [
+          {
+            "node": "First delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First delivery?": {
+      "main": [
+        [
+          {
+            "node": "Read the alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read the locations",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read the repository",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read playbooks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the alert": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the locations": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read the repository": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read playbooks": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for facts": {
+      "main": [
+        [
+          {
+            "node": "Find the commit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the commit": {
+      "main": [
+        [
+          {
+            "node": "Commit known?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Commit known?": {
+      "main": [
+        [
+          {
+            "node": "Read the commit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the commit": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Grade the leak",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Grade the leak": {
+      "main": [
+        [
+          {
+            "node": "Tell the owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route the response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route the response": {
+      "main": [
+        [
+          {
+            "node": "Ask to revoke",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open incident",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open incident",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resolve the alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to revoke": {
+      "main": [
+        [
+          {
+            "node": "Revoke approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke approved?": {
+      "main": [
+        [
+          {
+            "node": "Fetch the secret value",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch the secret value": {
+      "main": [
+        [
+          {
+            "node": "Revoke at GitHub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke at GitHub": {
+      "main": [
+        [
+          {
+            "node": "Open incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open incident": {
+      "main": [
+        [
+          {
+            "node": "Mark notified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark notified": {
+      "main": [
+        [
+          {
+            "node": "Wait for the deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for the deadline": {
+      "main": [
+        [
+          {
+            "node": "Check the alert again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the alert again": {
+      "main": [
+        [
+          {
+            "node": "Contained?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contained?": {
+      "main": [
+        [
+          {
+            "node": "Still open?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still open?": {
+      "main": [
+        [
+          {
+            "node": "Resolve the alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record contained",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve the alert": {
+      "main": [
+        [
+          {
+            "node": "Record contained",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record contained": {
+      "main": [
+        [
+          {
+            "node": "Report containment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate": {
+      "main": [
+        [
+          {
+            "node": "Record escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Secret scanning webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "action": "created",
+            "alert": {
+              "number": 42,
+              "secret_type": "github_personal_access_token"
+            },
+            "repository": {
+              "full_name": "example-org/billing-service"
+            }
+          }
+        }
+      }
+    ],
+    "Claim the alert": [
+      {
+        "json": {
+          "alert_key": "example-org/billing-service#42:created"
+        }
+      }
+    ],
+    "Read the alert": [
+      {
+        "json": {
+          "number": 42,
+          "state": "open",
+          "secret_type": "github_personal_access_token",
+          "validity": "active",
+          "publicly_leaked": false,
+          "push_protection_bypassed_by": {
+            "login": "dana-reyes"
+          },
+          "created_at": "2026-12-29T07:05:00Z",
+          "html_url": "https://github.com/example-org/billing-service/security/secret-scanning/42"
+        }
+      }
+    ],
+    "Read the locations": [
+      {
+        "json": {
+          "type": "commit",
+          "details": {
+            "path": "deploy/release.sh",
+            "commit_sha": "cccccccccccccccccccccccccccccccccccccccc"
+          }
+        }
+      }
+    ],
+    "Read the repository": [
+      {
+        "json": {
+          "full_name": "example-org/billing-service",
+          "visibility": "private"
+        }
+      }
+    ],
+    "Read playbooks": [
+      {
+        "json": {
+          "secretType": "github_",
+          "provider": "GitHub",
+          "owner": "platform-team",
+          "channel": "#platform",
+          "revoker": "github",
+          "critical": "yes",
+          "steps": "Create a new fine-grained token with the same scopes and update the deploy secret."
+        }
+      },
+      {
+        "json": {
+          "secretType": "*",
+          "provider": "Unknown",
+          "owner": "security-team",
+          "channel": "#security",
+          "revoker": "manual",
+          "critical": "no",
+          "steps": "Find the owner, rotate, then disable the old value."
+        }
+      }
+    ],
+    "Read the commit": [
+      {
+        "json": {
+          "sha": "cccccccccccccccccccccccccccccccccccccccc",
+          "author": {
+            "login": "dana-reyes"
+          },
+          "commit": {
+            "author": {
+              "date": "2026-12-28T06:30:00Z"
+            }
+          }
+        }
+      }
+    ],
+    "Tell the owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to revoke": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Fetch the secret value": [
+      {
+        "json": {
+          "number": 42,
+          "secret": "EXAMPLE_TOKEN"
+        }
+      }
+    ],
+    "Revoke at GitHub": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open incident": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Mark notified": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Wait for the deadline": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Check the alert again": [
+      {
+        "json": {
+          "number": 42,
+          "state": "open",
+          "validity": "inactive"
+        }
+      }
+    ],
+    "Resolve the alert": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record contained": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report containment": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Escalate": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record escalation": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

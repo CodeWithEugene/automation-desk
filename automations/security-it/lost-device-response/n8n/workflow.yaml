@@ -1,0 +1,192 @@
+nodes:
+  - name: Loss report webhook
+    section: 1. Take the report
+    type: webhook
+    params: {httpMethod: POST, path: lost-device, authentication: headerAuth, responseMode: responseNode, options: {}}
+    note: From a form behind your single sign-on
+  - name: Settings
+    type: set
+    json: {oktaUrl: "https://example.okta.com", securityChannel: "#security", privacyChannel: "#privacy", holdHours: 24, sheetId: YOUR_SHEET_ID, jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Check report
+    type: code
+    code: |
+      const b = $('Loss report webhook').first().json.body ?? {};
+      const s = (v) => String(v ?? '').trim();
+      const report = { reporter: s(b.reporter).toLowerCase(), device: s(b.device), what: s(b.what).toLowerCase(), lastSeen: s(b.lastSeen), place: s(b.place).slice(0, 200) };
+      const ok = /^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(report.reporter) && ['lost', 'stolen'].includes(report.what) && !Number.isNaN(Date.parse(report.lastSeen));
+      return [{ json: { now: new Date().toISOString(), ok, report } }];
+  - {name: "Usable report?", type: if, when: "$json.ok"}
+  - name: Answer unusable
+    type: respondToWebhook
+    after: "Usable report?:false"
+    params: {respondWith: json, responseBody: "={{ { result: 'send reporter, what (lost or stolen) and lastSeen' } }}", options: {responseCode: 400}}
+  - name: Flag bad report
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: ":warning: A lost device report was incomplete and was not processed. Contact the sender directly."}
+  - name: Answer received
+    type: respondToWebhook
+    after: "Usable report?:true"
+    params: {respondWith: json, responseBody: "={{ { result: 'received' } }}", options: {}}
+
+  - name: List managed devices
+    section: 2. Find the device and owner
+    type: httpRequest
+    onError: continue
+    params:
+      url: https://graph.microsoft.com/v1.0/deviceManagement/managedDevices
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: $filter, value: "=userPrincipalName eq '{{ $('Check report').first().json.report.reporter }}'"}
+  - name: Find Okta user
+    type: httpRequest
+    onError: continue
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($('Check report').first().json.report.reporter) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Read data register
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Register}
+  - name: Build input
+    type: code
+    code: |
+      const c = $('Check report').first().json;
+      const graph = $('List managed devices').first().json;
+      const okta = $('Find Okta user').first().json;
+      const entry = $input.all().map((i) => i.json).find((r) => String(r.email ?? '').toLowerCase() === c.report.reporter);
+      const devices = (graph.value ?? []).map((d) => ({ id: d.id, name: d.deviceName ?? '', serial: d.serialNumber ?? '', os: d.operatingSystem ?? '', model: d.model ?? '', owner: d.managedDeviceOwnerType ?? 'unknown', encrypted: d.isEncrypted === true, compliance: d.complianceState ?? 'unknown', lastSync: d.lastSyncDateTime ?? '' }));
+      return [{ json: { now: c.now, report: c.report, devices, mdmAnswered: !graph.error, oktaId: okta.id ?? null,
+        sensitive: !entry || String(entry.dataClass).toLowerCase() === 'restricted', settings: { holdHours: $('Settings').first().json.holdHours } } }];
+  - {name: Assess the risk, section: 3. Assess, type: logic}
+  - name: Post case
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ $json.caseText }}"}
+  - name: Tell reporter
+    type: gmail
+    after: Assess the risk
+    params: {sendTo: "={{ $('Build input').first().json.report.reporter }}", subject: "Your lost device report", emailType: text, message: "={{ $json.reporterText }}"}
+  - name: Open incident
+    type: jira
+    after: Assess the risk
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.title }}"
+      additionalFields: {description: "={{ $json.caseText }}"}
+  - name: "Privacy review?"
+    type: if
+    after: Assess the risk
+    when: "$json.privacyText !== ''"
+  - name: Open privacy task
+    type: jira
+    after: "Privacy review?:true"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Privacy assessment: {{ $json.title }}"
+      additionalFields: {description: "={{ $json.privacyText }}"}
+  - name: Tell privacy lead
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.privacyChannel }}"}, text: "={{ $('Assess the risk').first().json.privacyText }}"}
+
+  - name: Ask to contain
+    section: 4. Contain with approval
+    type: slack
+    after: Assess the risk
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}
+      message: "={{ $json.containQuestion }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 30, resumeUnit: minutes}}}
+  - {name: "Containment approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Warn nothing contained
+    type: slack
+    after: "Containment approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "=:rotating_light: No decision or refused: nothing was locked or signed out for {{ $('Assess the risk').first().json.title }}."}
+  - name: "Lockable?"
+    type: if
+    after: "Containment approved?:true"
+    when: "$('Assess the risk').first().json.lockUrl !== ''"
+  - name: Lock device
+    type: httpRequest
+    after: "Lockable?:true"
+    params:
+      method: POST
+      url: "={{ $('Assess the risk').first().json.lockUrl }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+  - name: "Has Okta account?"
+    type: if
+    after: "Containment approved?:true"
+    when: "$('Build input').first().json.oktaId !== null"
+  - name: Revoke sessions
+    type: httpRequest
+    after: "Has Okta account?:true"
+    params:
+      method: DELETE
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ $('Build input').first().json.oktaId }}/sessions?oauthTokens=true"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+
+  - name: "Data removal advised?"
+    section: 5. Remove data if still missing
+    type: if
+    after: "Containment approved?:true"
+    when: "$('Assess the risk').first().json.removal !== 'none'"
+  - name: Hold before removal
+    type: wait
+    after: "Data removal advised?:true"
+    note: 0 hours for stolen or unencrypted
+    params: {amount: "={{ $('Assess the risk').first().json.holdHours }}", unit: hours}
+  - name: Read found list
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Found}
+  - name: Check if found
+    type: code
+    code: |
+      const out = $('Assess the risk').first().json;
+      const since = Date.parse($('Build input').first().json.report.lastSeen);
+      const found = $input.all().some((i) => i.json.serial && String(i.json.serial).toUpperCase() === out.serial.toUpperCase() && Date.parse(i.json.foundAt) >= since);
+      return [{ json: { found } }];
+  - {name: "Still missing?", type: if, when: "!$json.found"}
+  - name: Note device recovered
+    type: slack
+    after: "Still missing?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ 'Device ' + $('Assess the risk').first().json.serial + ' is on the found list. No data was removed. Unlock it and check it.' }}"}
+  - name: Ask to remove data
+    type: slack
+    after: "Still missing?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}
+      message: "={{ $('Assess the risk').first().json.removeQuestion }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Removal approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Remove data
+    type: httpRequest
+    after: "Removal approved?:true"
+    note: Wipe for company devices, retire for personal
+    params:
+      method: POST
+      url: "={{ $('Assess the risk').first().json.removeUrl }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+  - name: Confirm removal sent
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ 'Intune accepted the ' + $('Assess the risk').first().json.removal + ' command for ' + $('Assess the risk').first().json.serial + '. It runs when the device next connects.' }}"}
+  - name: Note data kept
+    type: slack
+    after: "Removal approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ 'No data was removed from ' + $('Assess the risk').first().json.serial + '. The incident stays open.' }}"}

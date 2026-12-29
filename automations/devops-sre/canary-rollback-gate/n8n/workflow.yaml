@@ -1,0 +1,261 @@
+nodes:
+  - name: Canary check requested
+    section: 1. Receive
+    type: webhook
+    note: The pipeline calls after each canary step
+    params:
+      httpMethod: POST
+      path: canary-gate
+      authentication: headerAuth
+      responseMode: responseNode
+      options: {}
+  - name: Settings
+    type: set
+    json: {prometheusUrl: 'https://prometheus.example.com', alertmanagerUrl: 'https://alertmanager.example.com', kubernetesUrl: 'https://kube.example.com', slackChannel: '#releases', jiraProjectId: '10000', jiraIssueTypeId: '10001', minRequests: 500, severeMinRequests: 100,
+      severeMinErrors: 20, severeErrorPct: 5, maxErrorGapPct: 0.5, maxLatencyRatio: 1.3, minLatencyGapMs: 100, maxHolds: 3, retryAfterSeconds: 600}
+  - name: Check request
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const b = $('Canary check requested').first().json.body ?? {};
+      // These values go into URLs and PromQL, so only plain names are accepted.
+      const name = /^[a-z0-9][a-z0-9-]{0,62}$/;
+      const hash = /^[a-z0-9]{5,16}$/;
+      const ok = [b.service, b.namespace, b.rollout].every((v) => typeof v === 'string' && name.test(v)) && typeof b.canaryHash === 'string' && hash.test(b.canaryHash)
+        && typeof b.stableHash === 'string' && hash.test(b.stableHash) && Number.isInteger(b.step) && b.step >= 0 && typeof b.finalStep === 'boolean';
+      const request = ok ? { service: b.service, namespace: b.namespace, rollout: b.rollout, canaryHash: b.canaryHash, stableHash: b.stableHash, step: b.step, finalStep: b.finalStep } : null;
+      return [{ json: { ok, request, releaseId: ok ? `${b.namespace}/${b.rollout}/${b.canaryHash}/${b.step}` : null, now: new Date().toISOString() } }];
+  - {name: 'Valid request?', type: if, when: $json.ok}
+  - name: Reject request
+    type: respondToWebhook
+    after: Valid request?:false
+    params:
+      respondWith: json
+      responseBody: '={{ { verdict: ''hold'', reasons: [''The request is missing a field or has an unsafe value.''] } }}'
+      options: {responseCode: 400}
+  - name: Read rollout
+    section: 2. Collect evidence
+    type: httpRequest
+    after: Valid request?:true
+    onError: continue
+    note: Is this still the live canary?
+    params: {url: '={{ $(''Settings'').first().json.kubernetesUrl }}/apis/argoproj.io/v1alpha1/namespaces/{{ $(''Check request'').first().json.request.namespace }}/rollouts/{{ $(''Check request'').first().json.request.rollout }}', authentication: genericCredentialType,
+      genericAuthType: httpHeaderAuth}
+  - name: Read earlier checks
+    type: postgres
+    after: Read rollout
+    params:
+      operation: executeQuery
+      query: SELECT verdict, breach FROM canary_checks WHERE release_id = $1 ORDER BY id
+      options: {queryReplacement: '={{ [$(''Check request'').first().json.releaseId] }}'}
+    always: true
+  - name: Query request counts
+    type: httpRequest
+    after: Read earlier checks
+    onError: continue
+    params:
+      url: ={{ $('Settings').first().json.prometheusUrl }}/api/v1/query
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+        - {name: query, value: '=sum by (rollouts_pod_template_hash, route) (increase(http_requests_total{service="{{ $(''Check request'').first().json.request.service }}"}[10m]))'}
+  - name: Query error counts
+    type: httpRequest
+    after: Read earlier checks
+    onError: continue
+    params:
+      url: ={{ $('Settings').first().json.prometheusUrl }}/api/v1/query
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+        - {name: query, value: '=sum by (rollouts_pod_template_hash, route) (increase(http_requests_total{service="{{ $(''Check request'').first().json.request.service }}",code=~"5.."}[10m]))'}
+  - name: Query p99 latency
+    type: httpRequest
+    after: Read earlier checks
+    onError: continue
+    params:
+      url: ={{ $('Settings').first().json.prometheusUrl }}/api/v1/query
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+        - {name: query, value: '=histogram_quantile(0.99, sum by (rollouts_pod_template_hash, le) (increase(http_request_duration_seconds_bucket{service="{{ $(''Check request'').first().json.request.service }}"}[10m])))'}
+  - name: Fetch firing alerts
+    type: httpRequest
+    after: Read earlier checks
+    always: true
+    onError: continue
+    params:
+      url: ={{ $('Settings').first().json.alertmanagerUrl }}/api/v2/alerts
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+        - {name: filter, value: '=service="{{ $(''Check request'').first().json.request.service }}"'}
+        - {name: active, value: 'true'}
+        - {name: silenced, value: 'false'}
+  - name: Wait for evidence
+    type: merge
+    after: [Query request counts, Query error counts, Query p99 latency, Fetch firing alerts]
+    params: {}
+  - name: Build input
+    section: 3. Judge
+    type: code
+    code: |
+      const plan = $('Check request').first().json;
+      const settings = $('Settings').first().json;
+      const names = ['Query request counts', 'Query error counts', 'Query p99 latency'];
+      const replies = names.map((n) => $(n).first().json);
+      const bad = replies.findIndex((r) => r.status !== 'success');
+      const deaf = $('Fetch firing alerts').all().some((i) => i.json.error);
+      const metricsError = bad >= 0 ? `${names[bad]} failed` : deaf ? 'Fetch firing alerts failed' : null;
+      const [counts, errors, p99] = replies.map((r) => (bad < 0 ? r.data.result : []));
+      const { canaryHash, stableHash } = plan.request;
+      const hash = (s) => s.metric.rollouts_pod_template_hash;
+      const side = (h, route) => {
+        const get = (list) => Math.round(Number(list.find((s) => hash(s) === h && s.metric.route === route)?.value[1] ?? 0));
+        return { requests: get(counts), errors: get(errors) };
+      };
+      const names2 = [...new Set(counts.filter((s) => [canaryHash, stableHash].includes(hash(s))).map((s) => s.metric.route))].sort();
+      const routes = names2.map((route) => ({ route, canary: side(canaryHash, route), baseline: side(stableHash, route) }));
+      const ms = (h) => {
+        const seconds = Number(p99.find((s) => hash(s) === h)?.value[1] ?? NaN);
+        return Number.isFinite(seconds) ? Math.round(seconds * 1000) : null;
+      };
+      const r = $('Read rollout').first().json;
+      const rollout = r.status?.currentPodHash ? { currentHash: r.status.currentPodHash, stableHash: r.status.stableRS ?? '', aborted: r.status.abort === true } : null;
+      const alerts = [...new Set($('Fetch firing alerts').all().map((i) => i.json.labels?.alertname).filter(Boolean))].sort();
+      const history = $('Read earlier checks').all().map((i) => i.json).filter((h) => h.verdict).map((h) => ({ verdict: h.verdict, breach: h.breach === true }));
+      const { minRequests, severeMinRequests, severeMinErrors, severeErrorPct, maxErrorGapPct, maxLatencyRatio, minLatencyGapMs, maxHolds, retryAfterSeconds } = settings;
+      return [{ json: {
+        now: plan.now, request: plan.request, rollout, metricsError, routes, latency: { canaryMs: ms(canaryHash), baselineMs: ms(stableHash) }, alerts, history,
+        settings: { minRequests, severeMinRequests, severeMinErrors, severeErrorPct, maxErrorGapPct, maxLatencyRatio, minLatencyGapMs, maxHolds, retryAfterSeconds },
+      } }];
+  - {name: Judge canary, type: logic}
+  - name: Record check
+    type: postgres
+    after: Judge canary
+    params:
+      operation: executeQuery
+      query: INSERT INTO canary_checks (release_id, verdict, breach, reasons) VALUES ($1, $2, $3, $4) RETURNING id
+      options: {queryReplacement: '={{ [$json.releaseId, $json.waiting ? ''waiting'' : $json.verdict, $json.breach, $json.reasons.join('' '')] }}'}
+  - {name: Route verdict, type: switch, route: '[''promote'', ''hold'', ''ask'', ''rollback'', ''stale''].indexOf($(''Judge canary'').first().json.verdict)', outputs: 5}
+  - name: Answer promote
+    type: respondToWebhook
+    after: Route verdict:0
+    params:
+      respondWith: json
+      responseBody: '={{ { verdict: $(''Judge canary'').first().json.verdict, reasons: $(''Judge canary'').first().json.reasons, retryAfterSeconds: $(''Judge canary'').first().json.retryAfterSeconds } }}'
+      options: {responseCode: 200}
+  - {name: 'Breach seen?', section: 4. Hold, type: if, after: 'Route verdict:1', when: $('Judge canary').first().json.breach === true}
+  - name: Warn release channel
+    type: slack
+    after: Breach seen?:true
+    params:
+      select: channel
+      channelId: {__rl: true, mode: name, value: '={{ $(''Settings'').first().json.slackChannel }}'}
+      text: ={{ $('Judge canary').first().json.message }}
+  - name: Answer hold
+    type: respondToWebhook
+    after: [Warn release channel, 'Breach seen?:false']
+    params:
+      respondWith: json
+      responseBody: '={{ { verdict: $(''Judge canary'').first().json.verdict, reasons: $(''Judge canary'').first().json.reasons, retryAfterSeconds: $(''Judge canary'').first().json.retryAfterSeconds } }}'
+      options: {responseCode: 200}
+  - name: Answer stale
+    type: respondToWebhook
+    after: Route verdict:4
+    params:
+      respondWith: json
+      responseBody: '={{ { verdict: $(''Judge canary'').first().json.verdict, reasons: $(''Judge canary'').first().json.reasons, retryAfterSeconds: $(''Judge canary'').first().json.retryAfterSeconds } }}'
+      options: {responseCode: 409}
+  - name: Answer pending
+    type: respondToWebhook
+    after: Route verdict:2
+    params:
+      respondWith: json
+      responseBody: '={{ { verdict: ''hold'', reasons: $(''Judge canary'').first().json.reasons, retryAfterSeconds: $(''Judge canary'').first().json.retryAfterSeconds } }}'
+      options: {responseCode: 200}
+  - name: Ask release owner
+    section: 5. Ask a person
+    type: slack
+    note: No answer counts as no
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: '={{ $(''Settings'').first().json.slackChannel }}'}
+      message: '={{ $(''Judge canary'').first().json.message }}
+    
+    
+        Continue the rollout? Declining aborts it.'
+      approvalOptions:
+        values: {approvalType: double}
+      options:
+        limitWaitTime:
+          values: {resumeUnit: hours, resumeAmount: 4}
+  - {name: 'Approved?', type: if, when: '$json.data?.approved === true'}
+  - name: Record approval
+    type: postgres
+    after: Approved?:true
+    params:
+      operation: executeQuery
+      query: INSERT INTO canary_checks (release_id, verdict, breach, reasons) VALUES ($1, $2, $3, $4) RETURNING id
+      options: {queryReplacement: '={{ [$(''Judge canary'').first().json.releaseId, ''approved'', false, $(''Judge canary'').first().json.reasons.join('' '')] }}'}
+  - name: Record decline
+    type: postgres
+    after: Approved?:false
+    params:
+      operation: executeQuery
+      query: INSERT INTO canary_checks (release_id, verdict, breach, reasons) VALUES ($1, $2, $3, $4) RETURNING id
+      options: {queryReplacement: '={{ [$(''Judge canary'').first().json.releaseId, ''declined'', false, $(''Judge canary'').first().json.reasons.join('' '')] }}'}
+  - name: Answer rollback
+    type: respondToWebhook
+    after: Route verdict:3
+    params:
+      respondWith: json
+      responseBody: '={{ { verdict: $(''Judge canary'').first().json.verdict, reasons: $(''Judge canary'').first().json.reasons, retryAfterSeconds: $(''Judge canary'').first().json.retryAfterSeconds } }}'
+      options: {responseCode: 200}
+  - name: Abort rollout
+    section: 6. Roll back
+    type: httpRequest
+    after: [Answer rollback, Record decline]
+    onError: continue
+    note: Same patch as kubectl argo rollouts abort
+    params: {method: PATCH, url: '={{ $(''Settings'').first().json.kubernetesUrl }}/apis/argoproj.io/v1alpha1/namespaces/{{ $(''Check request'').first().json.request.namespace }}/rollouts/{{ $(''Check request'').first().json.request.rollout }}/status', authentication: genericCredentialType,
+      genericAuthType: httpHeaderAuth, sendBody: true, contentType: raw, rawContentType: application/merge-patch+json, body: '={{ JSON.stringify({ status: { abort: true } }) }}'}
+  - {name: 'Abort worked?', type: if, when: '!$json.error'}
+  - name: Report rollback
+    type: slack
+    after: Abort worked?:true
+    params:
+      select: channel
+      channelId: {__rl: true, mode: name, value: '={{ $(''Settings'').first().json.slackChannel }}'}
+      text: ={{ $('Judge canary').first().json.message }} The rollout is aborted.
+  - name: Open follow-up ticket
+    type: jira
+    after: Abort worked?:true
+    params:
+      project: {__rl: true, mode: id, value: '={{ $(''Settings'').first().json.jiraProjectId }}'}
+      issueType: {__rl: true, mode: id, value: '={{ $(''Settings'').first().json.jiraIssueTypeId }}'}
+      summary: '=Canary rolled back: {{ $(''Check request'').first().json.request.service }} {{ $(''Check request'').first().json.request.canaryHash }}'
+      additionalFields: {description: '={{ $(''Judge canary'').first().json.message }}'}
+  - name: 'Page: abort failed'
+    type: httpRequest
+    after: Abort worked?:false
+    note: A bad canary is still taking traffic
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: '={{ JSON.stringify({ event_action: ''trigger'', dedup_key: ''canary:'' + $(''Judge canary'').first().json.releaseId, payload: { summary: ''Canary abort failed: '' + $(''Check request'').first().json.request.service, source: $(''Check request'').first().json.request.rollout,
+        severity: ''critical'', custom_details: { verdict: $(''Judge canary'').first().json.message } } }) }}'
+      options: {}

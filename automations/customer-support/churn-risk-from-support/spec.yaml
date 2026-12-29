@@ -1,0 +1,71 @@
+title: Churn risk from support tickets
+summary: Scores every account weekly from its ticket history, quotes the words that show intent to leave, alerts the owner and tells the lead when nobody acts.
+effort: M
+tags: [churn, customer-success, zendesk, account-health]
+problem: >
+  The warning signs before a lost renewal are often in the support queue: a jump in tickets, reopened problems,
+  bad ratings, or a sentence about leaving inside a billing question. The account owner rarely reads the queue,
+  and a score that fires every week for the same account soon gets ignored.
+who: [Customer success managers, Support leads at B2B software companies]
+bottlenecks:
+  - {before: Somebody has to read every account's tickets, after: A weekly run compares each account with its own earlier period}
+  - {before: A threat to cancel is buried in a ticket, after: It is quoted to the account owner word for word}
+  - {before: The same account is flagged every week, after: A repeat alert needs a clearly worse score or three weeks of quiet}
+  - {before: Flags are ignored without anyone noticing, after: An unacknowledged flag goes to the team lead once}
+trigger: {type: schedule, detail: Mondays at 07:00.}
+inputs:
+  - {name: accounts, type: "array of {orgId, name, arr, renewalDate, owner}", source: Accounts tab, required: true}
+  - {name: tickets, type: "array of {id, orgId, createdAt, priority, status, csat, reopens, text}", source: Zendesk export and ticket metrics, required: true}
+  - {name: readings, type: "array of {orgId, signals or error}", source: Claude, required: true}
+  - {name: flags, type: "array of {orgId, flaggedAt, score, tier, acknowledgedAt}", source: Flags tab, required: false}
+  - {name: truncated, type: boolean, source: Zendesk export, required: true}
+  - {name: settings, type: object, source: Settings, required: true}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: alerts, type: array, destination: "Gmail, Zendesk and Slack"}
+  - {name: escalations, type: array, destination: Slack}
+  - {name: digest, type: text, destination: Slack}
+  - {name: record, type: array, destination: Flags tab}
+  - {name: scores, type: array, destination: Review}
+  - {name: summary, type: object, destination: Runs tab}
+steps:
+  - {name: Weekly schedule, kind: trigger, detail: Reads the account list and earlier flags., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Export tickets, kind: fetch, detail: Eight weeks of tickets for known organisations., make: Zendesk, zapier: Zendesk}
+  - {name: Count reopens, kind: fetch, detail: Ticket metrics for up to five recent tickets per account., make: Zendesk, zapier: Zendesk}
+  - {name: Read for intent to leave, kind: ai, detail: Claude reports cancellation or competitor talk with an exact quote., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Score accounts, kind: logic, detail: "Adds points, weighs renewal, checks quotes and past flags.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Alert the owner, kind: action, detail: "Email, follow-up ticket and channel message.", make: "Gmail, Zendesk, Slack", zapier: "Gmail, Zendesk, Slack"}
+  - {name: Escalate ignored flags, kind: human, detail: Tells the lead when nobody acknowledged., make: Slack, zapier: Slack}
+  - {name: Remember, kind: store, detail: Appends flags and a run summary., make: Google Sheets, zapier: Google Sheets}
+ai:
+  role: Finds statements about leaving or about another supplier in a customer's own words.
+  guardrail: A signal counts only if its quote of 15 characters or more is found in that ticket. It cannot lower a score, and a failed reading puts the account on the watch list.
+decision_rules:
+  - "Volume: at least 3 tickets in 28 days and at least twice the 28 days before, 25 points."
+  - "Silence: no tickets after 5 or more in the period before, 20 points, only when the export was complete."
+  - "Two or more reopened tickets, 20 points. Each bad rating 15 points, at most 30."
+  - "A high or urgent ticket still open after more than 7 days, 15 points."
+  - "A quoted threat to leave, 35 points. A quoted mention of another supplier, 20 points."
+  - "Renewal within 90 days multiplies the total by 1.5, capped at 100."
+  - "50 or more is high, 25 or more is watch."
+  - "An account flagged in the last 21 days is alerted again only if the score rose by 15."
+  - "A high flag not acknowledged after 7 days is escalated once while the account is not healthy."
+failure_modes:
+  - {what: Claude fails or refuses for an account, handling: The account goes on the watch list with a note to read it by hand}
+  - {what: More than 1000 tickets in eight weeks, handling: The run log says incomplete and silence is not scored. Page through the export for large queues}
+  - {what: A Zendesk call fails, handling: The run stops and nothing is recorded. Run it again}
+  - {what: An account has no organisation in Zendesk, handling: Its tickets are not counted. Keep orgId filled in}
+idempotency: Flags are read first. Running twice in a week does not repeat alerts for the same score, but the watch list is posted again.
+security: Ticket subjects and first messages go to Claude. Check that your customer contracts allow it. Scores are about accounts, not people, and no customer is contacted.
+limits: The points are a starting rule, not a trained model. Compare them with the accounts you actually lost and change them. Only the first message of a ticket is read.
+metrics: [Share of lost accounts that were flagged 60 days earlier, Flags acknowledged within 7 days, False alarms per month]
+setup:
+  - "Create a Google Sheet with tabs Accounts (orgId, name, arr, renewalDate, owner), Flags (orgId, flaggedAt, score, tier, acknowledgedAt) and Runs (loggedAt, accounts, high, watch, alerted, incomplete)."
+  - Connect Zendesk, Gmail, Slack and Anthropic and set the channels.
+  - Run it for a month and compare the list with what your account owners would have said.
+sources:
+  - {title: Support signals that predict churn, url: "https://resources.rework.com/libraries/ai-for-customer-service/support-signals-that-predict-churn", note: "Signal families and the advice to compare a model with a simple rule. It gives no universal thresholds; the numbers here are ours"}
+  - {title: Zendesk Search API, url: "https://developer.zendesk.com/api-reference/ticketing/ticket-management/search/", note: Export endpoint and result limits}
+  - {title: Zendesk search reference, url: "https://support.zendesk.com/hc/en-us/articles/4408886879258", note: Date query syntax}
+  - {title: Zendesk ticket metrics, url: "https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_metrics/", note: Reopen counts}
+  - {title: "n8n template: predict churn with HubSpot and Google Sheets", url: "https://n8n.io/workflows/10199", note: A scoring-only approach to the same question}

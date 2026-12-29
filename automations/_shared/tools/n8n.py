@@ -14,6 +14,15 @@ VERSION = {"scheduleTrigger": 1.2, "webhook": 2, "manualTrigger": 1, "code": 2, 
 INTERNAL = {"code", "if", "switch", "set", "merge", "splitOut", "noOp", "stopAndError", "removeDuplicates", "respondToWebhook", "manualTrigger"}
 CLAUDE = "claude-opus-5-6"
 
+PER_ITEM = re.compile(r"\$json|\$input|\$itemIndex|\.item\b|itemMatching|autoMapInputData|inputDataFieldName|binaryData")
+
+WRITE = re.compile(r"=?\s*(INSERT|UPDATE|DELETE)\b", re.I)
+
+def as_read(query):
+    """After a write that touched no row, n8n sends on {success: true}. Read from the write instead, so that no row means no item."""
+    start = "=" if query.startswith("=") else ""
+    return f"{start}WITH done AS ({query.removeprefix('=').strip().rstrip(';')}) SELECT * FROM done"
+
 def expand(nodes):
     """Turn the `claude` shorthand into a request node plus a node that checks and parses the answer."""
     out = []
@@ -84,6 +93,7 @@ def workflow(spec, slug, graph, logic, fixtures):
         elif "when" in n:
             params = {"conditions": {"options": {"caseSensitive": True, "leftValue": "", "typeValidation": "strict", "version": 2}, "conditions": [{"id": uid(n["name"] + "/when"), "leftValue": "={{ " + n["when"] + " }}", "rightValue": "", "operator": {"type": "boolean", "operation": "true", "singleValue": True}}], "combinator": "and"}, "options": {}}
         elif "route" in n: params = {"mode": "expression", "numberOutputs": n["outputs"], "output": "={{ " + n["route"] + " }}"}
+        if kind == "postgres" and WRITE.match(params.get("query", "")): params = {**params, "query": as_read(params["query"])}
         parents = []
         for i, a in enumerate(n["after"]):
             parent, _, port = a.partition(":")
@@ -99,6 +109,7 @@ def workflow(spec, slug, graph, logic, fixtures):
         if n.get("claude") or n.get("onError") == "continue": node["onError"] = "continueRegularOutput"
         if kind == "httpRequest" and (n.get("claude") or n.get("retry") or params.get("method", "GET") == "GET"): node.update(retryOnFail=True, maxTries=3, waitBetweenTries=2000)
         if n.get("always"): node["alwaysOutputData"] = True
+        if kind not in INTERNAL | {"wait"} and parents and not PER_ITEM.search(json.dumps(params)): node["executeOnce"] = True  # else n8n repeats the same call for every item it receives
         if n.get("labels"):
             if kind != "switch" or len(n["labels"]) != n["outputs"]: raise ValueError(f"{n['name']}: labels needs one name per switch output")
             node.update(notes=" | ".join(n["labels"]), notesInFlow=True)

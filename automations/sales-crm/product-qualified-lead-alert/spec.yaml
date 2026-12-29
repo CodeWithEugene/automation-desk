@@ -1,0 +1,67 @@
+title: Product qualified lead alerts with follow-up
+summary: Scores each customer domain on real product use each weekday, gives the right person a task with the reasons, stays quiet about accounts already raised, and escalates follow-ups nobody did.
+effort: M
+tags: [plg, sales, posthog, hubspot, lead-scoring]
+problem: >
+  Product-led companies see who is ready to buy in their usage data, but sales does not look there.
+  The first alert that gets built fires on single events and on personal email addresses, repeats every day,
+  lands on accounts that already have an open deal, and nobody checks whether anyone called. Reps mute it.
+who: [Product-led B2B software companies, Revenue operations, Sales and customer success teams]
+bottlenecks:
+  - {before: "A rep hears about a fast-growing account weeks later", after: A task reaches the owner the next weekday morning}
+  - {before: Alerts fire for every event and every personal address, after: "Accounts are scored by domain, with a minimum of two active people"}
+  - {before: The same account is raised again and again, after: An account is quiet for 14 days unless its score jumps}
+  - {before: Nobody knows whether the alert was followed up, after: An open task is escalated to the sales lead once after 3 days}
+trigger: {type: schedule, detail: "Weekdays at 07:00."}
+inputs:
+  - {name: usage, type: "array of {domain, active7, prev7, invites, integrations, limits, pricing, lastUser, lastSeen}", source: PostHog HogQL query, required: true}
+  - {name: companies and deals, type: arrays, source: HubSpot, required: false, notes: A domain without a company is flagged}
+  - {name: owners, type: "array of {id, name, active}", source: HubSpot, required: true}
+  - {name: ledger, type: "array of {domain, action, score, ownerId, taskId, at}", source: Google Sheet, required: true}
+  - {name: tasks, type: "array of {id, status}", source: HubSpot, required: false}
+outputs:
+  - {name: tasks, type: array, destination: HubSpot, notes: "New business to the company owner, expansion to customer success"}
+  - {name: dealNotes, type: array, destination: Slack, notes: Accounts with an open deal}
+  - {name: unknown, type: array, destination: Slack, notes: Qualified domains missing from the CRM}
+  - {name: escalations, type: array, destination: Sales lead, notes: Tasks left open}
+steps:
+  - {name: Weekday schedule, kind: trigger, detail: Starts the run., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Query usage, kind: fetch, detail: One HogQL query groups 14 days of events by email domain., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Add CRM context, kind: fetch, detail: "Reads companies, their deals, owners, the alert log and earlier task status.", make: "HubSpot, Google Sheets", zapier: "HubSpot, Google Sheets"}
+  - {name: Score accounts, kind: logic, detail: "Named points, routing by deal and customer stage, cooldown and rep load.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Check freshness, kind: decision, detail: Stops and says so when tracking has gone quiet., make: Router, zapier: Paths}
+  - {name: Create tasks, kind: action, detail: Makes a task linked to the company and logs its ID., make: HubSpot, zapier: HubSpot}
+  - {name: Post notes, kind: action, detail: Tells deal owners about their accounts and flags unknown companies., make: Slack, zapier: Slack}
+  - {name: Escalate, kind: action, detail: Sends overdue follow-ups to the sales lead once., make: Slack, zapier: Slack}
+decision_rules:
+  - "Points: 35 for 8 or more active people or 25 for 3 to 7; 15 for growth of half again and at least 2 people; 15 for 2 or more invitations; 15 for an integration; 20 for hitting a limit; 10 for 2 or more pricing visits; 10 for 20 to 2000 employees."
+  - An account qualifies at 50 points with at least 2 active people. Free mail and your own domains are excluded.
+  - At 70 points the task is high priority and due at once, otherwise due the next day.
+  - An account raised in the last 14 days stays quiet unless its score rose by 20.
+  - An open deal means a note to its owner, not a new task. A customer is raised only on a limit hit or growth, to customer success.
+  - Without an active owner the task goes to the rep with the fewest recent tasks, at most 5 per rep a run.
+  - A task still open 3 days after it was made is escalated once.
+  - If the newest usage is more than 24 hours old, nothing is raised and the lead is told.
+failure_modes:
+  - {what: Event tracking breaks, handling: The run reports stale data instead of an empty list}
+  - {what: Two company records share a domain, handling: "The customer record is used, then an owned one, then the oldest"}
+  - {what: A HubSpot search or batch read fails, handling: "The run continues with what it has, so accounts may look unknown. Check the Slack notes before creating companies"}
+  - {what: All reps are at their cap, handling: The account is listed as waiting and scored again next run}
+idempotency: Each task is logged with its ID and starts the cooldown. A run that stops between creating tasks and writing the log can create those tasks again.
+security: The PostHog key needs query read only. The HubSpot app needs to read companies, deals and owners and to write tasks. Email addresses of users reach Slack and HubSpot.
+limits: >
+  The query returns the 100 domains with most active users, and says when it hits that. The weights are a starting point, not a
+  validated model. Compare them with won and lost deals. Subsidiaries on other domains are separate accounts. Deals beyond the first 100 linked ones are not read.
+metrics: [Share of alerts followed up within 3 days, Meetings per alert, Win rate of flagged against unflagged accounts, Alerts marked not useful]
+setup:
+  - "Send events named user invited, integration connected and usage limit reached to PostHog with the person's email, or edit the query."
+  - "Create a Google Sheet tab named Alerts with columns domain, action, score, ownerId, taskId, at."
+  - "Connect the PostHog key as an Authorization header, and HubSpot, Sheets and Slack."
+  - "Set project, channels, rep owner IDs, the customer success owner ID and your own domain in Settings."
+  - Run for two weeks in a test channel and tune the weights in the logic.
+sources:
+  - {title: "PostHog query API", url: "https://posthog.com/docs/api/queries", note: "HogQL over HTTP, row and rate limits"}
+  - {title: "HubSpot CRM search", url: "https://developers.hubspot.com/docs/api-reference/search/guide", note: Company search by domain}
+  - {title: "HubSpot associations", url: "https://developers.hubspot.com/docs/api-reference/crm-associations-v4/guide", note: "Batch read, and the task to company type"}
+  - {title: "HubSpot tasks", url: "https://developers.hubspot.com/docs/api-reference/crm-tasks-v3/guide", note: Task properties}
+  - {title: "RudderStack: building PQLs that convert", url: "https://www.rudderstack.com/blog/build-pqls-that-convert/", note: "How teams do it today: explicit rules, cooldowns and deduplication to stop alert noise"}

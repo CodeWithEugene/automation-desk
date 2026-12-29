@@ -233,6 +233,7 @@ For each ticket where the team wrote last, Claude says whether the team waits fo
 4. Set the protected tags, the limits and the Slack channel in Settings. Connect Freshdesk, Google Sheets, Slack and Anthropic.
 5. For Python and Rust, set FRESHDESK_PASSWORD to any text such as X. Freshdesk ignores it when an API key is used.
 6. Start with maxAutoClose set to 0, so that every closing asks for approval, and raise it when the lists look right.
+7. Keep pages at 10 or less, the most that Freshdesk search allows. With fewer than 30 waiting tickets, check that the run accepts the empty later pages, because Freshdesk does not document that answer.
 
 ### n8n
 

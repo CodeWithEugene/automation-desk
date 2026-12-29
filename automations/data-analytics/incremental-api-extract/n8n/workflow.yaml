@@ -1,0 +1,157 @@
+nodes:
+  - name: Every 15 minutes
+    section: 1. Plan
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: minutes, minutesInterval: 15}]}}
+  - name: Settings
+    type: set
+    json: {subdomain: example, streams: [tickets, users], initialStartTime: 1798761600, lookbackMinutes: 10, pageSize: 1000, maxBadPct: 5, failAlert: 3, staleHours: 6, channel: "#data-pipelines", jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Read extract state
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT stream, coalesce(cursor, '') AS cursor, coalesce(watermark, '') AS watermark, failures, coalesce(to_char(last_success_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS \"lastSuccessAt\" FROM extract_state"
+      options: {}
+  - name: Plan requests
+    type: code
+    note: Cursor if saved, else watermark minus a lookback
+    code: |
+      const s = $('Settings').first().json;
+      const saved = Object.fromEntries($input.all().filter((i) => i.json.stream).map((i) => [i.json.stream, i.json]));
+      return s.streams.map((stream) => {
+        const state = saved[stream] ?? { cursor: '', watermark: '', failures: 0, lastSuccessAt: '' };
+        const from = state.watermark ? Math.floor(Date.parse(state.watermark) / 1000) - s.lookbackMinutes * 60 : s.initialStartTime;
+        return { json: {
+          stream, state: { cursor: state.cursor, watermark: state.watermark, failures: state.failures, lastSuccessAt: state.lastSuccessAt },
+          url: `https://${s.subdomain}.zendesk.com/api/v2/incremental/${stream}/cursor`,
+          param: state.cursor ? 'cursor' : 'start_time', value: state.cursor || String(from), pageSize: s.pageSize,
+        } };
+      });
+
+  - name: Fetch page
+    section: 2. Extract
+    type: httpRequest
+    onError: continue
+    note: One page per stream per run
+    params:
+      url: "={{ $json.url }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: "={{ $json.param }}", value: "={{ $json.value }}"}
+          - {name: per_page, value: "={{ $json.pageSize }}"}
+      options: {batching: {batch: {batchSize: 1, batchInterval: 6000}}}
+  - name: Build input
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const plans = $('Plan requests').all().map((i) => i.json);
+      const replies = $('Fetch page').all().map((i) => i.json);
+      // n8n and the kits word a failed request differently, so look for the status wherever it is.
+      const status = (e) => Number(e.status ?? e.httpCode ?? String(e.message ?? e).match(/\b[45]\d\d\b/)?.[0] ?? 0);
+      const pages = plans.map((plan, i) => {
+        const r = replies[i];
+        const list = r.error ? null : r[plan.stream];
+        return {
+          stream: plan.stream, state: plan.state,
+          httpStatus: r.error ? status(r.error) : null,
+          items: Array.isArray(list) ? list.map((x) => ({
+            id: x.id ?? null, updatedAt: x.updated_at ?? null,
+            deleted: plan.stream === 'tickets' ? x.status === 'deleted' : x.active === false, payload: x,
+          })) : null,
+          afterCursor: r.after_cursor ?? '', endOfStream: r.end_of_stream === true,
+        };
+      });
+      return [{ json: { now: new Date().toISOString(), settings: { maxBadPct: s.maxBadPct, failAlert: s.failAlert, staleHours: s.staleHours }, pages } }];
+  - {name: Assess pages, type: logic}
+
+  - name: One bad record each
+    section: 3. Load
+    type: splitOut
+    after: Assess pages
+    params: {fieldToSplitOut: rejects, options: {}}
+  - name: Quarantine record
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO extract_quarantine (stream, why, payload) VALUES ($1, $2, $3::jsonb) RETURNING stream"
+      options: {queryReplacement: "={{ [$json.stream, $json.why, JSON.stringify($json.payload)] }}"}
+  - {name: "Anything to load?", type: if, after: Assess pages, when: "$json.loaded > 0"}
+  - name: One row each
+    type: splitOut
+    after: "Anything to load?:true"
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Upsert row
+    type: postgres
+    always: true
+    note: An older copy never overwrites a newer one
+    params:
+      operation: executeQuery
+      query: "INSERT INTO raw_records (stream, id, updated_at, deleted, payload) VALUES ($1, $2::bigint, $3::timestamptz, $4::boolean, $5::jsonb) ON CONFLICT (stream, id) DO UPDATE SET updated_at = excluded.updated_at, deleted = excluded.deleted, payload = excluded.payload WHERE excluded.updated_at >= raw_records.updated_at RETURNING id"
+      options: {queryReplacement: "={{ [$json.stream, $json.id, $json.updatedAt, $json.deleted, JSON.stringify($json.payload)] }}"}
+
+  - name: Rows written
+    section: 4. Check and checkpoint
+    type: code
+    code: |
+      return [{ json: { keys: $('Assess pages').first().json.keys } }];
+  - name: Verify load
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT e->>'stream' AS stream, count(r.id)::int AS present FROM json_array_elements($1::json) e LEFT JOIN raw_records r ON r.stream = e->>'stream' AND r.id = (e->>'id')::bigint AND r.updated_at >= (e->>'updatedAt')::timestamptz GROUP BY 1"
+      options: {queryReplacement: "={{ [JSON.stringify($json.keys)] }}"}
+  - name: Confirm cursors
+    type: code
+    after: ["Verify load", "Anything to load?:false"]
+    note: A cursor moves only when its rows are in the table
+    code: |
+      const plan = $('Assess pages').first().json;
+      const present = Object.fromEntries($input.all().filter((i) => i.json.present !== undefined).map((i) => [i.json.stream, i.json.present]));
+      const missing = [];
+      const states = plan.states.filter((s) => {
+        const expected = plan.keys.filter((k) => k.stream === s.stream).length;
+        const found = present[s.stream] ?? 0;
+        if (found >= expected) return true;
+        missing.push(`${s.stream}: only ${found} of ${expected} rows are in the table. The cursor stays`);
+        return false;
+      });
+      const alerts = [...plan.alerts, ...missing];
+      return [{ json: { states, alerts, text: ['Extract needs a look:', ...alerts.map((a) => `- ${a}`)].join('\n') } }];
+  - name: One state each
+    type: splitOut
+    params: {fieldToSplitOut: states, options: {}}
+  - name: Save cursor
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO extract_state (stream, cursor, watermark, failures, status, last_success_at) VALUES ($1, nullif($2, ''), nullif($3, ''), $4::int, $5, CASE WHEN $6::boolean THEN now() END) ON CONFLICT (stream) DO UPDATE SET cursor = excluded.cursor, watermark = excluded.watermark, failures = excluded.failures, status = excluded.status, last_success_at = coalesce(excluded.last_success_at, extract_state.last_success_at) RETURNING stream"
+      options: {queryReplacement: "={{ [$json.stream, $json.cursor, $json.watermark, $json.failures, $json.status, $json.succeeded] }}"}
+
+  - {name: "Anything to tell?", section: 5. Report, type: if, after: Confirm cursors, when: "$json.alerts.length > 0"}
+  - name: Tell the data team
+    type: slack
+    after: "Anything to tell?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $json.text }}"}
+  - name: One ticket each
+    type: splitOut
+    after: Assess pages
+    params: {fieldToSplitOut: tickets, options: {}}
+  - name: Open ticket
+    type: jira
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.summary }}"
+      additionalFields: {description: "={{ $json.detail }}"}
+  - name: Log run
+    type: postgres
+    after: Confirm cursors
+    params:
+      operation: executeQuery
+      query: "INSERT INTO extract_runs (ran_at, loaded, quarantined, summary) VALUES ($1::timestamptz, $2::int, $3::int, $4) RETURNING ran_at"
+      options: {queryReplacement: "={{ [$('Build input').first().json.now, $('Assess pages').first().json.loaded, $('Assess pages').first().json.quarantined, $('Assess pages').first().json.summary] }}"}

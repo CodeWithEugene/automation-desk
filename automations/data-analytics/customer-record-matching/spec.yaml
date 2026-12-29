@@ -1,0 +1,64 @@
+title: Match customer records across systems
+summary: Links each new source record to one customer, sends doubtful pairs to a data steward and never merges two people on a shared phone or surname alone.
+effort: M
+tags: [entity-resolution, record-linkage, postgres, data-stewardship]
+problem: >
+  The same customer arrives from the shop, the billing system and the support desk with different spellings, formats
+  and missing fields. Exact joins miss them, so reports count one person three times. Loose fuzzy joins do the opposite
+  and glue a household or two namesakes into one record, which is much harder to undo.
+who: [Data engineers, Analytics leads, Data stewards, CRM administrators]
+bottlenecks:
+  - {before: Analysts join on email and lose everyone who used a second address, after: "Six fields are weighed together, so one mismatch does not break a match"}
+  - {before: Fuzzy matching merges parents and children at one address, after: Different first names or birth dates always go to a person}
+  - {before: Doubtful pairs sit in a spreadsheet and are asked again next month, after: "Decisions are stored, applied on the next run and never asked twice"}
+trigger: {type: schedule, detail: "Every morning, for up to 200 records that have no link and no open review."}
+inputs:
+  - {name: records, type: "array of {id, given, family, email, phone, birthDate, postcode}", source: Postgres source_customers, required: true}
+  - {name: candidates, type: array of customers in the same shape, source: Postgres customers, required: true, notes: Only rows that share a blocking key with a record}
+  - {name: rejected, type: "array of {recordId, masterId}", source: Postgres match_reviews, required: false, notes: Pairs a steward refused}
+  - {name: decisions, type: "array of {reviewId, recordId, masterId, score, approved}", source: Postgres match_reviews, required: false}
+  - {name: waiting, type: "array of {reviewId, recordId, createdAt}", source: Postgres match_reviews, required: false}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Link at 18 points, review from 9, margin 4, shared at 3, remind after 3 days"}
+outputs:
+  - {name: links, type: array, destination: customer_links}
+  - {name: created, type: array, destination: customers and customer_links}
+  - {name: reviews, type: array, destination: match_reviews and Slack}
+  - {name: held, type: array, destination: Slack, notes: Records left for a later run}
+  - {name: duplicates, type: array, destination: Jira, notes: Two existing customers that look like one}
+  - {name: overdue, type: array, destination: Email to the data lead}
+steps:
+  - {name: Daily schedule, kind: trigger, detail: Starts before the morning reports., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read and block, kind: fetch, detail: "Reads unlinked records and only the customers that share an email, phone, birth date, or postcode and initial.", make: Postgres, zapier: PostgreSQL}
+  - {name: Read memory, kind: fetch, detail: "Reads refused pairs, new steward decisions and reviews still open.", make: Postgres, zapier: PostgreSQL}
+  - {name: Score pairs, kind: logic, detail: "Adds points for agreement and takes them away for conflict, then links, queues, creates or holds.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Write results, kind: store, detail: "Writes links, new customers and closed reviews.", make: Postgres, zapier: PostgreSQL}
+  - {name: Ask stewards, kind: human, detail: Queues doubtful pairs and posts IDs and reasons. A steward sets decision to approved or rejected., make: Slack, zapier: Slack}
+  - {name: Raise duplicates, kind: action, detail: Opens a task when a record matches two customers strongly. Nothing is merged., make: Jira, zapier: Jira}
+  - {name: Chase and log, kind: action, detail: Emails the data lead about old reviews and records the counts., make: Gmail and Postgres, zapier: Gmail and PostgreSQL}
+decision_rules:
+  - "Points: email 10 or -2, phone 7 or -1, family name 5, typo 3, else -4, first name 3, typo or initial 2, else -5, birth date 8, mistyped 3, else -8, postcode 3 or -1. A blank field scores 0."
+  - "18 or more links automatically. That needs, for example, email plus both names. From 9 to 17 a steward decides."
+  - "Never link automatically when first names or birth dates conflict, or when no email, phone or birth date agrees."
+  - "An email or phone held by 3 or more candidate customers is a shared one and is ignored."
+  - "If the second-best customer is fewer than 4 points behind, a person chooses. If both reach 18, a duplicate task is opened."
+  - A refused pair is never scored again. An approved pair is linked on the next run.
+  - A record with no family name, or with no email, phone and birth date, is held.
+  - Two records in one run that look alike create one customer. The second waits and links next time.
+  - A review open for 3 days or more is emailed to the data lead.
+failure_modes:
+  - {what: A wrong automatic link, handling: "Each link stores its score and method. Delete the row and add a rejected review so it is not repeated"}
+  - {what: Blocking misses a true match, handling: "A record with a changed email, phone and address creates a second customer. Add blocking keys that suit your data"}
+  - {what: Accented or non-Latin names, handling: "The query applies unaccent. Names written in two scripts are not matched"}
+  - {what: A run fails halfway, handling: "Inserts skip existing keys. Run it again and unlinked records are picked up"}
+idempotency: Linked and queued records are excluded by the query, links are unique per record and a new customer ID is derived from the record ID. A repeated run can repeat the Slack summary and the Jira task.
+security: Personal data stays in your database. Slack and Jira get record IDs and reasons only. Give the database role write access to the four matching tables and read access to the source table.
+limits: "The weights are a sensible start, not trained on your data. Measure precision on a labelled sample and adjust, or estimate them with a tool such as Splink. Nicknames are not recognised. The flow links records and never merges customers."
+metrics: [Share of records linked automatically, Share of reviews approved, Wrong links found later, Median days a review waits]
+setup:
+  - "Create the tables source_customers, customers, customer_links (record_id unique), match_reviews (review_id, record_id, customer_id, score, why, created_at default now(), decision, closed_at, outcome) and match_runs, and enable the unaccent extension."
+  - "Set the Slack channel, lead address and Jira project in Settings, then connect Postgres, Slack, Gmail and Jira."
+  - "Give stewards a way to set match_reviews.decision to approved or rejected, such as a small admin view."
+  - Run on a labelled sample first and check every automatic link before trusting the threshold.
+sources:
+  - {title: "Splink: the Fellegi-Sunter model", url: "https://moj-analytical-services.github.io/splink/topic_guides/theory/fellegi_sunter.html", note: "Why field weights are log ratios of m and u and add up. The weights here are hand set, not estimated"}
+  - {title: "Splink: blocking rules", url: "https://moj-analytical-services.github.io/splink/topic_guides/blocking/blocking_rules.html", note: "Why candidates are limited with several blocking keys"}

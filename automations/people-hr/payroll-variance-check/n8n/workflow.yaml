@@ -1,0 +1,235 @@
+nodes:
+  - name: Every weekday
+    section: 1. Find the run
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 7-17/2 * * 1-5"}]}}
+    note: Every two hours in the working day
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, companyId: company-uuid-example, payrollChannel: "#payroll", financeEmail: finance@example.com, jiraProjectId: "10000", jiraIssueTypeId: "10001", minDifference: 100, reviewPct: 10, blockPct: 30, totalPct: 5, overtimeHours: 40}
+  - name: List draft payrolls
+    type: httpRequest
+    always: true
+    params:
+      url: "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: processing_statuses, value: "unprocessed"}
+          - {name: per, value: "100"}
+  - name: Read the clock
+    type: code
+    code: |
+      const drafts = $input.all().map((i) => i.json).filter((p) => p.payroll_uuid);
+      const now = new Date().toISOString();
+      const since = new Date(Date.parse(now.slice(0, 10)) - 100 * 864e5).toISOString().slice(0, 10);
+      return [{ json: { now, since, drafts } }];
+  - name: List processed payrolls
+    type: httpRequest
+    always: true
+    params:
+      url: "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: processing_statuses, value: "processed"}
+          - {name: start_date, value: "={{ $json.since }}"}
+          - {name: per, value: "100"}
+  - name: Read check log
+    type: googleSheets
+    after: Read the clock
+    always: true
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Checks}}
+  - {name: Wait for history, type: merge, after: [List processed payrolls, Read check log], params: {}}
+  - name: Choose the run
+    type: code
+    code: |
+      const clock = $('Read the clock').first().json;
+      const key = (p) => `${p.check_date}|${p.payroll_uuid}`;
+      const order = (list) => list.sort((a, b) => (key(a) < key(b) ? -1 : 1));
+      const draft = order(clock.drafts.filter((p) => p.check_date >= clock.now.slice(0, 10)))[0];
+      const processed = $('List processed payrolls').all().map((i) => i.json).filter((p) => p.payroll_uuid);
+      const earlier = draft ? order(processed.filter((p) => p.pay_period.pay_schedule_uuid === draft.pay_period.pay_schedule_uuid && p.check_date < draft.check_date)).at(-1) : null;
+      const checked = $('Read check log').all().map((i) => i.json.signature).filter(Boolean);
+      return [{ json: { now: clock.now, checked, draftId: draft?.payroll_uuid ?? null, lastId: earlier?.payroll_uuid ?? null } }];
+  - {name: "Run to check?", type: if, when: "Boolean($json.draftId && $json.lastId)"}
+  - {name: Nothing to compare, type: noOp, after: "Run to check?:false"}
+  - name: Read draft payroll
+    type: httpRequest
+    after: "Run to check?:true"
+    section: 2. Read the figures
+    params:
+      url: "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls/{{ $json.draftId }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Read last payroll
+    type: httpRequest
+    after: "Run to check?:true"
+    params:
+      url: "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls/{{ $('Choose the run').first().json.lastId }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Read employees
+    type: httpRequest
+    after: "Run to check?:true"
+    params:
+      url: "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/employees"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: per, value: "100"}
+  - name: Read approved changes
+    type: googleSheets
+    after: "Run to check?:true"
+    always: true
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Changes}}
+  - name: Read bank snapshot
+    type: googleSheets
+    after: "Run to check?:true"
+    always: true
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Banks}}
+  - name: One per person paid
+    type: splitOut
+    after: Read draft payroll
+    params: {fieldToSplitOut: employee_compensations, options: {}}
+  - name: Read bank accounts
+    type: httpRequest
+    always: true
+    params:
+      url: "=https://api.gusto.com/v1/employees/{{ $json.employee_uuid }}/bank_accounts"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Wait for everything
+    type: merge
+    after: [Read last payroll, Read employees, Read approved changes, Read bank snapshot, Read bank accounts]
+    params: {}
+  - name: Build input
+    section: 3. Check
+    type: code
+    code: |
+      const settings = $('Settings').first().json;
+      const plan = $('Choose the run').first().json;
+      const draft = $('Read draft payroll').first().json;
+      const before = $('Read last payroll').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const employees = all('Read employees').filter((e) => e.uuid);
+      const people = new Map(employees.map((e) => {
+        const gone = (e.terminations || []).map((t) => t.effective_date).filter(Boolean).sort();
+        return [e.uuid, { name: `${e.first_name} ${e.last_name}`, terminatedOn: e.terminated && gone.length ? gone.at(-1) : null }];
+      }));
+      const person = (id) => people.get(id) || { name: '', terminatedOn: null };
+      const paidIds = new Set(draft.employee_compensations.map((c) => c.employee_uuid));
+      const text = (v) => String(v || '');
+      return [{ json: {
+        now: plan.now,
+        payroll: { id: plan.draftId, periodStart: draft.pay_period.start_date, periodEnd: draft.pay_period.end_date, checkDate: draft.check_date, truncated: Math.max(draft.employee_compensations.length, employees.length) >= 100 },
+        lines: draft.employee_compensations.map((c) => ({ employeeId: c.employee_uuid, name: person(c.employee_uuid).name, known: people.has(c.employee_uuid), terminatedOn: person(c.employee_uuid).terminatedOn, excluded: Boolean(c.excluded), gross: Number(c.gross_pay || 0),
+          overtimeHours: (c.hourly_compensations || []).filter((h) => h.name.toLowerCase().includes('overtime')).reduce((s, h) => s + Number(h.hours), 0) })),
+        previous: before.employee_compensations.filter((c) => !c.excluded).map((c) => ({ employeeId: c.employee_uuid, gross: Number(c.gross_pay || 0), name: person(c.employee_uuid).name, terminatedOn: person(c.employee_uuid).terminatedOn })),
+        changes: all('Read approved changes').filter((r) => r.employeeId).map((r) => ({ employeeId: text(r.employeeId), type: text(r.type), amount: Number(r.amount || 0), periodEnd: text(r.periodEnd), enteredBy: text(r.enteredBy), approvedBy: text(r.approvedBy) })),
+        accounts: all('Read bank accounts').filter((a) => paidIds.has(a.employee_uuid)).map((a) => ({ employeeId: a.employee_uuid, id: a.uuid, routing: a.routing_number, last: a.hidden_account_number })),
+        snapshot: all('Read bank snapshot').filter((r) => r.employeeId).map((r) => ({ employeeId: r.employeeId, fingerprint: r.fingerprint, checkedAt: r.checkedAt })),
+        checked: plan.checked,
+        settings: { minDifference: settings.minDifference, reviewPct: settings.reviewPct, blockPct: settings.blockPct, totalPct: settings.totalPct, overtimeHours: settings.overtimeHours },
+      } }];
+  - {name: Check the run, type: logic}
+  - {name: "New result?", type: if, when: "$json.status !== 'unchanged'"}
+  - {name: Already reported, type: noOp, after: "New result?:false"}
+  - name: One per finding
+    section: 4. Report
+    type: splitOut
+    after: "New result?:true"
+    params: {fieldToSplitOut: findingRows, options: {}}
+  - name: Record findings
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Findings}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - name: Route by verdict
+    type: switch
+    after: "New result?:true"
+    route: "['blocked', 'review', 'clean'].indexOf($json.status)"
+    outputs: 3
+  - name: Stop the run
+    section: 5. Blocked
+    type: slack
+    after: "Route by verdict:0"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.payrollChannel }}"}, text: "=:octagonal_sign: Do not submit yet.\n{{ $json.report }}"}
+  - name: Email finance
+    type: gmail
+    after: "Route by verdict:0"
+    params: {sendTo: "={{ $('Settings').first().json.financeEmail }}", subject: "=Payroll {{ $json.checkDate }} is blocked", emailType: text, message: "={{ $json.report }}"}
+  - name: Open blocker ticket
+    type: jira
+    after: "Route by verdict:0"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Payroll {{ $('Check the run').first().json.checkDate }} blocked by checks"
+      additionalFields: {description: "={{ $('Check the run').first().json.report }}"}
+  - name: Log blocked run
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+      columns: {mappingMode: defineBelow, value: {signature: "={{ $('Check the run').first().json.signature }}", payrollId: "={{ $('Check the run').first().json.payrollId }}", result: blocked, loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Second reviewer
+    section: 6. Review and pass
+    type: slack
+    after: "Route by verdict:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.payrollChannel }}"}
+      message: "={{ $json.report }}\n\nHave you checked each line, and may this run be submitted?"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 1, resumeUnit: days}}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Open hold ticket
+    type: jira
+    after: "Approved?:false"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Payroll {{ $('Check the run').first().json.checkDate }} held by reviewer"
+      additionalFields: {description: "={{ $('Check the run').first().json.report }}"}
+  - name: Log held run
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+      columns: {mappingMode: defineBelow, value: {signature: "={{ $('Check the run').first().json.signature }}", payrollId: "={{ $('Check the run').first().json.payrollId }}", result: held, loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Report clean run
+    type: slack
+    after: "Route by verdict:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.payrollChannel }}"}, text: "={{ $json.report }}"}
+  - name: Take the snapshot
+    type: code
+    after: [Report clean run, "Approved?:true"]
+    code: |
+      return $('Check the run').first().json.snapshot.map((json) => ({ json }));
+  - name: Store bank snapshot
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Banks}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - name: Log passed run
+    type: googleSheets
+    after: [Report clean run, "Approved?:true"]
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+      columns: {mappingMode: defineBelow, value: {signature: "={{ $('Check the run').first().json.signature }}", payrollId: "={{ $('Check the run').first().json.payrollId }}", result: passed, loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}

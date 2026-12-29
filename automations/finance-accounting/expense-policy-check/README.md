@@ -234,6 +234,7 @@ Finds the date, total, currency and excluded items in the text of each receipt.
 4. Send from your form: reportId, revision, employee and lines with date, category, merchant, amount, currency, city, state, nights, guests, reason and receiptUrl. Set a secret header on the webhook.
 5. Set receiptStore to the start of your own receipt links, and connect Google Sheets, Postgres, Slack, Gmail and Anthropic.
 6. Run last month's reports through it first, and adjust the limits until the findings match your own judgement.
+7. Check that the GSA answer has a row with City 'Standard Rate' for the states you travel to. GSA's documentation does not promise one for every state, and without it a city that is not listed is checked against the policy limit.
 
 ### n8n
 

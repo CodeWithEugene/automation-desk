@@ -1,0 +1,178 @@
+nodes:
+  - name: Every morning
+    section: 1. Read
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 7 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, country: US, hrChannel: "#people-ops", opsChannel: "#onboarding", leadChannel: "#people-leads", itChannel: "#it-approvals", jiraProjectId: "10000", jiraIssueTypeId: "10001", leadDays: 5, soonDays: 2}
+  - name: Read new hires
+    after: Settings
+    type: googleSheets
+    always: true
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Hires}
+  - name: Read task template
+    after: Settings
+    type: googleSheets
+    always: true
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Template}}
+  - name: Read task log
+    after: Settings
+    type: googleSheets
+    always: true
+    params: {documentId: *sheet, sheetName: &log {__rl: true, mode: name, value: Tasks}}
+  - name: Fetch holidays this year
+    after: Settings
+    section: 2. Working calendar
+    type: httpRequest
+    params: {url: "={{ 'https://date.nager.at/api/v3/PublicHolidays/' + new Date().toISOString().slice(0, 4) + '/' + $('Settings').first().json.country }}"}
+  - name: Fetch holidays next year
+    after: Settings
+    type: httpRequest
+    note: January starts are planned in December
+    params: {url: "={{ 'https://date.nager.at/api/v3/PublicHolidays/' + (Number(new Date().toISOString().slice(0, 4)) + 1) + '/' + $('Settings').first().json.country }}"}
+  - name: Wait for reads
+    type: merge
+    after: [Read new hires, Read task template, Read task log, Fetch holidays this year, Fetch holidays next year]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const all = (name) => $(name).all().map((i) => i.json);
+      const { leadDays, soonDays } = $('Settings').first().json;
+      const holidays = [...all('Fetch holidays this year'), ...all('Fetch holidays next year')].filter((h) => h.global && h.types.includes('Public')).map((h) => h.date);
+      return [{ json: { now, today: now.slice(0, 10), hires: all('Read new hires').filter((h) => h.hireId), tasks: all('Read task template').filter((t) => t.taskId),
+        log: all('Read task log').filter((r) => r.hireId), holidays, settings: { leadDays, soonDays } } }];
+  - {name: Plan onboarding, section: 3. Plan, type: logic}
+
+  - name: One ticket per task
+    section: 4. Open work
+    type: splitOut
+    after: Plan onboarding
+    params: {fieldToSplitOut: tickets, options: {}}
+  - name: Open task ticket
+    type: jira
+    params:
+      project: &project {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: &issue {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.title }} for {{ $json.name }} [{{ $json.hireId }}/{{ $json.taskId }}]"
+      additionalFields: {description: "=Owner: {{ $json.owner }}. Due {{ $json.due }}."}
+  - name: Log ticket tasks
+    type: googleSheets
+    after: One ticket per task
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: &opencols {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", hireId: "={{ $json.hireId }}", taskId: "={{ $json.taskId }}", status: open, due: "={{ $json.due }}"}, schema: []}
+  - name: One email per hire
+    type: splitOut
+    after: Plan onboarding
+    params: {fieldToSplitOut: welcome, options: {}}
+  - name: Email new hire
+    type: gmail
+    params: {sendTo: "={{ $json.email }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Each emailed task
+    type: splitOut
+    after: Plan onboarding
+    params: {fieldToSplitOut: welcomeRows, options: {}}
+  - name: Log emailed tasks
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: *opencols}
+  - {name: "Manager tasks?", type: if, after: Plan onboarding, when: "$json.managerTasks.length > 0"}
+  - name: Post manager tasks
+    type: slack
+    after: "Manager tasks?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: "={{ $json.managerText }}"}
+  - name: Each manager task
+    type: splitOut
+    after: "Manager tasks?:true"
+    params: {fieldToSplitOut: managerTasks, options: {}}
+  - name: Log manager tasks
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: *opencols}
+
+  - {name: "Access to approve?", section: 5. Access needs a person, type: if, after: Plan onboarding, when: "$json.approvals.length > 0"}
+  - name: Ask IT lead
+    type: slack
+    after: "Access to approve?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.itChannel }}"}
+      message: "={{ $json.approvalText }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 6, resumeUnit: hours}}}
+  - {name: "Access approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Approved requests
+    type: code
+    after: "Access approved?:true"
+    code: |
+      return $('Plan onboarding').first().json.approvals.map((a) => ({ json: a }));
+  - name: Open access ticket
+    type: jira
+    params:
+      project: *project
+      issueType: *issue
+      summary: "={{ $json.title }} for {{ $json.name }} [{{ $json.hireId }}/{{ $json.taskId }}]"
+      additionalFields: {description: "=Approved access request. Due {{ $json.due }}."}
+  - name: Log access tasks
+    type: googleSheets
+    after: Approved requests
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: *opencols}
+  - name: Say access is held
+    type: slack
+    after: "Access approved?:false"
+    note: Nothing is logged, so it is asked again
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "={{ 'Access tickets were not approved and were not opened. They will be asked again on the next working day.' }}"}
+
+  - {name: "Anything overdue?", section: 6. Chase, type: if, after: Plan onboarding, when: "$json.reminders.length > 0"}
+  - name: Remind owners
+    type: slack
+    after: "Anything overdue?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: "={{ $json.reminderText }}"}
+  - {name: "Start at risk?", type: if, after: Plan onboarding, when: "$json.escalations.length > 0"}
+  - name: Alert people lead
+    type: slack
+    after: "Start at risk?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "={{ $json.escalationText }}"}
+  - {name: "Data problems?", type: if, after: Plan onboarding, when: "$json.problems.length > 0"}
+  - name: Report data problems
+    type: slack
+    after: "Data problems?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "={{ $json.problemText }}"}
+
+  - name: Each cancelled task
+    section: 7. Withdrawn offers
+    type: splitOut
+    after: Plan onboarding
+    params: {fieldToSplitOut: cancel, options: {}}
+  - name: Log cancelled tasks
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", hireId: "={{ $json.hireId }}", taskId: "={{ $json.taskId }}", status: cancelled, due: "={{ $json.due }}"}, schema: []}
+  - name: Each access to revoke
+    type: splitOut
+    after: Plan onboarding
+    params: {fieldToSplitOut: revoke, options: {}}
+  - name: Open revoke ticket
+    type: jira
+    params:
+      project: *project
+      issueType: *issue
+      summary: "=Remove access: {{ $json.title }} for {{ $json.name }} [{{ $json.hireId }}/{{ $json.taskId }}]"
+      additionalFields: {description: "The offer was withdrawn. Check what was granted and remove it."}
+  - name: Log revoke requests
+    type: googleSheets
+    after: Each access to revoke
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", hireId: "={{ $json.hireId }}", taskId: "={{ $json.taskId }}", status: revoke_requested, due: "={{ $json.due }}"}, schema: []}

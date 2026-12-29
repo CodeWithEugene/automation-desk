@@ -1,0 +1,190 @@
+nodes:
+  - name: Swap request
+    section: 1. Request
+    type: webhook
+    params: {httpMethod: POST, path: shift-swap, authentication: headerAuth, options: {}}
+    note: From the staff app or a form
+  - name: Settings
+    type: set
+    json: {managerChannel: "#shift-managers", minRestHours: 11, overtimeHours: 40, maxConsecutiveDays: 6, minNoticeHours: 24, fairnessDays: 30}
+  - name: Check the request
+    type: code
+    code: |
+      const body = $('Swap request').first().json.body || {};
+      const request = Object.fromEntries(['requestId', 'employeeId', 'shiftId'].map((k) => [k, String(body[k] ?? '')]));
+      if (Object.values(request).some((v) => !v)) throw new Error('The request needs requestId, employeeId and shiftId');
+      return [{ json: { now: new Date().toISOString(), request } }];
+
+  - name: Read roster
+    type: postgres
+    section: 2. Read the roster
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT id, employee_id AS \"employeeId\", to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS start, to_char(ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"end\", role, requires FROM shifts WHERE starts_at BETWEEN $1::timestamptz - interval '8 days' AND $1::timestamptz + interval '45 days' ORDER BY starts_at, id"
+      options: {queryReplacement: "={{ [$('Check the request').first().json.now] }}"}
+  - name: Read staff
+    type: postgres
+    after: Check the request
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT id, name, email, slack_id AS \"slackId\", qualifications, max_weekly_hours::float AS \"maxWeeklyHours\" FROM staff WHERE active ORDER BY id"
+      options: {}
+  - name: Read unavailability
+    type: postgres
+    after: Check the request
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT employee_id AS \"employeeId\", to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS start, to_char(ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"end\" FROM unavailability WHERE ends_at >= $1::timestamptz ORDER BY employee_id, starts_at"
+      options: {queryReplacement: "={{ [$('Check the request').first().json.now] }}"}
+  - name: Read swap log
+    type: postgres
+    after: Check the request
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT request_id AS \"requestId\", cover_id AS \"coverId\", status, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS at FROM swap_log WHERE at >= $1::timestamptz - interval '90 days' OR request_id = $2 ORDER BY at, request_id"
+      options: {queryReplacement: "={{ [$('Check the request').first().json.now, $('Check the request').first().json.request.requestId] }}"}
+  - name: Wait for the roster
+    type: merge
+    after: [Read roster, Read staff, Read unavailability, Read swap log]
+    params: {}
+  - name: Build input
+    section: 3. Match
+    type: code
+    code: |
+      const plan = $('Check the request').first().json;
+      const s = $('Settings').first().json;
+      const rows = (name, key) => $(name).all().map((i) => i.json).filter((r) => r[key]);
+      return [{ json: { now: plan.now, request: plan.request,
+        shifts: rows('Read roster', 'id'), staff: rows('Read staff', 'id'), unavailable: rows('Read unavailability', 'employeeId'), pastSwaps: rows('Read swap log', 'requestId'),
+        settings: { minRestHours: s.minRestHours, overtimeHours: s.overtimeHours, maxConsecutiveDays: s.maxConsecutiveDays, minNoticeHours: s.minNoticeHours, fairnessDays: s.fairnessDays } } }];
+  - {name: Match cover, type: logic}
+  - {name: Route the request, type: switch, route: "['offer', 'manager', 'reject', 'duplicate'].indexOf($json.status)", outputs: 4}
+  - name: Ignore repeat
+    type: noOp
+    after: "Route the request:3"
+  - name: Ask first colleague
+    section: 4. Ask colleagues
+    type: slack
+    after: "Route the request:0"
+    params:
+      operation: sendAndWait
+      select: user
+      user: {__rl: true, mode: id, value: "={{ $('Match cover').first().json.candidates[0].slackId }}"}
+      message: "={{ $('Match cover').first().json.candidates[0].ask }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 2, resumeUnit: hours}}}
+  - {name: "First said yes?", type: if, when: "$json.data?.approved === true"}
+  - {name: "Is there a second?", type: if, when: "$('Match cover').first().json.candidates.length > 1", after: "First said yes?:false"}
+  - name: Ask second colleague
+    type: slack
+    after: "Is there a second?:true"
+    params:
+      operation: sendAndWait
+      select: user
+      user: {__rl: true, mode: id, value: "={{ $('Match cover').first().json.candidates[1].slackId }}"}
+      message: "={{ $('Match cover').first().json.candidates[1].ask }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 2, resumeUnit: hours}}}
+  - {name: "Second said yes?", type: if, when: "$json.data?.approved === true"}
+  - name: Set the cover
+    type: code
+    after: ["First said yes?:true", "Second said yes?:true"]
+    code: |
+      const candidates = $('Match cover').first().json.candidates;
+      // The second colleague is only asked after the first one said no.
+      const first = $('Ask first colleague').first().json.data?.approved === true;
+      return [{ json: candidates[first ? 0 : 1] }];
+  - name: Check shift again
+    type: postgres
+    section: 5. Approve and move
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT employee_id AS \"employeeId\" FROM shifts WHERE id = $1"
+      options: {queryReplacement: "={{ [$('Build input').first().json.request.shiftId] }}"}
+  - {name: "Still their shift?", type: if, when: "$json.employeeId === $('Match cover').first().json.requester.id"}
+  - name: Manager approves
+    type: slack
+    after: "Still their shift?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managerChannel }}"}
+      message: "={{ $('Set the cover').first().json.approve }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 2, resumeUnit: hours}}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Move shift
+    type: postgres
+    after: "Approved?:true"
+    always: true
+    note: Moves only if nothing changed
+    params:
+      operation: executeQuery
+      query: "UPDATE shifts SET employee_id = $3 WHERE id = $1 AND employee_id = $2 AND NOT EXISTS (SELECT 1 FROM shifts o WHERE o.employee_id = $3 AND o.starts_at < shifts.ends_at AND o.ends_at > shifts.starts_at) RETURNING id"
+      options: {queryReplacement: "={{ [$('Build input').first().json.request.shiftId, $('Match cover').first().json.requester.id, $('Set the cover').first().json.id] }}"}
+  - {name: "Did it move?", type: if, when: "Boolean($json.id)"}
+  - name: Confirm to requester
+    type: gmail
+    after: "Did it move?:true"
+    params: {sendTo: "={{ $('Match cover').first().json.requester.email }}", subject: "=Swap request {{ $('Match cover').first().json.requestId }}", emailType: text, message: "={{ $('Set the cover').first().json.name }} now has shift {{ $('Match cover').first().json.shiftId }}. You are no longer rostered for it."}
+  - name: Confirm to cover
+    type: gmail
+    params: {sendTo: "={{ $('Set the cover').first().json.email }}", subject: "=Shift added: {{ $('Match cover').first().json.shiftId }}", emailType: text, message: "=Shift {{ $('Match cover').first().json.shiftId }} is now yours, in place of {{ $('Match cover').first().json.requester.name }}."}
+  - name: Log swap
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id"
+      options: {queryReplacement: "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'approved', $('Set the cover').first().json.id, $('Build input').first().json.now] }}"}
+  - name: Tell requester no
+    section: 6. When it does not happen
+    type: gmail
+    after: "Approved?:false"
+    params: {sendTo: "={{ $('Match cover').first().json.requester.email }}", subject: "=Swap request {{ $('Match cover').first().json.requestId }}", emailType: text, message: "=Your manager did not approve the swap. You are still rostered for shift {{ $('Match cover').first().json.shiftId }}."}
+  - name: Log refusal
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id"
+      options: {queryReplacement: "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'declined', $('Set the cover').first().json.id, $('Build input').first().json.now] }}"}
+  - name: Write the escalation
+    type: code
+    after: ["Route the request:1", "Is there a second?:false", "Second said yes?:false", "Still their shift?:false", "Did it move?:false"]
+    code: |
+      const out = $('Match cover').first().json;
+      // A named cover means the failure came after someone accepted.
+      let text = out.status === 'manager' ? out.managerText : out.declinedText;
+      let accepted = true;
+      try { $('Set the cover').first(); } catch (e) { accepted = false; }
+      if (accepted) text = `Shift swap ${out.requestId}: the roster changed while we were asking. Nothing was moved.`;
+      return [{ json: { text } }];
+  - name: Escalate to manager
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managerChannel }}"}, text: "={{ $json.text }}"}
+  - name: Log escalation
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id"
+      options: {queryReplacement: "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'escalated', '', $('Build input').first().json.now] }}"}
+  - {name: "Do we know them?", type: if, when: "Boolean($json.requester)", after: "Route the request:2"}
+  - name: Explain rejection
+    type: gmail
+    after: "Do we know them?:true"
+    params: {sendTo: "={{ $json.requester.email }}", subject: "=Swap request {{ $json.requestId }}", emailType: text, message: "={{ $json.rejectText }}"}
+  - name: Unknown requester
+    type: slack
+    after: "Do we know them?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managerChannel }}"}, text: "={{ $json.rejectText }}"}
+  - name: Log rejection
+    type: postgres
+    after: [Explain rejection, Unknown requester]
+    params:
+      operation: executeQuery
+      query: "INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id"
+      options: {queryReplacement: "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'rejected', '', $('Build input').first().json.now] }}"}

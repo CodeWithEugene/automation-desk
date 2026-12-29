@@ -1,0 +1,291 @@
+nodes:
+  - name: Every Monday
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: weeks, triggerAtDay: [1], triggerAtHour: 7}]}}
+  - name: Settings
+    type: set
+    json: {projectId: YOUR_PROJECT_ID, sheetId: YOUR_SHEET_ID, dnsZone: YOUR_DNS_ZONE, slackChannel: "#cloud-hygiene", jiraProjectId: "10000", jiraIssueTypeId: "10001", minIdleDays: 15, graceDays: 7, stoppedDays: 30, declineDays: 90, cpuPeakPct: 5, cpuMinDays: 14, maxPerRun: 20}
+
+  - name: List disks
+    section: 2. Inventory
+    type: httpRequest
+    after: Settings
+    params: &gcp
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/aggregated/disks"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+      sendQuery: true
+      queryParameters: {parameters: [{name: returnPartialSuccess, value: "true"}]}
+  - name: List addresses
+    type: httpRequest
+    after: Settings
+    params:
+      <<: *gcp
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/aggregated/addresses"
+  - name: List instances
+    type: httpRequest
+    after: Settings
+    params:
+      <<: *gcp
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/aggregated/instances"
+  - name: List DNS records
+    type: httpRequest
+    after: Settings
+    onError: continue
+    note: An address that DNS points to is never released
+    params:
+      url: "=https://dns.googleapis.com/dns/v1/projects/{{ $('Settings').first().json.projectId }}/managedZones/{{ $('Settings').first().json.dnsZone }}/rrsets"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+  - name: Read CPU peaks
+    type: httpRequest
+    after: Settings
+    note: Daily maximum for 15 days
+    params:
+      url: "=https://monitoring.googleapis.com/v3/projects/{{ $('Settings').first().json.projectId }}/timeSeries"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: filter, value: 'metric.type="compute.googleapis.com/instance/cpu/utilization"'}
+          - {name: interval.startTime, value: "={{ new Date(Date.parse(new Date().toISOString()) - 15 * 86400000).toISOString().slice(0, 10) + 'T00:00:00Z' }}"}
+          - {name: interval.endTime, value: "={{ new Date().toISOString().slice(0, 10) + 'T00:00:00Z' }}"}
+          - {name: aggregation.alignmentPeriod, value: 86400s}
+          - {name: aggregation.perSeriesAligner, value: ALIGN_MAX}
+  - name: Read price list
+    type: googleSheets
+    after: Settings
+    note: Your own prices, so no rate is guessed
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Prices}
+  - name: Read ledger
+    type: googleSheets
+    after: Settings
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Ledger}
+
+  - name: Wait for the scan
+    section: 3. Judge
+    type: merge
+    after: [List disks, List addresses, List instances, List DNS records, Read CPU peaks, Read price list, Read ledger]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const settings = $('Settings').first().json;
+      const one = (name) => $(name).first().json;
+      const last = (url) => url.split('/').pop();
+      const scoped = (reply, field) => Object.values(reply.items ?? {}).flatMap((s) => s[field] ?? []);
+      const [diskReply, addressReply, vmReply, records, cpu] = [one('List disks'), one('List addresses'), one('List instances'), one('List DNS records'), one('Read CPU peaks')];
+      const disks = scoped(diskReply, 'disks').map((d) => ({ key: `disk/${last(d.zone)}/${d.name}`, id: d.id, name: d.name, zone: last(d.zone), sizeGb: Number(d.sizeGb), type: last(d.type), status: d.status,
+        users: (d.users ?? []).length, createdAt: d.creationTimestamp, lastDetachAt: d.lastDetachTimestamp ?? null, description: d.description ?? '', labels: d.labels ?? {} }));
+      const addresses = scoped(addressReply, 'addresses').map((a) => {
+        const region = a.region ? last(a.region) : 'global';
+        return { key: `address/${region}/${a.name}`, id: a.id, name: a.name, region, address: a.address, status: a.status, addressType: a.addressType ?? 'EXTERNAL', users: (a.users ?? []).length, createdAt: a.creationTimestamp, labels: a.labels ?? {} };
+      });
+      const peaks = Object.fromEntries((cpu.timeSeries ?? []).map((s) => [s.resource.labels.instance_id, s.points.map((p) => p.value.doubleValue)]));
+      const vms = scoped(vmReply, 'instances').map((v) => ({ key: `vm/${last(v.zone)}/${v.name}`, id: v.id, name: v.name, zone: last(v.zone), status: v.status, createdAt: v.creationTimestamp,
+        lastStopAt: v.lastStopTimestamp ?? null, labels: v.labels ?? {}, diskKeys: (v.disks ?? []).filter((d) => d.source).map((d) => `disk/${last(v.zone)}/${last(d.source)}`), cpuPeaks: peaks[v.id] ?? [] }));
+      const incomplete = [];
+      for (const [label, reply] of [['disks', diskReply], ['addresses', addressReply], ['instances', vmReply], ['CPU', cpu]]) {
+        if (reply.unreachables?.length) incomplete.push(`${label}: ${reply.unreachables.length} location(s) unreachable`);
+        if (reply.nextPageToken) incomplete.push(`${label}: more pages were not read`);
+      }
+      const rows = (name) => $(name).all().map((i) => i.json);
+      const keys = ['minIdleDays', 'graceDays', 'stoppedDays', 'declineDays', 'cpuPeakPct', 'cpuMinDays', 'maxPerRun'];
+      return [{ json: {
+        now: new Date().toISOString(), project: settings.projectId, disks, addresses, vms,
+        dns: (records.rrsets ?? []).filter((r) => r.type === 'A' || r.type === 'AAAA').flatMap((r) => (r.rrdatas ?? []).map((ip) => ({ ip, name: r.name }))),
+        dnsKnown: Array.isArray(records.rrsets) && !records.nextPageToken,
+        prices: Object.fromEntries(rows('Read price list').filter((r) => r.key && r.monthlyUsd !== '' && r.monthlyUsd !== undefined).map((r) => [r.key, Number(r.monthlyUsd)])),
+        ledger: rows('Read ledger').filter((r) => r.resource).map((r) => ({ resource: r.resource, status: r.status, at: r.at })),
+        incomplete, settings: Object.fromEntries(keys.map((k) => [k, settings[k]])),
+      } }];
+  - {name: Judge resources, type: logic}
+
+  - name: Anything to report?
+    section: 4. Report
+    type: if
+    after: Judge resources
+    when: "$json.report"
+  - name: Post findings
+    type: slack
+    after: "Anything to report?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.message }}"}
+  - name: One row per finding
+    type: splitOut
+    after: "Anything to report?:true"
+    params: {fieldToSplitOut: newRows, options: {}}
+  - name: Record findings
+    type: googleSheets
+    note: Starts the grace period
+    params: &append
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Ledger}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - {name: "VM to review?", type: if, after: "Anything to report?:true", when: "$json.vms.length > 0"}
+  - name: Open rightsizing ticket
+    type: jira
+    after: "VM to review?:true"
+    note: VMs are never stopped or deleted here
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Review idle VMs in {{ $('Settings').first().json.projectId }}"
+      additionalFields: {description: "={{ $json.vmText }}"}
+
+  - name: Anything to remove?
+    section: 5. Approve
+    type: if
+    after: Judge resources
+    when: "$json.remove.length > 0"
+  - name: Ask for approval
+    type: slack
+    after: "Anything to remove?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.approvalText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Declined rows
+    type: code
+    after: "Approved?:false"
+    code: |
+      const at = $('Build input').first().json.now;
+      return $('Judge resources').first().json.remove.map((r) => ({ json: { resource: r.key, kind: r.kind, name: r.name, status: 'declined', monthlyUsd: r.monthlyUsd, at } }));
+  - name: Record declined
+    type: googleSheets
+    note: Not asked again for 90 days
+    params: *append
+
+  - name: Disks to remove
+    section: 6. Snapshot, verify, delete
+    type: code
+    after: "Approved?:true"
+    code: |
+      return $('Judge resources').first().json.remove.filter((r) => r.kind === 'disk').map((json) => ({ json }));
+  - name: Recheck disks
+    type: httpRequest
+    onError: continue
+    note: Someone may have attached it while we waited
+    params:
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/zones/{{ $json.place }}/disks/{{ $json.name }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+  - name: Still unattached
+    type: code
+    code: |
+      const plan = $('Disks to remove').all();
+      return $input.all().flatMap((item, i) => {
+        const d = item.json;
+        const free = !d.users?.length && d.status === 'READY' && (d.lastDetachTimestamp ?? d.creationTimestamp) === plan[i].json.since;
+        return free ? [{ json: plan[i].json }] : [];
+      });
+  - name: Snapshot disks
+    type: httpRequest
+    onError: continue
+    params:
+      method: POST
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/zones/{{ $json.place }}/disks/{{ $json.name }}/createSnapshot"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ name: $json.snapshot, labels: { 'created-by': 'idle-finder' } }) }}"
+  - name: Wait for snapshots
+    type: wait
+    params: {amount: 5, unit: minutes}
+  - name: Snapshot names
+    section: 7. Delete what is safe
+    type: code
+    code: |
+      return $('Still unattached').all().map((i) => ({ json: i.json }));
+  - name: Read snapshots
+    type: httpRequest
+    onError: continue
+    params:
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/global/snapshots/{{ $json.snapshot }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+  - name: Verify snapshots
+    type: code
+    code: |
+      const plan = $('Snapshot names').all();
+      return $input.all().map((item, i) => {
+        const d = plan[i].json;
+        const s = item.json;
+        return { json: { ...d, ready: s.status === 'READY' && String(s.sourceDisk ?? '').endsWith(`/zones/${d.place}/disks/${d.name}`) } };
+      });
+  - {name: "Snapshot ready?", type: if, when: "$json.ready"}
+  - name: Delete disk
+    type: httpRequest
+    after: "Snapshot ready?:true"
+    params:
+      method: DELETE
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/zones/{{ $json.place }}/disks/{{ $json.name }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+  - name: Removed disk rows
+    type: code
+    code: |
+      const at = $('Build input').first().json.now;
+      return $('Snapshot ready?').all().map((i) => ({ json: { resource: i.json.key, kind: i.json.kind, name: i.json.name, status: 'removed', monthlyUsd: i.json.monthlyUsd, at } }));
+  - name: Record removed disks
+    type: googleSheets
+    params: *append
+  - name: Announce removal
+    type: slack
+    after: Removed disk rows
+    params:
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      text: "={{ $('Snapshot ready?').all().filter((i) => i.json.name === $json.name).map((i) => `Deleted disk ${i.json.name} (${i.json.place}). To restore it, create a disk from snapshot ${i.json.snapshot}.`)[0] }}"
+  - name: Report kept disk
+    type: slack
+    after: "Snapshot ready?:false"
+    params:
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      text: "=Kept disk {{ $json.name }} ({{ $json.place }}): snapshot {{ $json.snapshot }} is not ready, so nothing was deleted. The next run tries again."
+
+  - name: Addresses to remove
+    section: 8. Release addresses
+    type: code
+    after: "Approved?:true"
+    code: |
+      return $('Judge resources').first().json.remove.filter((r) => r.kind === 'address').map((json) => ({ json }));
+  - name: Recheck addresses
+    type: httpRequest
+    onError: continue
+    params:
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/regions/{{ $json.place }}/addresses/{{ $json.name }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+  - name: Still reserved
+    type: code
+    code: |
+      const plan = $('Addresses to remove').all();
+      return $input.all().flatMap((item, i) => (item.json.status === 'RESERVED' && !item.json.users?.length ? [{ json: plan[i].json }] : []));
+  - name: Release address
+    type: httpRequest
+    params:
+      method: DELETE
+      url: "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/regions/{{ $json.place }}/addresses/{{ $json.name }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleApi
+  - name: Released rows
+    type: code
+    code: |
+      const at = $('Build input').first().json.now;
+      return $('Still reserved').all().map((i) => ({ json: { resource: i.json.key, kind: i.json.kind, name: i.json.name, status: 'removed', monthlyUsd: i.json.monthlyUsd, at } }));
+  - name: Record released addresses
+    type: googleSheets
+    params: *append

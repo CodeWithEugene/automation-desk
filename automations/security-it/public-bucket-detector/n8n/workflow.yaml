@@ -1,0 +1,179 @@
+nodes:
+  - name: Every six hours
+    section: 1. Load memory
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: hours, hoursInterval: 6}]}}
+  - name: Settings
+    type: set
+    json: {projects: [example-prod, example-data], sheetId: YOUR_SHEET_ID, channel: "#cloud-security", jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Read exceptions
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Exceptions}
+  - name: Read open findings
+    type: postgres
+    after: Settings
+    params:
+      operation: executeQuery
+      query: "SELECT coalesce(json_agg(json_build_object('bucket', bucket, 'severity', severity, 'lastAlerted', to_char(last_alerted AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))), '[]'::json) AS open FROM bucket_findings"
+  - name: Wait for memory
+    type: merge
+    after: [Read exceptions, Read open findings]
+    params: {}
+
+  - name: Project list
+    section: 2. Inventory
+    type: code
+    code: |
+      return [{ json: { now: new Date().toISOString(), projects: $('Settings').first().json.projects } }];
+  - name: One item per project
+    type: splitOut
+    params: {fieldToSplitOut: projects, options: {}}
+  - name: List buckets
+    type: httpRequest
+    onError: continue
+    params:
+      url: https://storage.googleapis.com/storage/v1/b
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: project, value: "={{ $json.projects }}"}
+          - {name: projection, value: full}
+          - {name: maxResults, value: "1000"}
+  - name: Collect buckets
+    type: code
+    code: |
+      const projects = $('Project list').first().json.projects;
+      const pages = $input.all().map((i) => i.json);
+      const acl = (list) => (list ?? []).map((a) => ({ entity: a.entity, role: a.role }));
+      const buckets = pages.flatMap((page, i) => (page.items ?? []).map((b) => ({ name: b.name, project: projects[i], owner: b.labels?.owner ?? '', pap: b.iamConfiguration?.publicAccessPrevention ?? 'inherited',
+        uniform: b.iamConfiguration?.uniformBucketLevelAccess?.enabled === true, website: !!b.website, acl: acl(b.acl), defaultAcl: acl(b.defaultObjectAcl) })));
+      return [{ json: { buckets, failedProjects: projects.filter((_, i) => pages[i].error) } }];
+  - {name: "Any buckets?", type: if, when: "$json.buckets.length > 0"}
+  - name: One item per bucket
+    type: splitOut
+    after: "Any buckets?:true"
+    params: {fieldToSplitOut: buckets, options: {}}
+  - name: Read IAM policy
+    section: 3. Read each bucket
+    type: httpRequest
+    onError: continue
+    params:
+      url: "=https://storage.googleapis.com/storage/v1/b/{{ $json.name }}/iam"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+  - name: Sample object names
+    type: httpRequest
+    onError: continue
+    note: Names only, first 200
+    params:
+      url: "=https://storage.googleapis.com/storage/v1/b/{{ $('One item per bucket').item.json.name }}/o?maxResults=200&fields=items(name)"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+  - name: Try it anonymously
+    type: httpRequest
+    onError: continue
+    note: No credential on purpose
+    params: {url: "=https://storage.googleapis.com/storage/v1/b/{{ $('One item per bucket').item.json.name }}/o?maxResults=1&fields=items(name)"}
+  - name: Build input
+    type: code
+    code: |
+      const c = $('Collect buckets').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const iam = all('Read IAM policy'), objects = all('Sample object names'), anon = all('Try it anonymously');
+      return [{ json: {
+        now: $('Project list').first().json.now, failedProjects: c.failedProjects,
+        buckets: c.buckets.map((b, i) => ({ ...b,
+          iam: iam[i].error ? null : (iam[i].bindings ?? []).map((x) => ({ role: x.role, members: x.members ?? [] })),
+          objects: objects[i].error ? null : (objects[i].items ?? []).map((o) => o.name),
+          anonymous: !anon[i].error })),
+        exceptions: $('Read exceptions').all().map((i) => i.json).filter((e) => e.bucket).map((e) => ({ bucket: String(e.bucket), expires: String(e.expires ?? ''), reason: String(e.reason ?? '') })),
+        open: $('Read open findings').first().json.open ?? [],
+      } }];
+
+  - {name: Judge exposure, section: 4. Judge, type: logic}
+  - name: "Anything to say?"
+    type: if
+    when: "$json.summary !== ''"
+  - name: Post summary
+    type: slack
+    after: "Anything to say?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $json.summary }}"}
+  - name: One item per action
+    type: splitOut
+    after: Judge exposure
+    params: {fieldToSplitOut: actions, options: {}}
+  - name: Route by action
+    type: switch
+    route: "['lock', 'ticket', 'remind', 'resolved'].indexOf($json.action)"
+    outputs: 4
+
+  - name: Ask to block public access
+    section: 5. Critical exposure
+    type: slack
+    after: "Route by action:0"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      message: "={{ $json.question }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 30, resumeUnit: minutes}}}
+  - {name: "Block approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Enforce public access prevention
+    type: httpRequest
+    after: "Block approved?:true"
+    params:
+      method: PATCH
+      url: "=https://storage.googleapis.com/storage/v1/b/{{ $('One item per action').item.json.bucket }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ iamConfiguration: { publicAccessPrevention: 'enforced' } }) }}"
+  - name: Confirm blocked
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $json.iamConfiguration?.publicAccessPrevention === 'enforced' ? 'Public access is now prevented on ' + $('One item per action').item.json.bucket + '. Review who downloaded from it.' : ':warning: ' + $('One item per action').item.json.bucket + ' did not report enforced. Check it by hand.' }}"}
+  - name: Warn still exposed
+    type: slack
+    after: "Block approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ ':rotating_light: ' + $('One item per action').item.json.bucket + ' is still public. Nobody approved the block.' }}"}
+  - name: Open exposure ticket
+    section: 6. Follow up
+    type: jira
+    after: "Route by action:1"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.title }}"
+      additionalFields: {description: "={{ $json.detail }}"}
+  - name: Tell channel about ticket
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ 'Ticket opened: ' + $('One item per action').item.json.title }}"}
+  - name: Remind owner
+    type: slack
+    after: "Route by action:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ 'Still open: ' + $json.title }}"}
+  - name: Report closed finding
+    type: slack
+    after: "Route by action:3"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $json.title }}"}
+
+  - name: Save open findings
+    section: 7. Remember
+    type: postgres
+    after: Judge exposure
+    params:
+      operation: executeQuery
+      query: "INSERT INTO bucket_findings (bucket, severity, first_seen, last_alerted) SELECT bucket, severity, $2::timestamptz, \"lastAlerted\"::timestamptz FROM jsonb_to_recordset($1::jsonb) AS x(bucket text, severity text, \"lastAlerted\" text) ON CONFLICT (bucket) DO UPDATE SET severity = excluded.severity, last_alerted = excluded.last_alerted RETURNING bucket"
+      options: {queryReplacement: "={{ [JSON.stringify($json.state), $('Build input').first().json.now] }}"}
+  - name: Forget closed findings
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "DELETE FROM bucket_findings WHERE bucket IN (SELECT jsonb_array_elements_text($1::jsonb)) RETURNING bucket"
+      options: {queryReplacement: "={{ [JSON.stringify($('Judge exposure').first().json.closed)] }}"}

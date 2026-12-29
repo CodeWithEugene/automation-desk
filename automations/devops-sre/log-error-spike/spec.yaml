@@ -1,0 +1,61 @@
+title: Error-spike watch with checked explanations
+summary: Counts errors per service every 5 minutes against its own recent level and yesterday, groups and masks sample lines, has Claude explain the spike with quotes that are verified, and alerts once.
+effort: L
+tags: [logs, loki, incident-detection, claude, pagerduty]
+problem: >
+  A fixed error threshold is wrong for almost every service: too high for a quiet one, always firing for a noisy one.
+  When an alert does fire, someone still has to open the logs, find which message is new, check whether a deploy just went out,
+  and avoid pasting customer emails or tokens into a chat channel while doing it.
+who: [On-call engineers, Site reliability teams, Small teams without a dedicated observability platform]
+bottlenecks:
+  - {before: One threshold for every service, after: "Each service is compared with its own last two hours and the same time yesterday"}
+  - {before: The on-call person reads hundreds of lines, after: "Lines are grouped by shape, counted and summarised"}
+  - {before: The same spike alerts every five minutes, after: "One alert, another only if it doubles, and an all-clear when it ends"}
+  - {before: Raw log lines with personal data get pasted into chat, after: "Emails, addresses, card-like numbers and secrets are masked first"}
+trigger: {type: schedule, detail: "Every 5 minutes, over the last 10 minutes of logs."}
+inputs:
+  - {name: services, type: "array of {service, current, history, yesterday, sampled, samples, analysis}", source: "Loki and Claude", required: true, notes: "history is 12 counts of 10 minutes, zeros filled in"}
+  - {name: open, type: "array of {service, peak, baseline, severity}", source: Spikes tab, required: false, notes: Spikes already announced}
+  - {name: deploys, type: "array of {service, version, at}", source: Deploys tab, required: false, notes: Your pipeline appends to it}
+  - {name: known, type: "array of {service, signature, muted}", source: Signatures tab, required: false, notes: Message shapes seen before}
+outputs:
+  - {name: "alerts and allClear", type: array, destination: Slack}
+  - {name: "pages and resolves", type: array, destination: PagerDuty}
+  - {name: tickets, type: array, destination: Jira, notes: Only for a new message shape in a serious spike}
+  - {name: "rows and signatures", type: array, destination: Google Sheets}
+ai:
+  role: Explains one spike from at most five masked sample lines.
+  guardrail: "The explanation is shown only if its category is allowed and every quote is at least 8 characters and found in a sample. It never decides whether to alert or page."
+steps:
+  - {name: Every five minutes, kind: trigger, detail: Sets the current window and the comparison windows., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Count errors, kind: fetch, detail: "Counts by service now, over the last two hours and yesterday.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Sample and mask, kind: logic, detail: "Fetches up to 200 lines for suspicious services, masks them and groups them by shape.", make: HTTP and code, zapier: Code by Zapier}
+  - {name: Explain, kind: ai, detail: Claude names a likely cause and quotes the lines it used., make: Anthropic Claude, zapier: Anthropic Claude}
+  - {name: Judge, kind: logic, detail: "Decides spike, severity, muting, escalation and recovery, and checks the quotes.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell people, kind: action, detail: "Slack for every alert, PagerDuty for critical ones, Jira for new errors.", make: "Slack, PagerDuty, Jira", zapier: "Slack, PagerDuty, Jira"}
+  - {name: Remember, kind: store, detail: Appends the spike state and new message shapes., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Spike: at least 20 errors, 3 times the median of the last 2 hours, more than 6 median absolute deviations above it, and twice the same window yesterday."
+  - "Critical: a tier-1 service at 10 times usual or more. High: 10 times usual, or new message shapes are 30% of the sample. Otherwise medium."
+  - "A spike whose sample is 90% muted shapes is silent."
+  - "An open spike alerts again only when it reaches twice its peak."
+  - "It closes below 20 errors or 1.5 times the baseline saved when it began, so a long spike does not become the new normal."
+  - "A deploy in the last 40 minutes is named."
+failure_modes:
+  - {what: Loki does not answer, handling: "Nothing is judged or closed, and the channel is told the watch is blind"}
+  - {what: "Claude refuses, fails or invents a quote", handling: The alert goes out without a summary and says to read the lines}
+  - {what: A secret has a shape the masking does not know, handling: "It can reach Claude and Slack. Masking covers emails, IPv4 addresses, UUIDs, long mixed tokens, 13 to 19 digit numbers and values after password, token, secret or bearer"}
+  - {what: A service stops logging altogether, handling: This flow does not see it. Use a heartbeat or a no-data alert}
+idempotency: The last Spikes row per service is its state, so a repeat run stays quiet. A failure between the Slack post and the sheet can repeat one alert.
+security: Log lines are masked before they reach Claude, Slack or Jira, and are treated as data in the prompt. Loki needs a read-only token.
+limits: "Counts errors, not rates, so a traffic surge raises them too. Needs a level and service label. It samples 200 lines, and JSON fields quoted like \"password\":\"x\" are not masked."
+metrics: [Time from first error to alert, Alerts judged not useful, Share of summaries accepted by the quote check]
+setup:
+  - "Create a sheet with tabs Spikes (service, status, peak, baseline, severity, at), Deploys (service, version, at) and Signatures (service, signature, muted, firstSeen)."
+  - "Label your logs with env, level and service, or change the three queries."
+  - "Set tier1 and the addresses in Settings, and connect Loki, Anthropic, Slack, PagerDuty (Custom Auth with routing_key in the body), Jira and Google Sheets."
+  - "Run it for a week, then set muted to yes on known noisy shapes."
+sources:
+  - {title: "Grafana Loki HTTP API", url: "https://grafana.com/docs/loki/latest/reference/loki-http-api/", note: "Query endpoints, timestamp formats and response shapes"}
+  - {title: "Google SRE workbook: alerting on SLOs", url: "https://sre.google/workbook/alerting-on-slos/", note: Why one threshold over one short window is imprecise}
+  - {title: "PagerDuty: send an alert event", url: "https://docs.pagerduty.com/developer/send-alert-event", note: Trigger and resolve with a dedup key}

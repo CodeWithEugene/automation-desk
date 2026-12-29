@@ -1,0 +1,1489 @@
+{
+  "name": "Stale feature flag cleanup",
+  "nodes": [
+    {
+      "id": "e5294b35-6679-5e70-b7f5-6690393f3497",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Stale feature flag cleanup\nEach week, sorts temporary LaunchDarkly flags into those to remove from code, those safe to archive and those to look into, opens issues and archives only after approval.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Set up LaunchDarkly code references for every repository that reads flags.\n2. Create a Google Sheet with tabs Exceptions (key, until), People (email, github), Decisions (at, key, decision) and Runs (at, remove, archive, investigate).\n3. Set the project, environment and repository in Settings, then add LaunchDarkly, GitHub, Slack and Google Sheets credentials.\n4. Run once and add exceptions before approving any archive.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 489
+      }
+    },
+    {
+      "id": "782cc4ca-d079-50b7-a4f3-28a9467af8ec",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 460,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "7a060a77-4eb0-5ff8-9865-6bad3d13973c",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read LaunchDarkly",
+        "width": 700,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "80926878-9965-55b6-b287-f4dc1a9cef6c",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Read what the team already did",
+        "width": 1900,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "98b8787c-6f1a-50f4-b6dd-f70c54b64a6a",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Judge",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "d918f6dd-f77b-5901-8953-8dba896ac3bb",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Report",
+        "width": 460,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "54b903dc-f603-53c9-a2b6-6746e23fe457",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4310,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Ask for code removal",
+        "width": 700,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "75ad7f84-f911-5464-8fe6-0daf2d887556",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5090,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Archive with approval",
+        "width": 1900,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "3d0c760f-f51b-5c4b-87f1-295a207eb43d",
+      "name": "Every Monday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "866fead4-92e9-53d4-81a7-0a54e21ea39e",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"project\": \"default\",\n  \"environment\": \"production\",\n  \"repo\": \"acme/shop\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"channel\": \"#engineering\",\n  \"minAgeDays\": 30,\n  \"quietDays\": 30,\n  \"longLivedDays\": 180,\n  \"askAgainDays\": 90,\n  \"maxIssues\": 5,\n  \"maxArchive\": 5,\n  \"keepTags\": [\n    \"permanent\",\n    \"kill-switch\"\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "30972e84-c05c-54c6-a8fe-ee4ee80268ff",
+      "name": "List flags",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ],
+      "parameters": {
+        "url": "=https://app.launchdarkly.com/api/v2/flags/{{ $('Settings').first().json.project }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "env",
+              "value": "={{ $('Settings').first().json.environment }}"
+            },
+            {
+              "name": "summary",
+              "value": "1"
+            },
+            {
+              "name": "sort",
+              "value": "creationDate"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "45a49a27-784c-5323-8192-61ad69e2f2ca",
+      "name": "Read flag statuses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "url": "=https://app.launchdarkly.com/api/v2/flag-statuses/{{ $('Settings').first().json.project }}/{{ $('Settings').first().json.environment }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "bb11b4b5-a225-5a43-a8a5-2b6a4f851f46",
+      "name": "Read code references",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "url": "=https://app.launchdarkly.com/api/v2/code-refs/statistics/{{ $('Settings').first().json.project }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "40c8a117-75fe-5875-9956-696f805994e5",
+      "name": "Find cleanup issues",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "labels",
+              "value": "flag-cleanup"
+            },
+            {
+              "name": "state",
+              "value": "all"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "d1e8379a-9e9f-5372-b120-09716eef4c3a",
+      "name": "Keep issue keys",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const issues = $input.all().flatMap((i) => (Array.isArray(i.json) ? i.json : [i.json]));\nconst prefix = 'Remove feature flag: ';\nreturn [{ json: { tracked: issues.map((x) => String(x.title ?? '')).filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length)) } }];"
+      }
+    },
+    {
+      "id": "f0088905-ac27-5659-a433-57bf029fd2d2",
+      "name": "Read exceptions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Exceptions"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "3926fe24-119e-56ed-a1af-17cbaf1606ad",
+      "name": "Keep exceptions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { exceptions: $input.all().map((i) => i.json).filter((e) => e.key).map((e) => ({ key: e.key, until: String(e.until ?? '') })) } }];"
+      }
+    },
+    {
+      "id": "634f8371-0269-53be-b589-4d78c7a32521",
+      "name": "Read people",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "People"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "faf3737f-f5ac-5cc2-835a-d558c34c0414",
+      "name": "Keep people",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { people: $input.all().map((i) => i.json).filter((p) => p.email && p.github).map((p) => ({ email: p.email, github: p.github })) } }];"
+      }
+    },
+    {
+      "id": "92adfcb1-33cd-5009-9617-533b5ccf7b9f",
+      "name": "Read earlier decisions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Decisions"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "b14a3cf3-8975-5fdd-9da9-9c390acd157c",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst list = $('List flags').first().json;\nconst flags = (list.items ?? []).map((f) => ({ key: f.key, temporary: f.temporary === true, tags: f.tags ?? [], created: f.creationDate,\n  email: f._maintainer?.email ?? null, on: f.environments?.[s.environment]?.on === true, changed: f.environments?.[s.environment]?.lastModified ?? f.creationDate }));\nconst statuses = ($('Read flag statuses').first().json.items ?? []).map((x) => ({ key: String(x._links?.parent?.href ?? '').split('/').pop(), status: x.name, lastRequested: x.lastRequested ?? null }));\nconst stats = $('Read code references').first().json.flags ?? {};\nconst refs = Object.keys(stats).sort().map((key) => ({ key, files: stats[key].reduce((n, r) => n + (r.fileCount ?? 0), 0), repos: stats[key].filter((r) => r.fileCount > 0).map((r) => r.name) }));\nconst declined = $input.all().map((i) => i.json).filter((d) => d.decision === 'declined').map((d) => ({ key: d.key, at: d.at }));\nreturn [{ json: { now: new Date().toISOString(), settings: { minAgeDays: s.minAgeDays, quietDays: s.quietDays, longLivedDays: s.longLivedDays, askAgainDays: s.askAgainDays, maxIssues: s.maxIssues, maxArchive: s.maxArchive, keepTags: s.keepTags },\n  flags, statuses, scanned: refs.length > 0, refs, tracked: $('Keep issue keys').first().json.tracked, exceptions: $('Keep exceptions').first().json.exceptions,\n  people: $('Keep people').first().json.people, declined, total: list.totalCount ?? flags.length } }];"
+      }
+    },
+    {
+      "id": "3725a9bf-0f2d-592a-a04f-7e667a8f6a7d",
+      "name": "Judge the flags",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\n\nmodule.exports = function run({ now, settings, flags, statuses, scanned, refs, tracked, exceptions, people, declined, total }) {\n  const today = now.slice(0, 10);\n  const days = (then) => Math.floor((Date.parse(now) - (typeof then === 'number' ? then : Date.parse(then))) / DAY);\n  const status = new Map(statuses.map((s) => [s.key, s]));\n  const used = new Map(refs.map((r) => [r.key, r]));\n  const logins = new Map(people.map((p) => [p.email, p.github]));\n  const excused = new Set(exceptions.filter((e) => e.until >= today).map((e) => e.key));\n  const refused = new Set(declined.filter((d) => days(d.at) < settings.askAgainDays).map((d) => d.key));\n  const kept = { excepted: 0, permanent: 0, young: 0, inUse: 0, waiting: 0, declined: 0, tracked: 0 };\n  const remove = [], archive = [], investigate = [];\n  // Oldest first, so the caps take the longest-standing debt.\n  for (const flag of [...flags].sort((a, b) => a.created - b.created || (a.key < b.key ? -1 : 1))) {\n    const age = days(flag.created);\n    const state = status.get(flag.key);\n    const seen = state?.lastRequested ? days(state.lastRequested) : null;\n    const code = used.get(flag.key);\n    const doubt = (why) => investigate.push({ key: flag.key, why });\n    if (excused.has(flag.key)) kept.excepted += 1;\n    else if (!flag.temporary || flag.tags.some((t) => settings.keepTags.includes(t))) kept.permanent += 1;\n    else if (age < settings.minAgeDays) kept.young += 1;\n    else if (state?.status !== 'inactive' && state?.status !== 'launched') {\n      if (state?.status === 'active' && age >= settings.longLivedDays) doubt(`temporary flag still in active use after ${age} days`);\n      else kept.inUse += 1;\n    } else if (code && code.files > 0) {\n      if (tracked.includes(flag.key)) kept.tracked += 1;\n      else remove.push({ key: flag.key, age, status: state.status, on: flag.on, files: code.files, repos: code.repos, email: flag.email });\n    } else if (!scanned) doubt('no code reference data, so nothing proves the flag is unused');\n    else if (state.status === 'launched') doubt('still requested, but no scanned repository mentions it');\n    else if (seen !== null && seen < settings.quietDays) doubt(`no references, yet requested ${seen} day(s) ago`);\n    else if (days(flag.changed) < settings.quietDays) kept.waiting += 1;\n    else if (refused.has(flag.key)) kept.declined += 1;\n    else archive.push({ key: flag.key, age, seen });\n  }\n  const issues = remove.slice(0, settings.maxIssues).map((f) => ({\n    key: f.key, title: `Remove feature flag: ${f.key}`,\n    body: `The flag \\`${f.key}\\` is ${f.status} in production (targeting ${f.on ? 'on' : 'off'}), ${f.age} days after it was created. It is referenced in ${f.files} file(s) in ${f.repos.join(', ')}.\\n\\nKeep the branch production serves, delete the other one and the flag check. Archive the flag once the change is deployed.`,\n    assignees: logins.has(f.email) ? [logins.get(f.email)] : [],\n  }));\n  const proposed = archive.slice(0, settings.maxArchive);\n  const truncated = total > flags.length;\n  const lines = [`Feature flag review: ${remove.length} to remove from code, ${archive.length} ready to archive, ${investigate.length} to look into.`];\n  if (remove.length) lines.push('', 'Remove from code:', ...remove.map((f) => `- ${f.key}: ${f.status}, ${f.files} file(s), ${f.age} days old`));\n  if (archive.length) lines.push('', 'Ready to archive:', ...archive.map((f) => `- ${f.key}: ${f.seen === null ? 'never requested' : `last requested ${f.seen} days ago`}`));\n  if (investigate.length) lines.push('', 'Look into:', ...investigate.map((f) => `- ${f.key}: ${f.why}`));\n  if (truncated) lines.push('', `Only the oldest ${flags.length} of ${total} flags were read.`);\n  return { status: remove.length || archive.length || investigate.length || truncated ? 'action' : 'clean', remove: remove.map((f) => f.key), issues, archive: proposed,\n    investigate, kept, truncated, report: lines.join('\\n') };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "3f634e2b-e783-5b90-9c93-d193a60a7554",
+      "name": "Log run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "remove": "={{ $json.remove.length }}",
+            "archive": "={{ $json.archive.length }}",
+            "investigate": "={{ $json.investigate.length }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "e315e37b-1986-5afe-904d-59c2d922aa5c",
+      "name": "Anything to report?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "93421820-8cac-5167-8f66-e739268cf88c",
+              "leftValue": "={{ $json.status === 'action' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "85b1f414-c994-576c-97e7-7b2017a90a56",
+      "name": "Post report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.report }}"
+      }
+    },
+    {
+      "id": "b1c0c60a-36d6-5e7f-a9fb-74df3067f7e6",
+      "name": "One item per issue",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "issues",
+        "options": {}
+      }
+    },
+    {
+      "id": "2ad14230-0bc5-5547-9a91-0962d2db4303",
+      "name": "Open cleanup issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.title, body: $json.body, labels: ['flag-cleanup'], assignees: $json.assignees }) }}"
+      }
+    },
+    {
+      "id": "1f228de6-3eba-5c80-879a-ea5b61f91ec5",
+      "name": "Log opened issues",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Decisions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "key": "={{ $('One item per issue').item.json.key }}",
+            "decision": "issue"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "5f3ffc45-20f1-5f62-81b3-9d8b6c60a427",
+      "name": "Anything to archive?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5160,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bf9b83b9-9b84-5598-9e5c-8b152686a0a9",
+              "leftValue": "={{ $json.archive.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "659c8bea-90cf-5e3e-b41b-2e3690ab1567",
+      "name": "Approve archiving",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5400,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "message": "=Archive these flags? No scanned code mentions them and nothing has requested them recently: {{ $json.archive.map((f) => f.key).join(', ') }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "0c222b9e-d16d-5fc1-bba8-28841fc8ba6c",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5640,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "53cb9dff-f827-56c9-9017-15caabf391ce",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "27b12e17-7ca6-5e0c-9755-00f5bb7396a7",
+      "name": "List declined flags",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge the flags').first().json.archive.map((f) => ({ json: { key: f.key } }));"
+      }
+    },
+    {
+      "id": "070e46b8-e368-51ac-9f41-786583ce53d7",
+      "name": "Log declined",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6120,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Decisions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "key": "={{ $json.key }}",
+            "decision": "declined"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "bcef5a35-0730-5587-9afe-f3572f3fb14a",
+      "name": "List approved flags",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5880,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge the flags').first().json.archive.map((f) => ({ json: { key: f.key } }));"
+      }
+    },
+    {
+      "id": "e393d7c0-2030-57e1-9b17-16fde095f52e",
+      "name": "Recheck status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6120,
+        200
+      ],
+      "parameters": {
+        "url": "=https://app.launchdarkly.com/api/v2/flag-statuses/{{ $('Settings').first().json.project }}/{{ $('Settings').first().json.environment }}/{{ $json.key }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "The approval may be days old",
+      "notesInFlow": true
+    },
+    {
+      "id": "70f8de60-20d5-5f52-b662-027dcb02b232",
+      "name": "Keep still inactive",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6360,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const flags = $('List approved flags').all();\nreturn $input.all().map((i, n) => ({ key: flags[n].json.key, status: i.json.name })).filter((f) => f.status === 'inactive').map((f) => ({ json: f }));"
+      }
+    },
+    {
+      "id": "db799155-8848-5d26-9d3d-6d49772fcb72",
+      "name": "Archive flag",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6600,
+        200
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://app.launchdarkly.com/api/v2/flags/{{ $('Settings').first().json.project }}/{{ $json.key }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json; domain-model=launchdarkly.semanticpatch"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ instructions: [{ kind: 'archiveFlag' }] }) }}"
+      }
+    },
+    {
+      "id": "9135630c-ffaa-522e-8726-18349d2ec0d0",
+      "name": "Log archived",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6840,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Decisions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "key": "={{ $('Keep still inactive').item.json.key }}",
+            "decision": "archived"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "21036ec5-2153-52b6-af41-346b0ede75be",
+      "name": "Find flags that changed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6360,
+        400
+      ],
+      "parameters": {
+        "jsCode": "const flags = $('List approved flags').all();\nconst left = $input.all().map((i, n) => (i.json.name === 'inactive' ? null : flags[n].json.key)).filter(Boolean);\nreturn left.length ? [{ json: { left: left.join(', ') } }] : [];"
+      }
+    },
+    {
+      "id": "e73acf78-7b9a-548b-aaaf-6333e96bcd2a",
+      "name": "Report flags left alone",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6600,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=Not archived, because the status is no longer inactive or could not be read: {{ $json.left }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "List flags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List flags": {
+      "main": [
+        [
+          {
+            "node": "Read flag statuses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read flag statuses": {
+      "main": [
+        [
+          {
+            "node": "Read code references",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read code references": {
+      "main": [
+        [
+          {
+            "node": "Find cleanup issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find cleanup issues": {
+      "main": [
+        [
+          {
+            "node": "Keep issue keys",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep issue keys": {
+      "main": [
+        [
+          {
+            "node": "Read exceptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read exceptions": {
+      "main": [
+        [
+          {
+            "node": "Keep exceptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep exceptions": {
+      "main": [
+        [
+          {
+            "node": "Read people",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read people": {
+      "main": [
+        [
+          {
+            "node": "Keep people",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep people": {
+      "main": [
+        [
+          {
+            "node": "Read earlier decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier decisions": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge the flags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge the flags": {
+      "main": [
+        [
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to report?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per issue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to archive?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to report?": {
+      "main": [
+        [
+          {
+            "node": "Post report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per issue": {
+      "main": [
+        [
+          {
+            "node": "Open cleanup issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open cleanup issue": {
+      "main": [
+        [
+          {
+            "node": "Log opened issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to archive?": {
+      "main": [
+        [
+          {
+            "node": "Approve archiving",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve archiving": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "List approved flags",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "List declined flags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List declined flags": {
+      "main": [
+        [
+          {
+            "node": "Log declined",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List approved flags": {
+      "main": [
+        [
+          {
+            "node": "Recheck status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck status": {
+      "main": [
+        [
+          {
+            "node": "Keep still inactive",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find flags that changed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep still inactive": {
+      "main": [
+        [
+          {
+            "node": "Archive flag",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Archive flag": {
+      "main": [
+        [
+          {
+            "node": "Log archived",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find flags that changed": {
+      "main": [
+        [
+          {
+            "node": "Report flags left alone",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every Monday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "List flags": [
+      {
+        "json": {
+          "items": [
+            {
+              "key": "old-checkout",
+              "temporary": true,
+              "tags": [],
+              "creationDate": 1781161200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1781161200000
+                }
+              }
+            },
+            {
+              "key": "new-search",
+              "temporary": true,
+              "tags": [],
+              "creationDate": 1790665200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1790665200000
+                }
+              }
+            },
+            {
+              "key": "dark-mode",
+              "temporary": true,
+              "tags": [],
+              "creationDate": 1788073200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1793257200000
+                }
+              }
+            },
+            {
+              "key": "kill-payments",
+              "temporary": true,
+              "tags": [
+                "kill-switch"
+              ],
+              "creationDate": 1772521200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1772521200000
+                }
+              }
+            },
+            {
+              "key": "plan-limits",
+              "temporary": false,
+              "tags": [],
+              "creationDate": 1755241200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1755241200000
+                }
+              }
+            },
+            {
+              "key": "fresh",
+              "temporary": true,
+              "tags": [],
+              "creationDate": 1797577200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1797577200000
+                }
+              }
+            },
+            {
+              "key": "big-rollout",
+              "temporary": true,
+              "tags": [],
+              "creationDate": 1763881200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1763881200000
+                }
+              }
+            },
+            {
+              "key": "banner",
+              "temporary": true,
+              "tags": [],
+              "creationDate": 1793257200000,
+              "_maintainer": {
+                "email": "amara@example.com"
+              },
+              "environments": {
+                "production": {
+                  "on": true,
+                  "lastModified": 1793257200000
+                }
+              }
+            }
+          ],
+          "totalCount": 8
+        }
+      }
+    ],
+    "Read flag statuses": [
+      {
+        "json": {
+          "items": [
+            {
+              "name": "inactive",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/old-checkout"
+                }
+              },
+              "lastRequested": "2026-12-08T07:00:00.000Z"
+            },
+            {
+              "name": "launched",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/new-search"
+                }
+              },
+              "lastRequested": "2026-12-28T07:00:00.000Z"
+            },
+            {
+              "name": "inactive",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/dark-mode"
+                }
+              },
+              "lastRequested": "2026-11-13T07:00:00.000Z"
+            },
+            {
+              "name": "inactive",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/kill-payments"
+                }
+              }
+            },
+            {
+              "name": "inactive",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/plan-limits"
+                }
+              }
+            },
+            {
+              "name": "inactive",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/fresh"
+                }
+              }
+            },
+            {
+              "name": "active",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/big-rollout"
+                }
+              },
+              "lastRequested": "2026-12-28T07:00:00.000Z"
+            },
+            {
+              "name": "active",
+              "_links": {
+                "parent": {
+                  "href": "/api/v2/flags/default/banner"
+                }
+              },
+              "lastRequested": "2026-12-28T07:00:00.000Z"
+            }
+          ]
+        }
+      }
+    ],
+    "Read code references": [
+      {
+        "json": {
+          "flags": {
+            "old-checkout": [
+              {
+                "name": "shop",
+                "fileCount": 3,
+                "hunkCount": 5
+              }
+            ],
+            "other-flag": [
+              {
+                "name": "shop",
+                "fileCount": 1,
+                "hunkCount": 1
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Find cleanup issues": [],
+    "Read exceptions": [],
+    "Read people": [
+      {
+        "json": {
+          "email": "amara@example.com",
+          "github": "amara-dev"
+        }
+      }
+    ],
+    "Read earlier decisions": [],
+    "Log run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post report": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open cleanup issue": [
+      {
+        "json": {
+          "number": 12
+        }
+      }
+    ],
+    "Log opened issues": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Approve archiving": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Log declined": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Recheck status": [
+      {
+        "json": {
+          "name": "inactive"
+        }
+      }
+    ],
+    "Archive flag": [
+      {
+        "json": {
+          "key": "dark-mode"
+        }
+      }
+    ],
+    "Log archived": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report flags left alone": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

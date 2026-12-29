@@ -1,0 +1,66 @@
+title: CSV import validator with row quarantine
+summary: Checks an uploaded CSV against a column contract before it touches the database, loads the good rows, holds back the bad ones with line numbers, and asks the data owner when the file looks wrong as a whole.
+effort: M
+tags: [csv, data-import, validation, postgres, google-drive]
+problem: >
+  CSV files arrive from partners, vendors and colleagues, and an import script either fails on the first bad line
+  or loads everything. Semicolons, byte-order marks, day-first dates, doubled uploads, formulas in name fields and
+  exports cut off halfway all get through, and someone finds out weeks later.
+who: [Operations teams that receive data files, Analysts who own a database table, Anyone who maintains an import script]
+bottlenecks:
+  - {before: One bad line stops the whole import, after: Good rows load and bad rows are listed with line and reason}
+  - {before: The same file is uploaded twice, after: The content hash is checked and the second upload changes nothing}
+  - {before: A half-finished export replaces a full one, after: A file far smaller than usual waits for the data owner}
+  - {before: The sender hears nothing until something breaks, after: The sender gets a report of exactly what to fix}
+trigger: {type: webhook, detail: "An upload form or script sends the Drive file ID, the dataset name and the uploader's address."}
+inputs:
+  - {name: file, type: "{id, name, md5, dataset, uploader}", source: Webhook and Drive metadata, required: true}
+  - {name: text, type: text, source: Drive download, required: true}
+  - {name: contract, type: "array of {column, aliases, type, required, unique, allowed, min, max}", source: Contracts tab, required: true}
+  - {name: existingKeys, type: array of text, source: Target table, required: false, notes: Keys already loaded that appear in the file}
+  - {name: previousRows, type: array of numbers, source: Import log, required: false, notes: Row counts of the last five loads}
+  - {name: settings, type: object, source: Settings, required: true, notes: "maxRows, maxBadPct, rejectBadPct, sizeDropPct"}
+outputs:
+  - {name: status, type: "clean, partial, approve or reject", destination: Routing}
+  - {name: rows, type: array, destination: Target table}
+  - {name: rejected, type: array, destination: Rejected sheet and email, notes: "Line, column, value and problem"}
+  - {name: reasons, type: array, destination: Data owner and uploader}
+steps:
+  - {name: Receive the upload, kind: trigger, detail: Takes the file ID and dataset. Refuses files over the size limit., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Skip repeats, kind: decision, detail: Compares the Drive content hash with loaded files., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Gather rules and history, kind: fetch, detail: "Reads the column contract, recent row counts, the file itself and keys already loaded.", make: "Google Sheets, Google Drive, PostgreSQL", zapier: "Google Sheets, Google Drive, PostgreSQL"}
+  - {name: Check the file, kind: logic, detail: "Parses quoted CSV, maps headers, checks every value and every key, and grades the file.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask the data owner, kind: human, detail: Shows the problems when a file is doubtful as a whole., make: Slack, zapier: Slack}
+  - {name: Load good rows, kind: action, detail: Inserts in one statement and compares the count with what was sent., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Quarantine and report, kind: action, detail: Writes rejected rows to a sheet and emails the sender., make: "Google Sheets, Gmail", zapier: "Google Sheets, Gmail"}
+  - {name: Log the import, kind: store, detail: "Records loaded, rejected, refused and duplicate files.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "The delimiter is the comma, semicolon or tab seen most often outside quotes in the header line."
+  - "Headers match the contract by name or alias, ignoring case and punctuation. A missing required column, or two headers for one column, rejects the file."
+  - "Dates must be YYYY-MM-DD and real. Numbers must be plain, with no thousands separators. In semicolon files 12,5 means 12.5."
+  - "Free text and email values that start with =, +, - or @ are held back, because a spreadsheet would run them as formulas. Phone and number columns are checked by their own shape."
+  - "Exact copies of a row keep the first one. Rows that share a key but differ are all held back. Keys already in the table are held back."
+  - "Above 10% bad rows a person decides. Above 40% nothing loads."
+  - "With at least three earlier loads, a file with fewer than half the median rows waits for a person."
+  - "A file that is not valid UTF-8, has an unclosed quote, no data rows or too many rows is rejected."
+failure_modes:
+  - {what: Another load adds the same keys between the check and the insert, handling: "The insert leaves existing rows alone, and a difference between sent and inserted counts raises an alert"}
+  - {what: The run stops after the insert but before the log entry, handling: "Sending the webhook again finds the keys already loaded and rejects the rows, so nothing is doubled. Add the log entry by hand"}
+  - {what: The file uses another text encoding, handling: It is rejected with that reason rather than loaded with broken names}
+  - {what: Nobody answers the approval, handling: Nothing loads and the run waits. Set a time limit on the Slack node}
+idempotency: The content hash of the file is checked against loaded imports, and the target table has a unique key per dataset. A repeat upload changes nothing.
+security: The webhook needs a header token. The file ID is checked before it is put in a URL. Values go to Postgres as parameters. Rejected values are cut to 80 characters and written as raw text, so sheets do not run them. Both the sheet and the emails can hold personal data, so restrict who sees them.
+limits: Checks one file against one contract. It does not repair values, convert encodings or check references to other tables. Keys are compared without case, and very large tables need the key lookup replaced by a staging table and a join.
+metrics: [Share of rows held back per sender, Files rejected per month, Time from upload to load, Problems found after loading]
+setup:
+  - "Create the tables: csv_imports(file_id text, dataset text, md5 text, file_name text, status text, total_rows int, loaded_rows int, reasons text, created_at timestamptz) and imported_records(dataset text, record_key text, data jsonb, file_id text, primary key (dataset, record_key))."
+  - "Create a sheet with a Contracts tab: dataset, column, aliases, type, required, unique, allowed, min, max. Types are text, email, integer, decimal, date and phone. Separate lists with |. Add a Rejected tab: fileId, fileName, line, column, value, problem."
+  - Put the sheet ID and Slack channel in Settings and connect Google Drive, Google Sheets, Postgres, Slack and Gmail.
+  - Set a secret on the webhook and have your upload step call it.
+  - "Build a view over imported_records that casts the JSON fields into the columns your reports need."
+sources:
+  - {title: "RFC 4180: Common Format and MIME Type for CSV Files", url: "https://www.rfc-editor.org/rfc/rfc4180", note: Quoting rules the parser follows}
+  - {title: "OWASP: CSV Injection", url: "https://community.owasp.org/attacks/CSV_Injection", note: Which leading characters spreadsheets treat as formulas}
+  - {title: "Google Drive API: download files", url: "https://developers.google.com/workspace/drive/api/guides/manage-downloads", note: The alt=media request used to read the file}
+  - {title: "csvbase: how people handle a messy published CSV", url: "https://csvbase.com/blog/5", note: "A real file with a trailing comma on every line, and the manual cleanup it forces"}
+  - {title: "PostgreSQL INSERT and ON CONFLICT", url: "https://www.postgresql.org/docs/current/sql-insert.html", note: Why returned rows show what was really inserted}

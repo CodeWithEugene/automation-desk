@@ -1,0 +1,195 @@
+nodes:
+  - name: Leave request
+    section: 1. Request
+    type: webhook
+    params: {httpMethod: POST, path: leave-request-approval, authentication: headerAuth, options: {}}
+    note: From a form or Slack shortcut
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, calendarId: team-leave@example.com, country: US, hrChannel: "#people-ops", teamChannel: "#team-availability", maxAwayShare: 0.4}
+  - name: Read employees
+    section: 2. Context
+    type: googleSheets
+    always: true
+    after: Settings
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Employees}
+  - name: Read policies
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Policies}}
+  - name: Read blackouts
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Blackouts}}
+  - name: Read leave log
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: &log {__rl: true, mode: name, value: Leave}}
+  - name: Fetch public holidays
+    type: httpRequest
+    after: Settings
+    params: {url: "={{ 'https://date.nager.at/api/v3/PublicHolidays/' + (Number(String($('Leave request').first().json.body.start).slice(0, 4)) || new Date().toISOString().slice(0, 4)) + '/' + $('Settings').first().json.country }}"}
+  - name: Wait for reads
+    type: merge
+    after: [Read employees, Read policies, Read blackouts, Read leave log, Fetch public holidays]
+    params: {}
+  - name: Build input
+    section: 3. Check
+    type: code
+    code: |
+      const body = $('Leave request').first().json.body;
+      const settings = $('Settings').first().json;
+      const now = new Date().toISOString();
+      const all = (name) => $(name).all().map((i) => i.json);
+      const yes = (v) => v === true || String(v).toLowerCase() === 'yes';
+      const request = { requestId: String(body.requestId ?? ''), employeeId: String(body.employeeId ?? ''), type: String(body.type ?? '').toLowerCase(), start: String(body.start ?? ''), end: String(body.end ?? ''), halfDay: body.halfDay === true };
+      return [{ json: { now, today: now.slice(0, 10), request,
+        employees: all('Read employees').filter((e) => e.employeeId),
+        policies: all('Read policies').filter((p) => p.type).map((p) => ({ type: p.type, noticeDays: Number(p.noticeDays), maxDays: Number(p.maxDays), needsBalance: yes(p.needsBalance), needsApproval: yes(p.needsApproval) })),
+        blackouts: all('Read blackouts').filter((b) => b.team),
+        log: all('Read leave log').filter((r) => r.requestId),
+        holidays: all('Fetch public holidays').filter((h) => h.global && h.types.includes('Public')).map((h) => h.date),
+        settings: { maxAwayShare: settings.maxAwayShare, hrChannel: settings.hrChannel } } }];
+  - {name: Check the request, type: logic}
+  - {name: Route by status, type: switch, route: "['invalid', 'record', 'decide', 'duplicate'].indexOf($json.status)", outputs: 4}
+
+  - name: Explain the problem
+    section: 4. Not for approval
+    type: gmail
+    after: "Route by status:0"
+    params: {sendTo: "={{ $json.email || $('Settings').first().json.hrChannel }}", subject: Your leave request, emailType: text, message: "={{ $json.problemText }}"}
+  - name: Log invalid
+    type: googleSheets
+    after: "Route by status:0"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: &cols {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", requestId: "={{ $('Check the request').first().json.requestId }}", employeeId: "={{ $('Check the request').first().json.employeeId }}", type: "={{ $('Check the request').first().json.type }}", start: "={{ $('Check the request').first().json.start }}", end: "={{ $('Check the request').first().json.end }}", days: "={{ $('Check the request').first().json.days }}", status: invalid}, schema: []}
+  - name: Say it is a repeat
+    type: slack
+    after: "Route by status:3"
+    params: {select: channel, channelId: &hr {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "=Leave request {{ $json.requestId }} was sent again. It was already handled, so nothing changed."}
+  - name: Tell manager about absence
+    type: slack
+    after: "Route by status:1"
+    note: Sick leave is recorded, never refused
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.approverSlack }}"}, text: "={{ $json.name }} is away {{ $json.start }} to {{ $json.end }}. Recorded, no approval needed."}
+  - name: Mark absence on calendar
+    type: httpRequest
+    after: "Route by status:1"
+    params: &event
+      method: POST
+      url: "={{ 'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent($('Settings').first().json.calendarId) + '/events' }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleCalendarOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ id: 'lv' + [...$('Check the request').first().json.requestId].map((c) => c.codePointAt(0).toString(16).padStart(2, '0')).join(''), summary: $('Check the request').first().json.name + ' away', start: { date: $('Check the request').first().json.start }, end: { date: $('Check the request').first().json.endExclusive }, transparency: 'transparent' }) }}"
+  - name: Log recorded
+    type: googleSheets
+    after: "Route by status:1"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", requestId: "={{ $('Check the request').first().json.requestId }}", employeeId: "={{ $('Check the request').first().json.employeeId }}", type: "={{ $('Check the request').first().json.type }}", start: "={{ $('Check the request').first().json.start }}", end: "={{ $('Check the request').first().json.end }}", days: "={{ $('Check the request').first().json.days }}", status: recorded}, schema: []}
+
+  - name: Ask approver
+    section: 5. Decision
+    type: slack
+    after: "Route by status:2"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $json.approverSlack }}"}
+      message: "={{ $json.message }}\n\nApprove? Anything else keeps the request open and passes it to HR."
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 2, resumeUnit: days}}}
+  - {name: "Approver said yes?", type: if, when: "$json.data?.approved === true"}
+  - {name: "Needs HR too?", type: if, after: "Approver said yes?:true", when: "$('Check the request').first().json.needsHr"}
+  - name: Ask HR
+    type: slack
+    after: "Needs HR too?:true"
+    note: Balance or blackout exception
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: *hr
+      message: "={{ $('Check the request').first().json.message }}\n\nThe manager approved. Approve the exception?"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 2, resumeUnit: days}}}
+  - {name: "HR said yes?", type: if, when: "$json.data?.approved === true"}
+
+  - name: Read leave log again
+    section: 6. Book it
+    type: googleSheets
+    always: true
+    after: ["Needs HR too?:false", "HR said yes?:true"]
+    note: Days may have passed
+    params: {documentId: *sheet, sheetName: *log}
+  - name: Check again
+    type: code
+    code: |
+      const c = $('Check the request').first().json;
+      const rows = $input.all().map((i) => i.json).filter((r) => r.requestId && r.requestId !== c.requestId && r.employeeId === c.employeeId && ['approved', 'recorded', 'waiting'].includes(r.status));
+      const clash = rows.some((r) => r.start <= c.end && r.end >= c.start);
+      const before = $('Build input').first().json.log;
+      const newDays = rows.filter((r) => r.type === c.type && r.start.slice(0, 4) === c.start.slice(0, 4) && !before.some((b) => b.requestId === r.requestId)).reduce((s, r) => s + Number(r.days), 0);
+      const spent = c.remaining !== null && newDays > 0 && c.days > c.remaining - newDays;
+      return [{ json: { ok: !clash && !spent, why: clash ? 'another request now covers some of these dates' : spent ? 'the balance was used by another request' : '' } }];
+  - {name: "Still valid?", type: if, when: "$json.ok"}
+  - name: Add to team calendar
+    type: httpRequest
+    after: "Still valid?:true"
+    params: *event
+  - name: Log approved
+    type: googleSheets
+    after: "Still valid?:true"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", requestId: "={{ $('Check the request').first().json.requestId }}", employeeId: "={{ $('Check the request').first().json.employeeId }}", type: "={{ $('Check the request').first().json.type }}", start: "={{ $('Check the request').first().json.start }}", end: "={{ $('Check the request').first().json.end }}", days: "={{ $('Check the request').first().json.days }}", status: approved}, schema: []}
+  - name: Confirm to employee
+    type: gmail
+    after: "Still valid?:true"
+    params: {sendTo: "={{ $('Check the request').first().json.email }}", subject: Your leave is approved, emailType: text, message: "=Your {{ $('Check the request').first().json.type }} leave from {{ $('Check the request').first().json.start }} to {{ $('Check the request').first().json.end }} is approved."}
+  - name: Tell the team
+    type: slack
+    after: "Still valid?:true"
+    note: Dates only, never the leave type
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}, text: "={{ $('Check the request').first().json.name }} is away {{ $('Check the request').first().json.start }} to {{ $('Check the request').first().json.end }}."}
+
+  - name: Report conflict
+    section: 7. Held or waiting
+    type: slack
+    after: "Still valid?:false"
+    params: {select: channel, channelId: *hr, text: "=Leave request {{ $('Check the request').first().json.requestId }} was approved but not booked: {{ $json.why }}."}
+  - name: Log held
+    type: googleSheets
+    after: "Still valid?:false"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", requestId: "={{ $('Check the request').first().json.requestId }}", employeeId: "={{ $('Check the request').first().json.employeeId }}", type: "={{ $('Check the request').first().json.type }}", start: "={{ $('Check the request').first().json.start }}", end: "={{ $('Check the request').first().json.end }}", days: "={{ $('Check the request').first().json.days }}", status: held}, schema: []}
+  - name: Pass to HR
+    type: slack
+    after: ["Approver said yes?:false", "HR said yes?:false"]
+    params: {select: channel, channelId: *hr, text: "=Not approved yet, please take it from here:\n{{ $('Check the request').first().json.message }}"}
+  - name: Log waiting
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", requestId: "={{ $('Check the request').first().json.requestId }}", employeeId: "={{ $('Check the request').first().json.employeeId }}", type: "={{ $('Check the request').first().json.type }}", start: "={{ $('Check the request').first().json.start }}", end: "={{ $('Check the request').first().json.end }}", days: "={{ $('Check the request').first().json.days }}", status: waiting}, schema: []}
+  - name: Tell employee it waits
+    type: gmail
+    params: {sendTo: "={{ $('Check the request').first().json.email }}", subject: Your leave request is still open, emailType: text, message: "=Your request {{ $('Check the request').first().json.requestId }} is not approved yet. HR will follow up. Please do not book travel until you hear back."}

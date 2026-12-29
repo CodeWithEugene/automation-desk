@@ -213,11 +213,13 @@ One approved merge, one pair kept apart and one new duplicate.
 
 ## Set it up
 
-1. Create a Google Sheet with three tabs. Review: addedAt, pairKey, confidence, score, keepId, mergeId, keep, merge, evidence, warnings, lost, keepLink, mergeLink, fingerprint, decision, decidedBy. Results: loggedAt, pairKey, outcome, keepId, mergeId, decidedBy, detail. Backup: loggedAt, pairKey, mergeId, values.
-2. Add a dropdown with merge, swap and keep both to the decision column, and protect the other columns.
-3. In HubSpot create a contact text property customer_number, or put the name of your billing ID property in its place.
-4. Create a private app that can read and write contacts, and connect HubSpot, Google Sheets and Slack.
-5. Fill in the sheet ID, portal ID and channel. For the first week set maxMerges to 1 and check each result in HubSpot.
+1. Check that contacts in your HubSpot account have the property hs_email_optout under Settings, Properties. The flow reads it to respect people who opted out of email.
+2. Create a Google Sheet with three tabs. Review: addedAt, pairKey, confidence, score, keepId, mergeId, keep, merge, evidence, warnings, lost, keepLink, mergeLink, fingerprint, decision, decidedBy. Results: loggedAt, pairKey, outcome, keepId, mergeId, decidedBy, detail. Backup: loggedAt, pairKey, mergeId, values.
+3. Add a dropdown with merge, swap and keep both to the decision column, and protect the other columns.
+4. In HubSpot create a contact text property customer_number, or put the name of your billing ID property in its place.
+5. Create a private app that can read and write contacts, and connect HubSpot, Google Sheets and Slack.
+6. Fill in the sheet ID, portal ID and channel. For the first week set maxMerges to 1 and check each result in HubSpot.
+7. Check two HubSpot internal names on a test contact, because HubSpot's developer documentation does not spell them out. A search on hs_searchable_calculated_phone_number with * and the last nine digits must find it, and after a test merge hs_merged_object_ids must list the old IDs separated by semicolons.
 
 ### n8n
 
@@ -304,7 +306,7 @@ Run `python3 automations/_shared/tools/serve.py` and call `POST /run/crm-duplica
 
 **Security and privacy.** The sheet holds names, email addresses and phone numbers, so share it only with reviewers. Clear the Backup tab on your normal retention schedule, and when a person asks to be deleted.
 
-**Limits.** Compares new contacts with the whole database, but not old contacts with each other. Start with HubSpot's own duplicate tool for the backlog. Names are compared as written, so accents and different scripts do not match. The nickname list is short and English. Phone matching assumes at least nine digits.
+**Limits.** Compares new contacts with the whole database, but not old contacts with each other. Start with HubSpot's own duplicate tool for the backlog. Names are compared as written, so accents and different scripts do not match. The nickname list is short and English. Phone matching assumes at least nine digits. The HubSpot v3 paths used here become unsupported in September 2027, so move to the date-based versions before then.
 
 ## Measure it
 

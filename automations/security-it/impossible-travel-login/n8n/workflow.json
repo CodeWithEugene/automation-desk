@@ -1,0 +1,1310 @@
+{
+  "name": "Check impossible travel sign-ins and end sessions when warranted",
+  "nodes": [
+    {
+      "id": "4d361334-dd49-565a-99f5-dcfc580deb4e",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Check impossible travel sign-ins and end sessions when warranted\nCompares each Okta session start with the person's last trusted place, asks the owner about doubtful ones and ends sessions for the worst, with a circuit breaker for mass false alarms.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run schema.sql.\n2. Create a Google Sheet with tabs Answers (caseId, email, answer) and Travel (email, country, from, to), and a form that writes to Answers and collects the signed-in address.\n3. Create an Okta API token, a Slack app with users:read.email and chat:write, and Jira credentials.\n4. Set your office and VPN network numbers, privileged logins and form address in Settings.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 496
+      }
+    },
+    {
+      "id": "a79e6f99-3731-5192-89d1-f39eef9da8a2",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Wake up",
+        "width": 700,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "6c23b2d5-eca5-5fa4-bfea-3488da794ccf",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read state and sign-ins",
+        "width": 460,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "c76199da-08de-5cfd-8f78-ce308a09c3b5",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "1d097a9e-ffa8-548c-9bbe-d15c80d82ffb",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1790,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Act on each account",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "60d5a144-0f3d-54c3-a9f0-431bfdc9a6b4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2330,
+        -100
+      ],
+      "parameters": {
+        "content": "## Contain",
+        "width": 940,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "5a4e4b68-dbea-5fb2-a239-fb79d07ebcaf",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3350,
+        -100
+      ],
+      "parameters": {
+        "content": "## Ask the owner",
+        "width": 940,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "d8712202-efd0-57f5-b5fa-2727463847ab",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4370,
+        -100
+      ],
+      "parameters": {
+        "content": "## Too many at once",
+        "width": 460,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "2f74e6e2-f737-57ac-b536-9de5df3f40d5",
+      "name": "Section 8",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4910,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Remember where people are",
+        "width": 460,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "f8f32471-9898-5118-a586-097fe2256b54",
+      "name": "Every ten minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "41e33ed6-4efb-58be-93f8-d3219e93ce96",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"oktaUrl\": \"https://example.okta.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"securityChannel\": \"#security\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"formUrl\": \"https://forms.example.com/signin-check\",\n  \"lookbackMinutes\": 20,\n  \"minKm\": 500,\n  \"maxKmh\": 900,\n  \"containPoints\": 3,\n  \"askMinutes\": 30,\n  \"quietHours\": 24,\n  \"maxContain\": 5,\n  \"corporateAsns\": [\n    64500\n  ],\n  \"privileged\": [\n    \"root.admin@example.com\"\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "099d3c44-f36c-5b36-bbea-db6e6d91a77d",
+      "name": "Start the clock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst since = new Date(Date.parse(now) - $('Settings').first().json.lookbackMinutes * 60000).toISOString();\nreturn [{ json: { now, since } }];"
+      }
+    },
+    {
+      "id": "f1f5a84b-1e14-5527-b8e2-c8a9b5272bfd",
+      "name": "Read last locations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT user_id AS \"userId\", lat, lon, country, city, at, devices, countries FROM signin_state WHERE at < $1 ORDER BY user_id",
+        "options": {
+          "queryReplacement": "={{ [$json.now] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "0c4ab1ba-d933-5855-95ea-dbbd2a494180",
+      "name": "Read open cases",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT case_id AS \"caseId\", user_id AS \"userId\", login, status, opened_at AS \"openedAt\", detail FROM travel_cases WHERE status = 'asked' OR opened_at > $1::timestamptz - interval '7 days' ORDER BY case_id",
+        "options": {
+          "queryReplacement": "={{ [$json.now] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "00a03738-fd1c-5579-8a7c-37ef0165590d",
+      "name": "Read answers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Answers"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "68839c3e-bb26-5d77-b0cf-6821abf7a10c",
+      "name": "Read travel notices",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Travel"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "504f9ba5-7f52-5052-aa8e-6b145597040a",
+      "name": "Fetch sign-ins",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        800
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/logs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=eventType eq \"user.session.start\""
+            },
+            {
+              "name": "since",
+              "value": "={{ $json.since }}"
+            },
+            {
+              "name": "sortOrder",
+              "value": "ASCENDING"
+            },
+            {
+              "name": "limit",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Session starts only, oldest first",
+      "notesInFlow": true
+    },
+    {
+      "id": "faca02fe-d006-5d8b-ba46-a32f10e7b970",
+      "name": "Wait for everything",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "6d91b023-ebf3-5955-9170-b07bf254ef5c",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);\nconst logs = $('Fetch sign-ins').first().json.body;\nif (!Array.isArray(logs)) throw new Error('The sign-in log could not be read');\nconst iso = (t) => new Date(t).toISOString();\nreturn [{ json: {\n  now: $('Start the clock').first().json.now,\n  events: logs.map((e) => {\n    const geo = e.client?.geographicalContext ?? {};\n    return { id: e.uuid, userId: e.actor.id, login: e.actor.alternateId, at: iso(e.published), result: e.outcome?.result ?? '',\n      country: geo.country ?? '', city: geo.city ?? '', lat: geo.geolocation?.lat ?? null, lon: geo.geolocation?.lon ?? null,\n      asn: e.securityContext?.asNumber ?? null, proxy: e.securityContext?.isProxy === true, device: e.debugContext?.debugData?.dtHash ?? '' };\n  }),\n  state: rows('Read last locations', 'userId').map((r) => ({ userId: r.userId, lat: r.lat, lon: r.lon, country: r.country, city: r.city, at: iso(r.at), devices: r.devices, countries: r.countries })),\n  cases: rows('Read open cases', 'caseId').map((c) => ({ caseId: c.caseId, userId: c.userId, login: c.login, status: c.status, openedAt: iso(c.openedAt), detail: c.detail })),\n  answers: rows('Read answers', 'caseId').map((a) => ({ caseId: a.caseId, email: a.email, answer: a.answer })),\n  travel: rows('Read travel notices', 'email').map((t) => ({ email: t.email, country: t.country, from: t.from, to: t.to })),\n  truncated: logs.length >= 1000,\n  settings: { minKm: s.minKm, maxKmh: s.maxKmh, containPoints: s.containPoints, askMinutes: s.askMinutes, quietHours: s.quietHours, maxContain: s.maxContain, corporateAsns: s.corporateAsns, privileged: s.privileged, formUrl: s.formUrl },\n} }];"
+      }
+    },
+    {
+      "id": "00bbe0df-e58e-568c-97ec-7c6e67383b7c",
+      "name": "Find impossible travel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst lower = (s) => String(s ?? '').toLowerCase();\nconst order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);\nconst minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;\nconst place = (e) => `${e.city || 'unknown city'}, ${e.country || 'unknown country'}`;\n\n// Great-circle distance in kilometres.\nfunction distance(a, b) {\n  const rad = (d) => (d * Math.PI) / 180;\n  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lon - a.lon) / 2) ** 2;\n  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));\n}\n\nconst add = (list, value) => (value && !list.includes(value) ? [...list, value].slice(-20) : list);\n\nfunction learn(row, e, moved) {\n  const where = moved ? { lat: e.lat, lon: e.lon, country: e.country, city: e.city, at: e.at } : {};\n  return { ...row, ...where, devices: add(row.devices, e.device), countries: add(row.countries, e.country) };\n}\n\nmodule.exports = function run(data) {\n  const { now, events, state, cases, answers, travel, truncated, settings } = data;\n  const rows = new Map(state.map((r) => [r.userId, r]));\n  const changed = new Set();\n  const actions = [];\n  const act = (kind, c, reason, text) => actions.push({ kind, caseId: c.caseId, userId: c.userId, login: c.login, reason, text, openedAt: c.openedAt, detail: c.detail });\n\n  // Questions already out: an answer from the account's owner, or silence.\n  for (const c of [...cases].sort((a, b) => order(a.caseId, b.caseId))) {\n    if (c.status !== 'asked') continue;\n    const said = answers.filter((a) => a.caseId === c.caseId && lower(a.email) === lower(c.login)).map((a) => lower(a.answer).trim());\n    if (said.includes('no')) act('contain', c, 'the owner says it was not them', '');\n    else if (said.includes('yes')) {\n      act('clear', c, 'the owner confirmed it', '');\n      const row = rows.get(c.userId);\n      if (row && c.detail.at > row.at) { rows.set(c.userId, learn(row, c.detail, true)); changed.add(c.userId); }\n    } else if (minutes(c.openedAt, now) >= settings.askMinutes) act('contain', c, `no answer in ${settings.askMinutes} minutes`, '');\n  }\n\n  const busy = new Set(cases.filter((c) => ['asked', 'contained', 'held'].includes(c.status) && minutes(c.openedAt, now) < settings.quietHours * 60).map((c) => c.userId));\n  const found = new Map();\n  for (const e of [...events].sort((a, b) => order(a.userId, b.userId) || order(a.at, b.at) || order(a.id, b.id))) {\n    if (e.result !== 'SUCCESS' || e.lat === null || e.lon === null) continue;\n    const prev = rows.get(e.userId);\n    if (!prev) { rows.set(e.userId, learn({ userId: e.userId, devices: [], countries: [] }, e, true)); changed.add(e.userId); continue; }\n    if (e.at <= prev.at) continue;\n    // Office and company VPN exits say nothing about where the person is.\n    if (settings.corporateAsns.includes(e.asn)) { rows.set(e.userId, learn(prev, e, false)); changed.add(e.userId); continue; }\n    const km = distance(prev, e);\n    const gap = minutes(prev.at, e.at);\n    if (km < settings.minKm || km <= (settings.maxKmh * gap) / 60) { rows.set(e.userId, learn(prev, e, true)); changed.add(e.userId); continue; }\n    // A flagged sign-in is not learned, so the next one is still compared with the last trusted place.\n    const newDevice = !e.device || !prev.devices.includes(e.device);\n    const newCountry = !prev.countries.includes(e.country);\n    const privileged = settings.privileged.map(lower).includes(lower(e.login));\n    const points = (newDevice ? 2 : 0) + (newCountry ? 1 : 0) + (e.proxy ? 1 : 0) + (privileged ? 1 : 0);\n    const why = [newDevice && 'new device', newCountry && 'new country', e.proxy && 'proxy or anonymiser', privileged && 'privileged account'].filter(Boolean).join(', ');\n    const notice = travel.some((t) => lower(t.email) === lower(e.login) && t.country === e.country && t.from <= e.at.slice(0, 10) && e.at.slice(0, 10) <= t.to);\n    const level = notice || points === 0 ? 0 : points >= settings.containPoints ? 2 : 1;\n    const hit = { level, points, e, km: Math.round(km), gap: Math.round(gap), from: place(prev), why: notice ? 'travel notice on file' : why || 'known device in a known country' };\n    const best = found.get(e.userId);\n    if (!best || level > best.level || (level === best.level && points > best.points)) found.set(e.userId, hit);\n  }\n\n  for (const [userId, h] of found) {\n    const { e } = h;\n    if (h.level > 0 && busy.has(userId)) continue;\n    const c = { caseId: `${userId}:${e.id}`, userId, login: e.login, openedAt: now, detail: { at: e.at, lat: e.lat, lon: e.lon, country: e.country, city: e.city, device: e.device } };\n    const reason = `${place(e)} is ${h.km} km from ${h.from} after ${h.gap} minute(s): ${h.why}`;\n    if (h.level === 2) act('contain', c, reason, '');\n    else if (h.level === 1) act('ask', c, reason, `Was this you? A sign-in to your account from ${place(e)} at ${e.at} came ${h.gap} minute(s) after one from ${h.from}. Answer within ${settings.askMinutes} minutes: ${settings.formUrl}?caseId=${encodeURIComponent(c.caseId)}`);\n    else act('note', c, reason, '');\n  }\n\n  // Many containments at once usually means a location database or VPN change, not many takeovers.\n  const contain = actions.filter((a) => a.kind === 'contain');\n  const held = contain.length > settings.maxContain;\n  for (const a of contain) {\n    a.kind = held ? 'held' : 'contain';\n    a.text = held\n      ? `:warning: Sessions NOT ended for ${a.login}: ${contain.length} accounts in one run is over the limit of ${settings.maxContain}. ${a.reason}`\n      : `:rotating_light: Sessions ended for ${a.login}: ${a.reason}`;\n  }\n\n  const count = (kind) => actions.filter((a) => a.kind === kind).length;\n  return {\n    actions,\n    state: [...changed].sort().map((id) => rows.get(id)),\n    alert: truncated ? 'The sign-in query returned 1000 events, so some were not checked. Shorten the schedule.' : '',\n    summary: `${events.length} sign-in(s): ${count('contain')} contained, ${count('held')} held, ${count('ask')} asked, ${count('clear')} cleared, ${count('note')} noted.`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "521c0552-1807-5df9-8596-e385e30e91e7",
+      "name": "One per action",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "actions",
+        "options": {}
+      }
+    },
+    {
+      "id": "6a036d54-c1f4-53f4-8e0c-941d37b9828e",
+      "name": "Route by kind",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2100,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 5,
+        "output": "={{ ['contain', 'ask', 'held', 'clear', 'note'].indexOf($json.kind) }}"
+      }
+    },
+    {
+      "id": "37968b3b-4170-5e75-9e48-8aa528e1f599",
+      "name": "End their sessions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2400,
+        0
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($json.userId) }}/sessions?oauthTokens=true",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "notes": "The person has to sign in again; nothing is deleted",
+      "notesInFlow": true
+    },
+    {
+      "id": "f9d8171a-0398-57fb-bb6f-57a7427aa9a8",
+      "name": "Open incident",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Possible account takeover: {{ $('One per action').item.json.login }}",
+        "additionalFields": {
+          "description": "={{ $('One per action').item.json.reason }}"
+        }
+      }
+    },
+    {
+      "id": "5f18f8b6-8a9b-537c-8d26-eaec5d77449f",
+      "name": "Tell security",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2880,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ $('One per action').item.json.text }}"
+      }
+    },
+    {
+      "id": "3f8bc233-a7d2-558e-a728-00bc506450cd",
+      "name": "Record containment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, 'contained', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"
+        }
+      }
+    },
+    {
+      "id": "f6e86eea-d9c9-5ca3-86d1-eba329fefb47",
+      "name": "Find them on Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3420,
+        0
+      ],
+      "parameters": {
+        "url": "https://slack.com/api/users.lookupByEmail",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $json.login }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "b43fec1b-e207-591c-8615-90b62d7a01ae",
+      "name": "Found on Slack?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6b0a2e09-1164-52c7-b64e-e295fa09c350",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "128d71b7-f325-55aa-bcb7-f92ed1899412",
+      "name": "Ask them",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.user.id }}"
+        },
+        "text": "={{ $('One per action').item.json.text }}"
+      }
+    },
+    {
+      "id": "d74ae598-4547-54f3-8ce2-765f414a0386",
+      "name": "Cannot ask them",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3900,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "=Could not reach {{ $('One per action').item.json.login }} on Slack to confirm a sign-in: {{ $('One per action').item.json.reason }}"
+      }
+    },
+    {
+      "id": "9ffd0ebd-0bcb-5f81-98c5-7ecce21162be",
+      "name": "Record question",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, 'asked', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"
+        }
+      }
+    },
+    {
+      "id": "b8d5d986-6c78-54a1-bbb7-14b9b1062b0c",
+      "name": "Page security",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4440,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "fa44cc86-1144-57b6-b489-80c1ab90592b",
+      "name": "Record held",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4680,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, 'held', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"
+        }
+      }
+    },
+    {
+      "id": "1af323b3-bda0-56a1-bb31-0def8915d191",
+      "name": "Record quietly",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4440,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, $('One per action').item.json.kind === 'clear' ? 'cleared' : 'noted', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"
+        }
+      }
+    },
+    {
+      "id": "ec4c37c5-2b7f-5ffd-94d0-a335841cb1ed",
+      "name": "One per location",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "state",
+        "options": {}
+      }
+    },
+    {
+      "id": "2438d07c-94f3-5231-b474-08446ae36172",
+      "name": "Save location",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5220,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO signin_state (user_id, lat, lon, country, city, at, devices, countries) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (user_id) DO UPDATE SET lat = $2, lon = $3, country = $4, city = $5, at = $6, devices = $7, countries = $8 RETURNING user_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.userId, $json.lat, $json.lon, $json.country, $json.city, $json.at, JSON.stringify($json.devices), JSON.stringify($json.countries)] }}"
+        }
+      }
+    },
+    {
+      "id": "c7778838-b9fe-5952-b6ea-40da9c0e31f9",
+      "name": "Anything to report?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4980,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ad1cc195-5e6a-57d2-8e13-9c69ccde8ec2",
+              "leftValue": "={{ $json.actions.length > 0 || $json.alert !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7bdd7cd9-6361-5204-a20a-53b26dc1e0de",
+      "name": "Post the run summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5220,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ $json.alert === '' ? $json.summary : $json.summary + '\\n' + $json.alert }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every ten minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Start the clock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start the clock": {
+      "main": [
+        [
+          {
+            "node": "Read last locations",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read open cases",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read answers",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read travel notices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch sign-ins",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read last locations": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open cases": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read answers": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read travel notices": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Fetch sign-ins": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for everything": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Find impossible travel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find impossible travel": {
+      "main": [
+        [
+          {
+            "node": "One per action",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per location",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to report?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per action": {
+      "main": [
+        [
+          {
+            "node": "Route by kind",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by kind": {
+      "main": [
+        [
+          {
+            "node": "End their sessions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find them on Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Page security",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record quietly",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record quietly",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "End their sessions": {
+      "main": [
+        [
+          {
+            "node": "Open incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open incident": {
+      "main": [
+        [
+          {
+            "node": "Tell security",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell security": {
+      "main": [
+        [
+          {
+            "node": "Record containment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find them on Slack": {
+      "main": [
+        [
+          {
+            "node": "Found on Slack?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Found on Slack?": {
+      "main": [
+        [
+          {
+            "node": "Ask them",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cannot ask them",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask them": {
+      "main": [
+        [
+          {
+            "node": "Record question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cannot ask them": {
+      "main": [
+        [
+          {
+            "node": "Record question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page security": {
+      "main": [
+        [
+          {
+            "node": "Record held",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per location": {
+      "main": [
+        [
+          {
+            "node": "Save location",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to report?": {
+      "main": [
+        [
+          {
+            "node": "Post the run summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every ten minutes": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read last locations": [
+      {
+        "json": {
+          "userId": "u1",
+          "lat": 0,
+          "lon": 0,
+          "country": "Ghana",
+          "city": "Accra",
+          "at": "2026-12-29T11:00:00.000Z",
+          "devices": [
+            "d1"
+          ],
+          "countries": [
+            "Ghana"
+          ]
+        }
+      },
+      {
+        "json": {
+          "userId": "u2",
+          "lat": 0,
+          "lon": 0,
+          "country": "Ghana",
+          "city": "Accra",
+          "at": "2026-12-29T11:00:00.000Z",
+          "devices": [
+            "d1"
+          ],
+          "countries": [
+            "Ghana"
+          ]
+        }
+      },
+      {
+        "json": {
+          "userId": "u3",
+          "lat": 0,
+          "lon": 0,
+          "country": "Ghana",
+          "city": "Accra",
+          "at": "2026-12-29T11:00:00.000Z",
+          "devices": [
+            "d1"
+          ],
+          "countries": [
+            "Ghana"
+          ]
+        }
+      }
+    ],
+    "Read open cases": [],
+    "Read answers": [],
+    "Read travel notices": [],
+    "Fetch sign-ins": [
+      {
+        "json": {
+          "body": [
+            {
+              "uuid": "e1",
+              "published": "2026-12-29T11:50:00.000Z",
+              "actor": {
+                "id": "u1",
+                "alternateId": "ama@example.com"
+              },
+              "outcome": {
+                "result": "SUCCESS"
+              },
+              "client": {
+                "geographicalContext": {
+                  "country": "Kenya",
+                  "city": "Nairobi",
+                  "geolocation": {
+                    "lat": 0,
+                    "lon": 20
+                  }
+                }
+              },
+              "securityContext": {
+                "asNumber": 64501,
+                "isProxy": false
+              },
+              "debugContext": {
+                "debugData": {
+                  "dtHash": "d2"
+                }
+              }
+            },
+            {
+              "uuid": "e2",
+              "published": "2026-12-29T11:52:00.000Z",
+              "actor": {
+                "id": "u2",
+                "alternateId": "kofi@example.com"
+              },
+              "outcome": {
+                "result": "SUCCESS"
+              },
+              "client": {
+                "geographicalContext": {
+                  "country": "Kenya",
+                  "city": "Nairobi",
+                  "geolocation": {
+                    "lat": 0,
+                    "lon": 30
+                  }
+                }
+              },
+              "securityContext": {
+                "asNumber": 64501,
+                "isProxy": false
+              },
+              "debugContext": {
+                "debugData": {
+                  "dtHash": "d1"
+                }
+              }
+            },
+            {
+              "uuid": "e3",
+              "published": "2026-12-29T11:55:00.000Z",
+              "actor": {
+                "id": "u3",
+                "alternateId": "esi@example.com"
+              },
+              "outcome": {
+                "result": "SUCCESS"
+              },
+              "client": {
+                "geographicalContext": {
+                  "country": "Ghana",
+                  "city": "Tema",
+                  "geolocation": {
+                    "lat": 0,
+                    "lon": 0.2
+                  }
+                }
+              },
+              "securityContext": {
+                "asNumber": 64501,
+                "isProxy": false
+              },
+              "debugContext": {
+                "debugData": {
+                  "dtHash": "d1"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "End their sessions": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open incident": [
+      {
+        "json": {
+          "key": "SEC-1"
+        }
+      }
+    ],
+    "Tell security": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record containment": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Find them on Slack": [
+      {
+        "json": {
+          "ok": true,
+          "user": {
+            "id": "U100"
+          }
+        }
+      }
+    ],
+    "Ask them": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Cannot ask them": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record question": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page security": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record held": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record quietly": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save location": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post the run summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

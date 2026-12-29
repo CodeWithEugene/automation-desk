@@ -172,7 +172,7 @@ def assess(g, now, open_pages, cfg):
     opened = None if level == 0 else state["openedAt"] if state["level"] else now
     peak = max((x for x in (state["peakFt"], stage) if x is not None), default=None)
     severe = level >= 3 and kind in ("new", "raise")
-    page_key = None if level == 0 else f"flood-{g['id']}-{opened}-{level}" if severe else state["pageKey"]
+    page_key = None if level == 0 else f"flood-{g['id']}-{now}-{level}" if severe else state["pageKey"]
 
     change = None
     if kind != "none":

@@ -302,7 +302,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO payment_failures AS f (event_id, invoice_id, customer_id, status, received_at) VALUES ($1, $2, $3, 'received', now())\nON CONFLICT (event_id) DO UPDATE SET received_at = now() WHERE f.status = 'received' AND f.received_at < now() - interval '1 hour'\nRETURNING event_id AS \"eventId\"",
+        "query": "WITH done AS (INSERT INTO payment_failures AS f (event_id, invoice_id, customer_id, status, received_at) VALUES ($1, $2, $3, 'received', now())\nON CONFLICT (event_id) DO UPDATE SET received_at = now() WHERE f.status = 'received' AND f.received_at < now() - interval '1 hour'\nRETURNING event_id AS \"eventId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.id, $json.data.object.id, $json.data.object.customer] }}"
         }
@@ -371,6 +371,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "Events can arrive late or out of order",
       "notesInFlow": true
     },
@@ -562,6 +563,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Customers with an owner get a personal message",
       "notesInFlow": true
     },
@@ -633,7 +635,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE payment_failures SET status = $2, route = $3, cause = $4, follow_up = $5::boolean, note = $6 WHERE event_id = $1 RETURNING event_id",
+        "query": "WITH done AS (UPDATE payment_failures SET status = $2, route = $3, cause = $4, follow_up = $5::boolean, note = $6 WHERE event_id = $1 RETURNING event_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Check event id').first().json.eventId, 'decided', $json.route, $json.cause, $json.followUp, $json.note] }}"
         }
@@ -673,6 +675,7 @@
         },
         "text": "={{ $('Classify failure').first().json.teamText }}"
       },
+      "executeOnce": true,
       "notes": "The customer hears nothing about a suspicion",
       "notesInFlow": true
     },
@@ -693,7 +696,8 @@
           "value": "={{ $('Settings').first().json.teamChannel }}"
         },
         "text": "={{ $('Classify failure').first().json.teamText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "44e43836-90c6-55ea-bb02-fb63d55a8b27",
@@ -709,7 +713,8 @@
         "subject": "={{ $('Classify failure').first().json.subject }}",
         "emailType": "text",
         "message": "={{ $('Classify failure').first().json.customerText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "ce66a7a6-7c4a-5123-b39f-aade1966adc0",
@@ -785,7 +790,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "79dabfa4-2e8d-5cf3-9e59-ed05a8b2681f",
@@ -872,7 +878,8 @@
           "value": "={{ $('Settings').first().json.teamChannel }}"
         },
         "text": "=Still open after {{ $('Settings').first().json.followUpDays }} days.\n{{ $('Classify failure').first().json.teamText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "470137ab-ec41-5894-98cb-d030f8a404db",
@@ -888,7 +895,8 @@
         "subject": "=Reminder: invoice {{ $('Build input').first().json.invoice.number }} is still open",
         "emailType": "text",
         "message": "={{ $('Classify failure').first().json.reminderText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "d654a2bf-4d3d-59f6-b46a-d60a8b0a971a",
@@ -930,7 +938,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "137113d0-afbe-57d3-85c6-cd1d93d842a1",
@@ -1032,7 +1041,8 @@
             }
           }
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "cdd59e91-03c3-599e-913a-6e5f8f637236",
@@ -1094,6 +1104,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "The customer may have paid while the question was open",
       "notesInFlow": true
     },
@@ -1165,6 +1176,7 @@
           ]
         }
       },
+      "executeOnce": true,
       "notes": "Can be undone in Stripe until the period ends",
       "notesInFlow": true
     },
@@ -1185,7 +1197,8 @@
           "value": "={{ $('Settings').first().json.teamChannel }}"
         },
         "text": "=Subscription {{ $('Build input').first().json.subscription.id }} ends with its current period. Please tell the customer. If the invoice is paid before, take the cancellation back in Stripe."
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "7861fb02-5955-5781-b2a6-087c7576ed3c",
@@ -1198,12 +1211,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id",
+        "query": "WITH done AS (UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Check event id').first().json.eventId, 'subscription ending'] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "66ebd150-731e-5514-97c0-94afc1900f10",
@@ -1222,7 +1236,8 @@
           "value": "={{ $('Settings').first().json.teamChannel }}"
         },
         "text": "=The subscription was not changed and this invoice stays open. Somebody has to decide what happens next.\n{{ $('Classify failure').first().json.teamText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "95d2ec97-70f6-5017-9bf5-865698b261a4",
@@ -1235,12 +1250,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id",
+        "query": "WITH done AS (UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Check event id').first().json.eventId, 'open debt'] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "a0bc027d-37e0-59f1-b9cb-d4f769426f78",
@@ -1266,7 +1282,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id",
+        "query": "WITH done AS (UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Check event id').first().json.eventId, $json.result] }}"
         }
@@ -1290,7 +1306,8 @@
           "value": "={{ $('Settings').first().json.teamChannel }}"
         },
         "text": "=Invoice {{ $('Build input').first().json.invoice.number }} of {{ $('Build input').first().json.invoice.name || $('Build input').first().json.invoice.customerId }} ({{ $('Classify failure').first().json.amountText }}): {{ $('Is it paid').first().json.result }}."
-      }
+      },
+      "executeOnce": true
     }
   ],
   "connections": {

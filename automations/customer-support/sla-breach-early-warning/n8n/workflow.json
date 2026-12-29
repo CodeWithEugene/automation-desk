@@ -11,9 +11,9 @@
         -40
       ],
       "parameters": {
-        "content": "## Early warning for support deadlines that will be missed\nForecasts every agent's queue each 10 minutes, warns the right person about tickets that will miss their Zendesk SLA, and offers the lead a move to somebody with room.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run [schema.sql](schema.sql) in PostgreSQL.\n2. Create a Google Sheet with two tabs. Roster: agentId, name, slackId, groupId, startUtc, endUtc. Missed: loggedAt, ticketId, metric, breachAt, cause. Format the two time columns as plain text, for example 08:00.\n3. Connect Zendesk, Google Sheets, Postgres and Slack. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token.\n4. Open one ticket at /api/v2/tickets/ID?include=slas and check that policy_metrics has breach_at and stage. Then replace handleMinutes with your own median minutes.\n5. Set the two Slack channels. For the first week send everything to a test channel and compare with the breaches Zendesk reports.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "content": "## Early warning for support deadlines that will be missed\nForecasts every agent's queue each 10 minutes, warns the right person about tickets that will miss their Zendesk SLA, and offers the lead a move to somebody with room.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run [schema.sql](schema.sql) in PostgreSQL.\n2. Create a Google Sheet with two tabs. Roster: agentId, name, slackId, groupId, startUtc, endUtc. Missed: loggedAt, ticketId, metric, breachAt, cause. Format the two time columns as plain text, for example 08:00.\n3. Connect Zendesk, Google Sheets, Postgres and Slack. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token.\n4. Open one ticket at /api/v2/tickets/ID?include=slas and check that policy_metrics has breach_at and stage. Then replace handleMinutes with your own median minutes.\n5. Set the two Slack channels. For the first week send everything to a test channel and compare with the breaches Zendesk reports.\n6. Run the search once and check that each ticket has slas.policy_metrics. Zendesk documents the slas sideload for single tickets and shows it in a search example, but not where it sits in the answer. If it is missing, no ticket is ever reported.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
         "width": 460,
-        "height": 533
+        "height": 579
       }
     },
     {
@@ -186,6 +186,7 @@
         "query": "SELECT ticket_id AS \"ticketId\", metric, level,\n  to_char(breach_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"') AS \"breachAt\",\n  to_char(warned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"') AS \"warnedAt\"\nFROM sla_warnings WHERE outcome IS NULL ORDER BY ticket_id, metric"
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "What was said already, so nobody hears it twice",
       "notesInFlow": true
     },
@@ -537,7 +538,8 @@
           "value": "={{ $('Settings').first().json.leadChannel }}"
         },
         "text": "={{ $('Forecast queues').first().json.leadMessage }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "98c403e0-4fc2-5ad6-8a50-155f85703a08",
@@ -610,6 +612,7 @@
           }
         }
       },
+      "executeOnce": true,
       "notes": "No answer in 10 minutes counts as no",
       "notesInFlow": true
     },
@@ -664,7 +667,8 @@
           "value": "={{ $('Settings').first().json.teamChannel }}"
         },
         "text": "=Can somebody help with these before they breach?\n{{ $('Forecast queues').first().json.moves.map((m) => '- ' + m.line).join('\\n') }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "dcdf4ad1-6c9c-5b6b-b2b1-90c16ab2d4de",

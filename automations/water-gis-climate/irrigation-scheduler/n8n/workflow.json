@@ -247,6 +247,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Each block with its last balance and the order that followed it",
       "notesInFlow": true
     },
@@ -267,6 +268,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "A reading on the farm beats the weather model",
       "notesInFlow": true
     },
@@ -285,7 +287,8 @@
         "options": {
           "queryReplacement": "={{ [$('Farm date').first().json.today] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "2ecc79b1-8b4a-53b2-9f3f-8e46d636add8",
@@ -305,6 +308,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "If this fails, ordered water is assumed and flagged",
       "notesInFlow": true
     },
@@ -351,7 +355,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "756cc8af-126c-5558-8c7c-c548776a1643",
@@ -683,12 +688,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO irrigation_orders (block_id, day, minutes, volume_m3)\nSELECT \"blockId\", day, minutes, \"volumeM3\" FROM jsonb_to_recordset($1::jsonb) AS r(\"blockId\" text, day date, minutes int, \"volumeM3\" numeric)\nON CONFLICT (block_id, day) DO NOTHING RETURNING block_id AS \"blockId\"",
+        "query": "WITH done AS (INSERT INTO irrigation_orders (block_id, day, minutes, volume_m3)\nSELECT \"blockId\", day, minutes, \"volumeM3\" FROM jsonb_to_recordset($1::jsonb) AS r(\"blockId\" text, day date, minutes int, \"volumeM3\" numeric)\nON CONFLICT (block_id, day) DO NOTHING RETURNING block_id AS \"blockId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($('Balance and plan').first().json.orders)] }}"
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Only a new order comes back, so nothing is started twice",
       "notesInFlow": true
     },
@@ -808,7 +814,8 @@
       "onError": "continueRegularOutput",
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "54426533-d2ad-50fb-a652-f94403527e68",
@@ -917,12 +924,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO irrigation_ledger (block_id, day, depletion_mm, delivered_m3, meter_m3)\nSELECT \"blockId\", day, \"depletionMm\", \"deliveredM3\", \"meterM3\" FROM jsonb_to_recordset($1::jsonb) AS r(\"blockId\" text, day date, \"depletionMm\" numeric, \"deliveredM3\" numeric, \"meterM3\" numeric)\nON CONFLICT (block_id, day) DO NOTHING RETURNING block_id",
+        "query": "WITH done AS (INSERT INTO irrigation_ledger (block_id, day, depletion_mm, delivered_m3, meter_m3)\nSELECT \"blockId\", day, \"depletionMm\", \"deliveredM3\", \"meterM3\" FROM jsonb_to_recordset($1::jsonb) AS r(\"blockId\" text, day date, \"depletionMm\" numeric, \"deliveredM3\" numeric, \"meterM3\" numeric)\nON CONFLICT (block_id, day) DO NOTHING RETURNING block_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($('Balance and plan').first().json.ledger)] }}"
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Saved near the end, so a run that fails is repeated with the same figures",
       "notesInFlow": true
     },
@@ -937,11 +945,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO irrigation_runs (day, answer, report) VALUES ($1::date, $2, $3) ON CONFLICT (day) DO NOTHING RETURNING day",
+        "query": "WITH done AS (INSERT INTO irrigation_runs (day, answer, report) VALUES ($1::date, $2, $3) ON CONFLICT (day) DO NOTHING RETURNING day) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.today, $('Write report').first().json.answer, $('Write report').first().json.text] }}"
         }
-      }
+      },
+      "executeOnce": true
     }
   ],
   "connections": {

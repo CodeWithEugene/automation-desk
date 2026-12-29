@@ -1,0 +1,63 @@
+title: Weekly timesheet anomaly check before payroll
+summary: Checks last week's time entries for overlaps, very long days, missing breaks, unapproved overtime and gaps, asks the employee to fix them and lets payroll decide what to release.
+effort: M
+tags: [timesheets, payroll, harvest, overtime, compliance]
+problem: >
+  Payroll closes on a fixed day and somebody scans a week of time entries by eye. A running timer, a doubled entry or
+  unplanned overtime is found after people are paid, and correcting it then is slower and more awkward.
+who: [Payroll administrators, Team managers, Agencies that bill by the hour]
+bottlenecks:
+  - {before: Entries are scanned by eye on payroll day, after: Every person is checked with the same rules on Monday}
+  - {before: Payroll chases people about their own mistakes, after: Each person gets their own points to fix or explain}
+  - {before: Overtime is noticed on the invoice, after: Hours above 40 are compared with approvals}
+  - {before: One questionable sheet delays everyone, after: Clean sheets can be released while serious ones are reviewed}
+trigger: {type: schedule, detail: "Mondays at 08:00 for the last complete Monday to Sunday week."}
+inputs:
+  - {name: employees, type: array, source: Employees tab, required: true, notes: "userId in Harvest, weeklyHours, exempt, mealRule, manager"}
+  - {name: entries, type: array, source: Harvest time entries, required: true, notes: "Two weeks, to compare with the week before"}
+  - {name: leave and holidays, type: array, source: "LeaveDays tab and Nager.Date", required: true}
+  - {name: overtime, type: "array of {userId, weekStart, hours}", source: Overtime tab, required: false, notes: Approved in advance}
+  - {name: history, type: array, source: Checks tab, required: false, notes: Earlier weeks' worst severity}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Daily 12 h, weekly 40 h, break after 5 h, 30 minute break, 3 days late"}
+outputs:
+  - {name: people, type: array, destination: "Route, hours and findings per person"}
+  - {name: asks, type: array, destination: Email to the employee}
+  - {name: managerDigests, type: array, destination: Slack}
+  - {name: ready and held, type: array of names, destination: Payroll}
+  - {name: logRows, type: array, destination: Google Sheet}
+steps:
+  - {name: Monday schedule, kind: trigger, detail: Picks the last complete week., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Gather, kind: fetch, detail: "Harvest entries, people, leave, overtime approvals, holidays and past results.", make: HTTP and Google Sheets, zapier: Webhooks and Google Sheets}
+  - {name: Stop repeats, kind: decision, detail: A week already in the log is not checked again., make: Router, zapier: Filter}
+  - {name: Find anomalies, kind: logic, detail: Applies the rules below to each person., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask the employee, kind: action, detail: Lists the points for that person only., make: Gmail, zapier: Gmail}
+  - {name: Tell managers and HR, kind: action, detail: One digest per manager; repeat problems go to HR., make: Slack, zapier: Slack}
+  - {name: Log, kind: store, detail: One row per person and week., make: Google Sheets, zapier: Google Sheets}
+  - {name: Payroll releases, kind: human, detail: Payroll approves the clean list or takes over., make: Slack, zapier: Slack}
+decision_rules:
+  - "Serious: a running timer, two entries covering the same time, more than 12 hours in a day, or overtime above what was approved. These are held for review."
+  - "Ask the employee: no time on a working day (35 hours a week or more), time on a leave day, a duplicate entry, or more than 5 hours without a 30 minute break where that rule applies."
+  - "Note only: weekend or holiday work, a week identical to the one before (5 entries or more), or 3 or more entries added over 3 days late."
+  - "Overtime is hours above 40 in the week, for non-exempt people."
+  - "Serious findings this week and in 2 of the 3 before go to HR."
+  - A second page from Harvest or an empty employee list blocks the check.
+failure_modes:
+  - {what: Entries have no start and end times, handling: Overlap and break checks are skipped for them; the other rules still apply}
+  - {what: More than 2000 entries in two weeks, handling: "The check stops and says so. Add paging before using it at that size"}
+  - {what: A flag is wrong, handling: "The person replies with the reason; nothing was changed"}
+  - {what: Payroll does not answer within a day, handling: A message says the list was not released}
+idempotency: The log is read first. A week with any row is not checked again, so people are not emailed twice. A run that fails before the log is written repeats from the start.
+security: Time and leave data is personal. Each employee sees only their own points; managers see their own team.
+limits: >-
+  The flow never edits or deletes time and never decides pay. Hours actually worked generally have to be paid even when unapproved.
+  The 40 hour weekly rule is the US federal one; daily overtime and break rules differ by state and country, and the 5 hour break rule
+  here follows California. Set mealRule per person. Night shifts that cross midnight are not paired.
+metrics: [Corrections after payroll, People asked per week, Share released without review, Repeat findings]
+setup:
+  - "Create a Google Sheet with tabs Employees (userId, name, email, managerSlack, weeklyHours, exempt, mealRule), LeaveDays (userId, date), Overtime (userId, weekStart, hours) and Checks (weekStart, userId, severity, codes, hours)."
+  - Create a Harvest personal access token and put the account ID and a contact User-Agent in Settings.
+  - "Set channels and the payroll address, and connect Harvest, Google Sheets, Slack and Gmail."
+sources:
+  - {title: "Harvest API: time entries", url: "https://help.getharvest.com/api-v2/timesheets-api/timesheets/time-entries/", note: "from, to, per_page and the entry fields"}
+  - {title: "US DOL fact sheet 23: FLSA overtime", url: "https://www.dol.gov/agencies/whd/fact-sheets/23-flsa-overtime-pay", note: Over 40 hours in a fixed workweek}
+  - {title: "California DIR: meal periods", url: "https://www.dir.ca.gov/dlse/faq_mealperiods.htm", note: A meal period once work exceeds five hours}

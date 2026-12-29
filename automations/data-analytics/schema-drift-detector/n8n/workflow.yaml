@@ -1,0 +1,282 @@
+nodes:
+- name: Every hour
+  section: 1. Start
+  type: scheduleTrigger
+  params:
+    rule:
+      interval:
+      - field: hours
+        hoursInterval: 1
+- name: Settings
+  type: set
+  json:
+    schemas: public
+    sheetId: YOUR_SHEET_ID
+    slackChannel: '#data-platform'
+    githubOwner: example-org
+    githubRepo: warehouse
+    remindHours: 24
+    maxMissingPct: 30
+- name: Read live columns
+  type: postgres
+  section: 2. Read the schema and history
+  after: Settings
+  always: true
+  params:
+    operation: executeQuery
+    query: SELECT table_schema || '.' || table_name AS table_name, column_name, ordinal_position::int AS position, udt_name, is_nullable, character_maximum_length::int AS length, numeric_precision::int AS precision, numeric_scale::int AS scale, column_default IS NOT NULL AS has_default FROM information_schema.columns WHERE table_schema = ANY(string_to_array($1, ',')) ORDER BY 1, 3
+    options:
+      queryReplacement: ={{ [$('Settings').first().json.schemas] }}
+- name: Read baseline
+  type: postgres
+  after: Settings
+  always: true
+  params:
+    operation: executeQuery
+    query: SELECT table_name, columns FROM schema_baseline
+    options: {}
+- name: Read open findings
+  type: postgres
+  after: Settings
+  always: true
+  params:
+    operation: executeQuery
+    query: SELECT fingerprint, table_name, issue_number, status, to_char(last_notified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_notified_at FROM schema_drift WHERE status IN ('open', 'kept')
+    options: {}
+- name: Read consumers
+  type: googleSheets
+  after: Settings
+  always: true
+  note: Who reads which column
+  params:
+    documentId:
+      __rl: true
+      mode: id
+      value: ={{ $('Settings').first().json.sheetId }}
+    sheetName:
+      __rl: true
+      mode: name
+      value: Consumers
+- name: Wait for all readings
+  type: merge
+  after:
+  - Read live columns
+  - Read baseline
+  - Read open findings
+  - Read consumers
+  params: {}
+- name: Build input
+  type: code
+  code: |-
+    const all = (name) => $(name).all().map((i) => i.json);
+    const settings = $('Settings').first().json;
+    const typeOf = (c) => ((c.udt_name === 'varchar' || c.udt_name === 'bpchar') && c.length !== null ? `${c.udt_name}(${c.length})`
+      : c.udt_name === 'numeric' && c.precision !== null ? `numeric(${c.precision},${c.scale})` : c.udt_name);
+    const tables = new Map();
+    for (const c of all('Read live columns').filter((r) => r.table_name)) {
+      if (!tables.has(c.table_name)) tables.set(c.table_name, []);
+      tables.get(c.table_name).push({ name: c.column_name, type: typeOf(c), nullable: c.is_nullable === 'YES', position: c.position, hasDefault: c.has_default });
+    }
+    return [{ json: {
+      now: new Date().toISOString(),
+      live: [...tables].map(([table, columns]) => ({ table, columns })),
+      baseline: all('Read baseline').filter((b) => b.table_name).map((b) => ({ table: b.table_name, columns: b.columns })),
+      drift: all('Read open findings').filter((d) => d.fingerprint).map((d) => ({ fingerprint: d.fingerprint, table: d.table_name, issueNumber: d.issue_number, status: d.status, lastNotifiedAt: d.last_notified_at })),
+      consumers: all('Read consumers').filter((c) => c.table).map((c) => ({ table: c.table, column: c.column, consumer: c.consumer, owner: c.owner })),
+      settings: { remindHours: settings.remindHours, maxMissingPct: settings.maxMissingPct },
+    } }];
+- name: Compare schemas
+  section: 3. Compare
+  type: logic
+- name: Usable reading?
+  type: if
+  when: $json.status !== 'blind'
+- name: Alert cannot see database
+  type: slack
+  after: Usable reading?:false
+  params:
+    select: channel
+    channelId:
+      __rl: true
+      mode: name
+      value: ={{ $('Settings').first().json.slackChannel }}
+    text: '=:warning: {{ $json.summary }}'
+- name: One safe table
+  type: splitOut
+  section: 4. Accept safe changes
+  after: Usable reading?:true
+  params:
+    fieldToSplitOut: autoAccept
+    options: {}
+- name: Save safe baseline
+  type: postgres
+  params:
+    operation: executeQuery
+    query: INSERT INTO schema_baseline (table_name, columns, accepted_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (table_name) DO UPDATE SET columns = EXCLUDED.columns, accepted_at = EXCLUDED.accepted_at RETURNING table_name
+    options:
+      queryReplacement: ={{ [$json.table, JSON.stringify($json.columns), $('Build input').first().json.now] }}
+- name: Safe changes to note?
+  type: if
+  after: Usable reading?:true
+  when: $json.safeNotes.length > 0
+- name: Note safe changes
+  type: slack
+  after: Safe changes to note?:true
+  params:
+    select: channel
+    channelId:
+      __rl: true
+      mode: name
+      value: ={{ $('Settings').first().json.slackChannel }}
+    text: '=Accepted safe schema changes:
+
+      {{ $json.safeNotes.join(''\n'') }}'
+- name: One finding
+  type: splitOut
+  section: 5. Report new drift
+  after: Usable reading?:true
+  params:
+    fieldToSplitOut: findings
+    options: {}
+- name: Open issue
+  type: github
+  params:
+    resource: issue
+    operation: create
+    owner: &id001
+      __rl: true
+      mode: name
+      value: ={{ $('Settings').first().json.githubOwner }}
+    repository: &id002
+      __rl: true
+      mode: name
+      value: ={{ $('Settings').first().json.githubRepo }}
+    title: ={{ $json.title }}
+    body: ={{ $json.body }}
+    labels:
+    - label: schema-drift
+- name: Record finding
+  type: postgres
+  params:
+    operation: executeQuery
+    query: INSERT INTO schema_drift (fingerprint, table_name, issue_number, status, last_notified_at) VALUES ($1, $2, $3, 'open', $4) ON CONFLICT (fingerprint) DO UPDATE SET issue_number = EXCLUDED.issue_number, status = 'open', last_notified_at = EXCLUDED.last_notified_at RETURNING fingerprint
+    options:
+      queryReplacement: ={{ [$('One finding').item.json.fingerprint, $('One finding').item.json.table, $json.number, $('Build input').first().json.now] }}
+- name: Tell owners
+  type: slack
+  params:
+    select: channel
+    channelId:
+      __rl: true
+      mode: name
+      value: ={{ $('Settings').first().json.slackChannel }}
+    text: '={{ $(''One finding'').item.json.title }}
+
+      {{ $(''One finding'').item.json.body }}
+
+      Issue: {{ $(''Open issue'').item.json.html_url }}'
+- name: One reminder
+  type: splitOut
+  section: 6. Follow up
+  after: Usable reading?:true
+  params:
+    fieldToSplitOut: reminders
+    options: {}
+- name: Remind owners
+  type: slack
+  params:
+    select: channel
+    channelId:
+      __rl: true
+      mode: name
+      value: ={{ $('Settings').first().json.slackChannel }}
+    text: ={{ $json.text }}
+- name: Note reminder
+  type: postgres
+  params:
+    operation: executeQuery
+    query: UPDATE schema_drift SET last_notified_at = $2 WHERE fingerprint = $1 RETURNING fingerprint
+    options:
+      queryReplacement: ={{ [$('One reminder').item.json.fingerprint, $('Build input').first().json.now] }}
+- name: One resolved finding
+  type: splitOut
+  after: Usable reading?:true
+  params:
+    fieldToSplitOut: resolved
+    options: {}
+- name: Comment on resolved issue
+  type: github
+  params:
+    resource: issue
+    operation: createComment
+    owner: *id001
+    repository: *id002
+    issueNumber: ={{ $json.issueNumber }}
+    body: ={{ $json.text }}
+- name: Close finding
+  type: postgres
+  params:
+    operation: executeQuery
+    query: UPDATE schema_drift SET status = $2 WHERE fingerprint = $1 RETURNING fingerprint
+    options:
+      queryReplacement: ={{ [$('One resolved finding').item.json.fingerprint, 'resolved'] }}
+- name: Needs a decision?
+  type: if
+  section: 7. Accept or keep the baseline
+  after: Usable reading?:true
+  when: $json.blocking.length > 0
+- name: Ask to accept
+  type: slack
+  after: Needs a decision?:true
+  params:
+    operation: sendAndWait
+    select: channel
+    channelId:
+      __rl: true
+      mode: name
+      value: ={{ $('Settings').first().json.slackChannel }}
+    message: =Accept the new shape of {{ $json.blocking.map((t) => t.table).join(', ') }} as the baseline? Do this only when its readers are ready.
+    approvalOptions:
+      values:
+        approvalType: double
+- name: Accepted?
+  type: if
+  when: $json.data?.approved === true
+- name: Tables to accept
+  type: code
+  after: Accepted?:true
+  code: 'return $(''Compare schemas'').first().json.blocking.map((t) => ({ json: t }));'
+- name: Save accepted baseline
+  type: postgres
+  params:
+    operation: executeQuery
+    query: INSERT INTO schema_baseline (table_name, columns, accepted_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (table_name) DO UPDATE SET columns = EXCLUDED.columns, accepted_at = EXCLUDED.accepted_at RETURNING table_name
+    options:
+      queryReplacement: ={{ [$json.table, JSON.stringify($json.columns), $('Build input').first().json.now] }}
+- name: Mark accepted
+  type: postgres
+  params:
+    operation: executeQuery
+    query: UPDATE schema_drift SET status = $2 WHERE fingerprint = $1 RETURNING fingerprint
+    options:
+      queryReplacement: ={{ [$('Tables to accept').item.json.fingerprint, 'accepted'] }}
+- name: Tables to keep
+  type: code
+  after: Accepted?:false
+  code: 'return $(''Compare schemas'').first().json.blocking.map((t) => ({ json: t }));'
+- name: Mark kept
+  type: postgres
+  params:
+    operation: executeQuery
+    query: UPDATE schema_drift SET status = $2 WHERE fingerprint = $1 RETURNING fingerprint
+    options:
+      queryReplacement: ={{ [$json.fingerprint, 'kept'] }}
+- name: Log check
+  type: postgres
+  section: 8. Audit
+  after: Compare schemas
+  params:
+    operation: executeQuery
+    query: INSERT INTO schema_checks (checked_at, status, summary) VALUES ($1, $2, $3) RETURNING checked_at
+    options:
+      queryReplacement: ={{ [$('Build input').first().json.now, $('Compare schemas').first().json.status, $('Compare schemas').first().json.summary] }}

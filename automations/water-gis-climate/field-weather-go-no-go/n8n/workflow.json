@@ -147,6 +147,7 @@
         "query": "SELECT j.id, j.crew, j.crew_email, j.crew_phone, j.supplier_email, j.site, j.latitude::float8, j.longitude::float8, j.task, to_char(j.work_date, 'YYYY-MM-DD') AS work_date, j.start_hour, j.duration_hours, j.earliest_hour, j.latest_hour, (SELECT json_build_object('maxGustMs', l.max_gust_ms, 'maxRainMm', l.max_rain_mm, 'minTempC', l.min_temp_c, 'maxFeelsC', l.max_feels_c, 'minDewSpreadC', l.min_dew_spread_c, 'dryHoursAfter', l.dry_hours_after) FROM task_limits l WHERE l.task = j.task) AS limits, (SELECT json_build_object('outcome', c.outcome, 'date', c.for_date, 'hour', c.for_hour) FROM weather_calls c WHERE c.job_id = j.id AND c.told_at IS NOT NULL ORDER BY c.run_at DESC LIMIT 1) AS last_told, (SELECT json_build_object('date', c.for_date, 'hour', c.for_hour, 'toDate', c.to_date, 'toHour', c.to_hour) FROM weather_calls c WHERE c.job_id = j.id AND c.answer = 'rejected' ORDER BY c.run_at DESC LIMIT 1) AS refused, (SELECT coalesce(json_agg(DISTINCT to_char(o.work_date, 'YYYY-MM-DD')), '[]'::json) FROM jobs o WHERE o.crew = j.crew AND o.id <> j.id AND o.status = 'planned') AS crew_busy FROM jobs j WHERE j.status = 'planned' AND j.work_date BETWEEN current_date - 1 AND current_date + 2 ORDER BY j.work_date, j.start_hour, j.id"
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "With the limits of each task and what the crew was last told",
       "notesInFlow": true
     },
@@ -263,7 +264,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO weather_runs (run_at, jobs) VALUES ($1, 0) RETURNING run_at",
+        "query": "WITH done AS (INSERT INTO weather_runs (run_at, jobs) VALUES ($1, 0) RETURNING run_at) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.now] }}"
         }
@@ -361,7 +362,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO weather_calls (run_at, job_id, outcome, route, for_date, for_hour, to_date, to_hour, reasons) SELECT $1::timestamptz, r.\"jobId\", r.outcome, r.route, r.date, r.hour, r.\"toDate\", r.\"toHour\", r.reasons FROM json_to_recordset($2::json) AS r(\"jobId\" text, outcome text, route text, date text, hour int, \"toDate\" text, \"toHour\" int, reasons json) ON CONFLICT (run_at, job_id) DO NOTHING RETURNING job_id",
+        "query": "WITH done AS (INSERT INTO weather_calls (run_at, job_id, outcome, route, for_date, for_hour, to_date, to_hour, reasons) SELECT $1::timestamptz, r.\"jobId\", r.outcome, r.route, r.date, r.hour, r.\"toDate\", r.\"toHour\", r.reasons FROM json_to_recordset($2::json) AS r(\"jobId\" text, outcome text, route text, date text, hour int, \"toDate\" text, \"toHour\" int, reasons json) ON CONFLICT (run_at, job_id) DO NOTHING RETURNING job_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.now, JSON.stringify($json.calls)] }}"
         }
@@ -386,7 +387,8 @@
           "value": "={{ $('Settings').first().json.officeChannel }}"
         },
         "text": "={{ $('Make the calls').first().json.board }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "1297b2cc-f073-5063-b5ed-166a4edf45b7",
@@ -537,7 +539,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE weather_calls SET told_at = now() WHERE run_at = $1 AND job_id = $2 RETURNING job_id",
+        "query": "WITH done AS (UPDATE weather_calls SET told_at = now() WHERE run_at = $1 AND job_id = $2 RETURNING job_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.now, $('One item per job').item.json.jobId] }}"
         }
@@ -605,6 +607,7 @@
           }
         }
       },
+      "executeOnce": true,
       "notes": "One question for all changes",
       "notesInFlow": true
     },
@@ -619,7 +622,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE weather_calls SET answer = $2 WHERE run_at = $1 AND route = 'change' RETURNING job_id",
+        "query": "WITH done AS (UPDATE weather_calls SET answer = $2 WHERE run_at = $1 AND route = 'change' RETURNING job_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.now, $json.data?.approved === true ? 'approved' : 'rejected'] }}"
         }
@@ -676,7 +679,8 @@
           "value": "={{ $('Settings').first().json.officeChannel }}"
         },
         "text": "=The plan stands. These crews were told to hold, so call them yourself: {{ $('Make the calls').first().json.calls.filter((c) => c.hold).map((c) => c.crew + ' ' + c.crewPhone).join(', ') || 'none' }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "22338d9c-15a3-5741-82ca-0444b8c2f6a7",
@@ -689,11 +693,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE jobs SET work_date = coalesce(r.\"toDate\"::date, jobs.work_date), start_hour = coalesce(r.\"toHour\", jobs.start_hour), status = CASE WHEN r.\"toDate\" IS NULL THEN 'on_hold' ELSE 'planned' END FROM json_to_recordset($1::json) AS r(\"jobId\" text, date text, hour int, \"toDate\" text, \"toHour\" int) WHERE jobs.id = r.\"jobId\" AND jobs.status = 'planned' AND jobs.work_date = r.date::date AND jobs.start_hour = r.hour RETURNING jobs.id",
+        "query": "WITH done AS (UPDATE jobs SET work_date = coalesce(r.\"toDate\"::date, jobs.work_date), start_hour = coalesce(r.\"toHour\", jobs.start_hour), status = CASE WHEN r.\"toDate\" IS NULL THEN 'on_hold' ELSE 'planned' END FROM json_to_recordset($1::json) AS r(\"jobId\" text, date text, hour int, \"toDate\" text, \"toHour\" int) WHERE jobs.id = r.\"jobId\" AND jobs.status = 'planned' AND jobs.work_date = r.date::date AND jobs.start_hour = r.hour RETURNING jobs.id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($('Make the calls').first().json.calls.filter((c) => c.route === 'change'))] }}"
         }
       },
+      "executeOnce": true,
       "notes": "A late click changes nothing if the job has moved since",
       "notesInFlow": true
     },

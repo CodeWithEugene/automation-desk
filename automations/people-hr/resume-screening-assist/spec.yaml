@@ -1,0 +1,73 @@
+title: Resume evidence sheet for a human reviewer
+summary: Marks where each resume speaks to the published criteria, checks every quote, and leaves the decision to a person, with no score, ranking or rejection.
+effort: M
+tags: [hiring, recruiting, claude, human-in-the-loop, fairness]
+problem: >
+  A recruiter opens dozens of resumes for one role and reads each one against the same few requirements.
+  Popular screening templates answer this with a score out of ten. A score hides what it was based on, can
+  lean on names, dates and schools, and invites people to stop reading below a line.
+who: [Recruiters, Hiring managers, Small talent teams]
+bottlenecks:
+  - {before: A reader hunts through every resume for the same requirements, after: Each requirement comes with the sentence in the resume that speaks to it}
+  - {before: An AI summary states experience that is not on the page, after: "A quote must exist word for word in the resume and pass a second reading, or it is marked unverified"}
+  - {before: Names and birth dates sit beside the skills being judged, after: "Contact lines, labelled personal details and the name are removed before the AI reads"}
+  - {before: Applications that nobody decides on are quietly forgotten, after: A hiring lead is told and the application stays open}
+trigger: {type: webhook, detail: "The careers form or ATS posts one application: ids, name, email, resume text and an opt-out flag. The same submission sent twice is logged as a duplicate."}
+inputs:
+  - {name: application, type: object, source: Webhook, required: true, notes: "Redacted resume text, its length, opt-out and injection flags"}
+  - {name: role, type: "{jobId, title, noticePostedAt} or null", source: Roles tab, required: true, notes: noticePostedAt is the day the AI-use notice went public}
+  - {name: criteria, type: "array of {id, kind, text}", source: Criteria tab, required: true, notes: "kind is must or nice. Write them before applications arrive"}
+  - {name: findings, type: "array of {criterionId, finding, quote}", source: Claude, required: false, notes: First reading}
+  - {name: verdicts, type: "array of {criterionId, supported}", source: Claude, required: false, notes: Second reading of the quotes only}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Shortest readable resume (300), shortest quote (12), notice period (14 days)"}
+outputs:
+  - {name: status, type: "evidence, manual or blocked", destination: Routing}
+  - {name: criteria, type: "array of {id, kind, text, state, quote, why}", destination: Reviewer message, notes: "shown, partly shown, not found, unverified or not checked"}
+  - {name: attention, type: "read in full or check the quotes", destination: Reviewer message, notes: "How much reading is left, not how good the candidate is"}
+  - {name: reasons, type: array, destination: "Jira and Slack", notes: Why there is no AI sheet}
+  - {name: ackText, type: text, destination: Gmail to the candidate, notes: Says whether an AI tool was used}
+steps:
+  - {name: Receive the application, kind: trigger, detail: Takes one application from the careers form or ATS., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Skip repeats, kind: decision, detail: Matches application id and submission time against the review log., make: Google Sheets and Filter, zapier: Google Sheets and Filter}
+  - {name: Redact, kind: logic, detail: "Drops contact and labelled personal lines and masks the name, before any AI call.", make: Code, zapier: Code by Zapier}
+  - {name: Gate the AI, kind: decision, detail: "No AI reading after an opt-out, without 14 days of public notice, for unreadable files or for text aimed at a screening tool.", make: Router, zapier: Paths}
+  - {name: Extract evidence, kind: ai, detail: Claude quotes the words that show each criterion., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Check quotes, kind: ai, detail: A second call sees only criteria and quotes and says whether each quote proves its claim., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Verify in code, kind: logic, detail: Rejects quotes that are short or absent from the resume and sets one state per criterion., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Reviewer decides, kind: human, detail: "Sees the sheet in Slack and says whether to interview. Saying nothing changes nothing for the candidate.", make: Slack, zapier: Slack}
+  - {name: Follow through, kind: action, detail: "Opens a scheduling or manual-reading task, reminds the hiring lead and emails the candidate.", make: "Jira, Slack, Gmail", zapier: "Jira, Slack, Gmail"}
+  - {name: Log, kind: store, detail: "Records advanced, held, manual, blocked or duplicate.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "The output has no score, no rank and no reject value. Only a person can close an application, and this flow has no step that does."
+  - "A met or partial finding counts only if its quote has at least 12 characters, appears in the resume text and passes the second reading. Otherwise it is unverified."
+  - "A criterion with no answer from Claude is 'not checked', not 'not found'."
+  - "If any required criterion is not fully shown, the reviewer is told to read the resume in full."
+  - "Opt-out, under 14 days of notice, under 300 readable characters, text aimed at a screening tool, or a Claude failure gives a manual read with no AI sheet."
+  - A role that is unknown or has no written criteria is blocked and retried when the application is sent again.
+failure_modes:
+  - {what: "Claude refuses, times out or returns a cut-off answer", handling: The application goes to a manual read with the reason}
+  - {what: The resume is a scan with no text layer, handling: "Under 300 characters is routed to a person. Add OCR before the webhook if this is common"}
+  - {what: Redaction misses a personal detail in running text, handling: "The prompt tells Claude to ignore protected traits, but that is an instruction and not a guarantee. Audit a sample of the redacted texts"}
+  - {what: The reviewer never answers, handling: After two days the hiring lead is told and the application is logged as held}
+idempotency: The pair of application id and submission time is logged once. A repeat is logged as duplicate and nothing else happens. Blocked entries are allowed to run again.
+security: >-
+  Resumes are personal data. Only redacted text and the criteria go to the Anthropic API. The Slack channel and sheet need the same access
+  limits as your ATS. The webhook needs a secret header. Set a retention period for the sheet and the Jira tasks.
+ai:
+  role: Claude finds and quotes resume text for each criterion, and a second call checks whether each quote proves it.
+  guardrail: Every quote is checked in code against the resume. There is no score or recommendation field in either schema.
+limits: >-
+  This is a reading aid, not a legal assessment. Laws on automated hiring tools differ. New York City's Local Law 144 requires a bias audit and
+  10 business days of notice for the tools it covers; the EU AI Act lists recruitment AI as high risk. Ask counsel whether they apply, and do not
+  rely on the 14-day default, which approximates 10 business days and ignores holidays. Name masking misses nicknames and names inside other
+  words. Redaction works line by line in English. The flow does not parse files; it needs text.
+metrics: [Time to first human decision, Share of quotes marked unverified, Share of applications read without AI, Advance rate by group in a periodic audit done outside this flow]
+setup:
+  - "Create a Google Sheet with tabs Roles (jobId, title, noticePostedAt), Criteria (jobId, id, kind, text) and Reviews (loggedAt, applicationId, jobId, submittedAt, status, detail). Write dates as text, YYYY-MM-DD."
+  - Publish a notice that an AI tool marks evidence, with a way to ask for a human-only review, and enter the date in Roles.
+  - "Point your careers form at the webhook with applicationId, jobId, name, email, resumeText, submittedAt and optOut."
+  - "Set the sheet ID, channels and Jira project in Settings, and connect Google Sheets, Slack, Gmail, Jira and Anthropic."
+sources:
+  - {title: "NYC: Automated Employment Decision Tools (Local Law 144)", url: "https://www.nyc.gov/site/dca/about/automated-employment-decision-tools.page", note: Bias audit and 10 business days of notice}
+  - {title: "n8n template 5453: resume screening with Gemini", url: "https://n8n.io/workflows/5453", note: "A common approach today: extract personal details and score the candidate from 1 to 10"}
+  - {title: "Claude structured outputs", url: "https://platform.claude.com/docs/en/build-with-claude/structured-outputs", note: "output_config.format with a JSON schema"}

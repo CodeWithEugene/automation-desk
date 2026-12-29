@@ -1,0 +1,1367 @@
+{
+  "name": "Air quality alerts per site, with persistence and a model cross-check",
+  "nodes": [
+    {
+      "id": "239216fa-da8d-5b9d-8ae6-a84abbc6cd75",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Air quality alerts per site, with persistence and a model cross-check\nEvery hour it computes a PM2.5 NowCast for each school, clinic or work site from a nearby monitor or the CAMS model, warns when it matters for that site, stands down only after calm persists, and asks before texting families or crews.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create tabs Sites (siteId, name, latitude, longitude, sensorId, sensitive, channel, email, phone) and State (siteId, alerted, below, sentAt, headsUpAt, dataDown, updatedAt).\n2. Find a PM2.5 sensor id near each site on OpenAQ, and set an OpenAQ API key as a header credential named X-API-Key.\n3. Connect Google Sheets, Slack, Gmail and Twilio.\n4. Credit CAMS and Open-Meteo where you show model figures.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 521
+      }
+    },
+    {
+      "id": "677d1692-181b-5342-bf18-1ccd521e0e7b",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Sites and memory",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "a09c87da-2290-5919-a418-2e8d670dc1a3",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Measure the air",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "cbdbfdb3-652d-591d-a3dd-49cede25e6da",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Judge each site",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "6b4c647d-7c1e-508d-b36f-b7503e9ff5d8",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Tell each site",
+        "width": 940,
+        "height": 1090,
+        "color": 5
+      }
+    },
+    {
+      "id": "c6a83d54-c4e8-54e3-b25b-630ae16e9b3b",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Text families and crews",
+        "width": 1420,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "73471779-0c02-5c44-9e2e-1dcfdcbb81b9",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Remember",
+        "width": 460,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "004e9377-4908-5492-9b44-35a7f687deef",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1,
+              "triggerAtMinute": 20
+            }
+          ]
+        }
+      },
+      "notes": "After the hour's average is published",
+      "notesInFlow": true
+    },
+    {
+      "id": "3a9b2603-2ed2-5250-aa74-3d1bf340bf87",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"opsChannel\": \"#air-ops\",\n  \"smsFrom\": \"+15550100000\",\n  \"reminderHours\": 6,\n  \"clearHours\": 3,\n  \"headsUpHours\": 12,\n  \"stuckHours\": 6\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "3ac83f1d-8bf0-538e-953a-64b7023a405e",
+      "name": "Read sites",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sites"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "b3f6799f-11c1-5fa0-95c3-768fe3874b6a",
+      "name": "Plan run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst hour = Math.floor(Date.parse(now) / 3600000) * 3600000;\nreturn [{ json: { now, hour, from: new Date(hour - 12 * 3600000).toISOString(), sites: $input.all().map((i) => i.json) } }];"
+      }
+    },
+    {
+      "id": "f381e3da-290f-5c97-a428-53eb3e5fe2b7",
+      "name": "Read site state",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "State"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "112b8094-a561-590e-a5b9-b42d63e28d65",
+      "name": "Fetch model forecast",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "url": "https://air-quality-api.open-meteo.com/v1/air-quality",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "latitude",
+              "value": "={{ $('Plan run').first().json.sites.map((s) => s.latitude).join(',') }}"
+            },
+            {
+              "name": "longitude",
+              "value": "={{ $('Plan run').first().json.sites.map((s) => s.longitude).join(',') }}"
+            },
+            {
+              "name": "hourly",
+              "value": "pm2_5"
+            },
+            {
+              "name": "past_hours",
+              "value": "12"
+            },
+            {
+              "name": "forecast_hours",
+              "value": "7"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "CAMS model, all sites at once",
+      "notesInFlow": true
+    },
+    {
+      "id": "3bdebe73-f7e3-58d3-b62f-27df2e64a3ac",
+      "name": "List sites",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { sites: $('Plan run').first().json.sites } }];"
+      }
+    },
+    {
+      "id": "186505fb-1cb6-548b-88ec-c2aa34e3e7d0",
+      "name": "One item per site",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "sites",
+        "options": {}
+      }
+    },
+    {
+      "id": "66845f58-dde2-5db1-a70a-23fd9345347b",
+      "name": "Read monitor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.openaq.org/v3/sensors/{{ $json.sensorId || 0 }}/hours",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "datetime_from",
+              "value": "={{ $('Plan run').first().json.from }}"
+            },
+            {
+              "name": "limit",
+              "value": "24"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1100
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A dead sensor does not stop the run",
+      "notesInFlow": true
+    },
+    {
+      "id": "4e6661f0-9fde-5230-a887-e8b000715a0c",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, hour, sites } = $('Plan run').first().json;\nconst monitors = $input.all().map((i) => i.json);\nconst answer = $('Fetch model forecast').all().map((i) => i.json);\nconst models = Array.isArray(answer[0]) ? answer[0] : answer;\nconst last = new Map();\nfor (const r of $('Read site state').all().map((i) => i.json)) if (r.siteId) last.set(r.siteId, r);\nconst s = $('Settings').first().json;\nconst number = (v) => (typeof v === 'number' ? v : null);\nreturn [{ json: { now, settings: { reminderHours: s.reminderHours, clearHours: s.clearHours, headsUpHours: s.headsUpHours, stuckHours: s.stuckHours },\n  sites: sites.map((site, i) => {\n    // Slot 0 is the newest complete hour.\n    const monitor = Array(12).fill(null);\n    for (const r of monitors[i].results ?? []) {\n      const ago = (hour - 3600000 - Date.parse(r.period.datetimeFrom.utc)) / 3600000;\n      if (ago >= 0 && ago < 12 && Number.isInteger(ago)) monitor[ago] = number(r.value);\n    }\n    const model = Array(12).fill(null), forecast = Array(6).fill(null);\n    models[i].hourly.time.forEach((t, k) => {\n      const ago = (hour - Date.parse(`${t}:00Z`)) / 3600000;\n      if (ago >= 0 && ago < 12) model[ago] = number(models[i].hourly.pm2_5[k]);\n      if (ago < 0 && ago >= -6) forecast[-ago - 1] = number(models[i].hourly.pm2_5[k]);\n    });\n    const p = last.get(site.siteId);\n    return { id: site.siteId, name: site.name, sensitive: String(site.sensitive).toLowerCase() === 'true', channel: site.channel, email: site.email, phone: String(site.phone ?? ''), monitor, model, forecast,\n      previous: p ? { alerted: Number(p.alerted) || 0, below: Number(p.below) || 0, sentAt: p.sentAt || null, headsUpAt: p.headsUpAt || null, dataDown: String(p.dataDown).toLowerCase() === 'true' } : null };\n  }) } }];"
+      }
+    },
+    {
+      "id": "e928a0c5-e37b-5507-8d67-2893c4fcc7a9",
+      "name": "Judge the air",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst HOUR = 3600000;\n// Upper PM2.5 limits (ug/m3) and AQI bounds of the six US AQI categories, 2024 table.\nconst BANDS = [[0, 9, 0, 50], [9.1, 35.4, 51, 100], [35.5, 55.4, 101, 150], [55.5, 125.4, 151, 200], [125.5, 225.4, 201, 300], [225.5, 325.4, 301, 500]];\nconst NAMES = ['Good', 'Moderate', 'Unhealthy for sensitive groups', 'Unhealthy', 'Very unhealthy', 'Hazardous'];\nconst ADVICE = ['', '', 'Keep sensitive people to light, short outdoor activity.', 'Move outdoor activity indoors where you can. Sensitive people stay in.',\n  'Cancel outdoor activity. Close windows and run filtration.', 'Everyone stays indoors. Stop outdoor work that can wait.'];\n\nconst truncate = (v) => Math.floor(v * 10 + 1e-9) / 10;\nconst levelOf = (v) => { const i = BANDS.findIndex((b) => v <= b[1]); return i === -1 ? 5 : i; };\nconst aqiOf = (v) => { const [lo, hi, a, b] = BANDS[levelOf(v)]; return Math.round(((b - a) / (hi - lo)) * (v - lo) + a); };\n\n// US EPA NowCast over hourly values; hours[0] is the newest complete hour, null where missing.\nfunction nowcast(hours) {\n  if (hours.slice(0, 3).filter((v) => v !== null).length < 2) return null;\n  const known = hours.filter((v) => v !== null);\n  const max = Math.max(...known), min = Math.min(...known);\n  const weight = max > 0 ? Math.max(0.5, min / max) : 1;\n  let factor = 1, top = 0, bottom = 0;\n  for (const v of hours) {\n    if (v !== null) { top += v * factor; bottom += factor; }\n    factor *= weight;\n  }\n  return truncate(top / bottom);\n}\n\n// A sensor that repeats one figure for hours, or reports the impossible, is not evidence.\nfunction clean(hours, stuckHours) {\n  const values = hours.map((v) => (v === null || v < 0 || v > 1000 ? null : v));\n  const recent = values.slice(0, stuckHours);\n  const stuck = recent.length === stuckHours && recent.every((v) => v !== null && v === recent[0]) && recent[0] > 0;\n  return { values: stuck ? values.map(() => null) : values, stuck };\n}\n\nmodule.exports = function run({ now, sites, settings }) {\n  const at = Date.parse(now);\n  const since = (t) => (t ? (at - Date.parse(t)) / HOUR : Infinity);\n  const results = [], messages = [], states = [], sms = [];\n\n  for (const site of sites) {\n    const prev = site.previous ?? { alerted: 0, below: 0, sentAt: null, headsUpAt: null, dataDown: false };\n    const next = { siteId: site.id, alerted: prev.alerted, below: prev.below, sentAt: prev.sentAt, headsUpAt: prev.headsUpAt, dataDown: false, updatedAt: now };\n    const monitor = clean(site.monitor, settings.stuckHours);\n    const measured = nowcast(monitor.values), modelled = nowcast(site.model);\n    const value = measured ?? modelled;\n    const source = measured !== null ? 'monitor' : 'model';\n    const trigger = site.sensitive ? 2 : 3;\n    const say = (route, kind, text) => messages.push({ route, kind, siteId: site.id, site: site.name, channel: site.channel, email: site.email, text });\n\n    if (value === null) {\n      next.dataDown = true;\n      if (!prev.dataDown) say(3, 'nodata', `${site.name}: no usable air data from the monitor or the model. Judge conditions on site.`);\n      results.push({ siteId: site.id, value: null, level: null, source: null });\n      states.push(next);\n      continue;\n    }\n    const level = levelOf(value);\n    const notes = [];\n    if (source === 'model') notes.push(monitor.stuck ? 'monitor stuck, model estimate' : 'model estimate, no recent monitor data');\n    else if (modelled !== null && Math.abs(levelOf(modelled) - level) >= 2) notes.push(`model disagrees: ${NAMES[levelOf(modelled)]}`);\n    const reading = `PM2.5 NowCast ${value} µg/m³, AQI ${aqiOf(value)}, ${NAMES[level]}${notes.length ? ` (${notes.join('; ')})` : ''}`;\n\n    if (level >= trigger) {\n      next.below = 0;\n      const worse = level > prev.alerted;\n      if (worse || since(prev.sentAt) >= settings.reminderHours) {\n        next.alerted = Math.max(level, prev.alerted);\n        next.sentAt = now;\n        const route = level >= 4 && worse ? 1 : 0;\n        say(route, worse ? 'alert' : 'reminder', `${worse ? '' : 'Still: '}${site.name}: ${reading}. ${ADVICE[level]}`);\n        if (route === 1 && site.phone) sms.push({ phone: site.phone, text: `${site.name}: air is ${NAMES[level].toLowerCase()} (AQI ${aqiOf(value)}). ${ADVICE[level]}` });\n      }\n    } else if (prev.alerted > 0) {\n      // Several calm hours in a row before standing down, so the message does not flap.\n      next.below = prev.below + 1;\n      if (next.below >= settings.clearHours) {\n        next.alerted = 0;\n        next.below = 0;\n        say(2, 'clear', `${site.name}: air has stayed below the action level for ${settings.clearHours} checks. ${reading}. Normal activity can resume.`);\n      }\n    } else {\n      const ahead = site.forecast.findIndex((v) => v !== null && levelOf(truncate(v)) >= trigger);\n      if (ahead !== -1 && since(prev.headsUpAt) >= settings.headsUpHours) {\n        next.headsUpAt = now;\n        say(0, 'headsup', `${site.name}: now ${NAMES[level]}. The model expects ${NAMES[levelOf(truncate(site.forecast[ahead]))]} in about ${ahead + 1} hour(s). Plan an indoor option.`);\n      }\n    }\n    results.push({ siteId: site.id, value, level, source });\n    states.push(next);\n  }\n  messages.sort((a, b) => a.route - b.route);\n  return { results, messages, states, sms };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "2ec5d3ed-b16c-537a-82fd-28f660e518eb",
+      "name": "Anything to tell?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bbd30d8b-c02f-5cb4-a00d-82bf41a048b6",
+              "leftValue": "={{ $json.messages.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "308e484f-7ed9-582e-a5c8-0251a1f3c143",
+      "name": "One item per message",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "messages",
+        "options": {}
+      }
+    },
+    {
+      "id": "479fd83c-e05f-5e65-823d-06979fc96604",
+      "name": "Route message",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ $json.route }}"
+      },
+      "notes": "advice | severe | all clear | no data",
+      "notesInFlow": true
+    },
+    {
+      "id": "fd66df9c-b2eb-5691-a202-d8c5bd1370a8",
+      "name": "Post advice",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "94554551-07a3-5fca-b1c6-c58b672ba1bc",
+      "name": "Post severe warning",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "=:rotating_light: {{ $json.text }}"
+      }
+    },
+    {
+      "id": "52dcd185-374e-5f75-aa0f-ecba20c8bed2",
+      "name": "Email site manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3540,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "=Severe air quality at {{ $json.site }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "b8f4ae56-9562-5a67-9920-8ecd5809ad27",
+      "name": "Post all clear",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "a14fedc2-3596-5c60-a5a6-2ee12fecfc0a",
+      "name": "Report missing data",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        800
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.opsChannel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "4deede4a-f1bf-51e0-973c-07d73dd4f8fb",
+      "name": "Texts to approve?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "842a5d7e-a7bf-5872-b526-ef8ac2a94bbe",
+              "leftValue": "={{ $json.sms.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d6d90e93-b387-5477-a762-beed4b0d514f",
+      "name": "Ask duty manager",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.opsChannel }}"
+        },
+        "message": "=Send these text messages?\n{{ $json.sms.map((m) => m.phone + ': ' + m.text).join('\\n') }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      },
+      "notes": "Mass texts need a person",
+      "notesInFlow": true
+    },
+    {
+      "id": "2735134f-df5a-5cd1-b1b3-6657bec95d02",
+      "name": "Texts approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "27658760-88f0-555b-baf4-faffdcf827c2",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dc019df4-02f0-5488-b0da-bc21097e2bce",
+      "name": "List texts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { sms: $('Judge the air').first().json.sms } }];"
+      }
+    },
+    {
+      "id": "f312c144-a6fa-5c39-8642-37bcef01d6e2",
+      "name": "One item per text",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "sms",
+        "options": {}
+      }
+    },
+    {
+      "id": "3511db41-ddf6-52f4-8548-785f942dbc0a",
+      "name": "Send text",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "from": "={{ $('Settings').first().json.smsFrom }}",
+        "to": "={{ $json.phone }}",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "87546dec-78b7-5cc1-94ba-5df9e1f8c862",
+      "name": "Note texts not sent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4560,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.opsChannel }}"
+        },
+        "text": "=Text messages were not approved. Site channels and emails were still sent."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "b7cbf5bf-0831-56af-9557-cfedfc0830c5",
+      "name": "One row per site",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "states",
+        "options": {}
+      }
+    },
+    {
+      "id": "a8d919e5-266f-5d74-be31-6508822b4cc1",
+      "name": "Save site state",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read sites": {
+      "main": [
+        [
+          {
+            "node": "Plan run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan run": {
+      "main": [
+        [
+          {
+            "node": "Read site state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read site state": {
+      "main": [
+        [
+          {
+            "node": "Fetch model forecast",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch model forecast": {
+      "main": [
+        [
+          {
+            "node": "List sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List sites": {
+      "main": [
+        [
+          {
+            "node": "One item per site",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per site": {
+      "main": [
+        [
+          {
+            "node": "Read monitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read monitor": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge the air",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge the air": {
+      "main": [
+        [
+          {
+            "node": "Anything to tell?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Texts to approve?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One row per site",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to tell?": {
+      "main": [
+        [
+          {
+            "node": "One item per message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per message": {
+      "main": [
+        [
+          {
+            "node": "Route message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route message": {
+      "main": [
+        [
+          {
+            "node": "Post advice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post severe warning",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email site manager",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post all clear",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report missing data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Texts to approve?": {
+      "main": [
+        [
+          {
+            "node": "Ask duty manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask duty manager": {
+      "main": [
+        [
+          {
+            "node": "Texts approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Texts approved?": {
+      "main": [
+        [
+          {
+            "node": "List texts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Note texts not sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List texts": {
+      "main": [
+        [
+          {
+            "node": "One item per text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per text": {
+      "main": [
+        [
+          {
+            "node": "Send text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per site": {
+      "main": [
+        [
+          {
+            "node": "Save site state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every hour": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read sites": [
+      {
+        "json": {
+          "siteId": "school",
+          "name": "Hill School",
+          "latitude": -1.29,
+          "longitude": 36.82,
+          "sensorId": 101,
+          "sensitive": "TRUE",
+          "channel": "#hill-school",
+          "email": "head@example.com",
+          "phone": "+15550100001"
+        }
+      },
+      {
+        "json": {
+          "siteId": "depot",
+          "name": "East Depot",
+          "latitude": -1.31,
+          "longitude": 36.9,
+          "sensorId": 102,
+          "sensitive": "FALSE",
+          "channel": "#east-depot",
+          "email": "depot@example.com",
+          "phone": ""
+        }
+      },
+      {
+        "json": {
+          "siteId": "clinic",
+          "name": "River Clinic",
+          "latitude": -1.27,
+          "longitude": 36.8,
+          "sensorId": "",
+          "sensitive": "TRUE",
+          "channel": "#river-clinic",
+          "email": "clinic@example.com",
+          "phone": ""
+        }
+      }
+    ],
+    "Read site state": [
+      {
+        "json": {
+          "siteId": "depot",
+          "alerted": 3,
+          "below": 2,
+          "sentAt": "2026-03-10T04:20:00.000Z",
+          "headsUpAt": "",
+          "dataDown": "FALSE",
+          "updatedAt": "2026-03-10T08:20:00.000Z"
+        }
+      }
+    ],
+    "Fetch model forecast": [
+      {
+        "json": {
+          "hourly": {
+            "time": [
+              "2026-03-09T22:00",
+              "2026-03-09T23:00",
+              "2026-03-10T00:00",
+              "2026-03-10T01:00",
+              "2026-03-10T02:00",
+              "2026-03-10T03:00",
+              "2026-03-10T04:00",
+              "2026-03-10T05:00",
+              "2026-03-10T06:00",
+              "2026-03-10T07:00",
+              "2026-03-10T08:00",
+              "2026-03-10T09:00",
+              "2026-03-10T10:00",
+              "2026-03-10T11:00",
+              "2026-03-10T12:00",
+              "2026-03-10T13:00",
+              "2026-03-10T14:00",
+              "2026-03-10T15:00",
+              "2026-03-10T16:00"
+            ],
+            "pm2_5": [
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80,
+              80
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "hourly": {
+            "time": [
+              "2026-03-09T22:00",
+              "2026-03-09T23:00",
+              "2026-03-10T00:00",
+              "2026-03-10T01:00",
+              "2026-03-10T02:00",
+              "2026-03-10T03:00",
+              "2026-03-10T04:00",
+              "2026-03-10T05:00",
+              "2026-03-10T06:00",
+              "2026-03-10T07:00",
+              "2026-03-10T08:00",
+              "2026-03-10T09:00",
+              "2026-03-10T10:00",
+              "2026-03-10T11:00",
+              "2026-03-10T12:00",
+              "2026-03-10T13:00",
+              "2026-03-10T14:00",
+              "2026-03-10T15:00",
+              "2026-03-10T16:00"
+            ],
+            "pm2_5": [
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14,
+              14
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "hourly": {
+            "time": [
+              "2026-03-09T22:00",
+              "2026-03-09T23:00",
+              "2026-03-10T00:00",
+              "2026-03-10T01:00",
+              "2026-03-10T02:00",
+              "2026-03-10T03:00",
+              "2026-03-10T04:00",
+              "2026-03-10T05:00",
+              "2026-03-10T06:00",
+              "2026-03-10T07:00",
+              "2026-03-10T08:00",
+              "2026-03-10T09:00",
+              "2026-03-10T10:00",
+              "2026-03-10T11:00",
+              "2026-03-10T12:00",
+              "2026-03-10T13:00",
+              "2026-03-10T14:00",
+              "2026-03-10T15:00",
+              "2026-03-10T16:00"
+            ],
+            "pm2_5": [
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48
+            ]
+          }
+        }
+      }
+    ],
+    "Read monitor": [
+      {
+        "json": {
+          "results": [
+            {
+              "value": 150,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T08:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 140,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T07:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 148,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T06:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 152,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T05:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 146,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T04:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 144,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T03:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 150,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T02:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 149,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T01:00:00Z"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "results": [
+            {
+              "value": 12,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T08:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 13,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T07:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 11,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T06:00:00Z"
+                }
+              }
+            },
+            {
+              "value": 14,
+              "period": {
+                "datetimeFrom": {
+                  "utc": "2026-03-10T05:00:00Z"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "error": "Not Found"
+        }
+      }
+    ],
+    "Post advice": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post severe warning": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email site manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post all clear": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report missing data": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask duty manager": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Send text": [
+      {
+        "json": {
+          "sid": "EXAMPLE"
+        }
+      }
+    ],
+    "Note texts not sent": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save site state": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

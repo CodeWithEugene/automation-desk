@@ -1,0 +1,188 @@
+nodes:
+  - name: Every Monday
+    section: 1. Read the register
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: weeks, triggerAtDay: [1], triggerAtHour: 7}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, riskChannel: "#vendor-risk", jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Read vendor register
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Vendors}
+  - name: Read review log
+    type: googleSheets
+    after: Settings
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+  - name: Fetch exploited list
+    type: httpRequest
+    after: Settings
+    onError: continue
+    params: {url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"}
+  - name: Wait for the register
+    type: merge
+    after: [Read vendor register, Read review log, Fetch exploited list]
+    params: {}
+
+  - name: List vendors
+    section: 2. Check each vendor from outside
+    type: code
+    code: |
+      const vendors = $('Read vendor register').all().map((i) => i.json).map((v) => Object.fromEntries(['vendor', 'domain', 'kevName', 'contact', 'owner', 'dataClass', 'access', 'criticality', 'assurance', 'periodEnd', 'bridgeTo', 'exceptions', 'dpa', 'mfa', 'encryption', 'incidentPlan'].map((k) => [k, String(v[k] ?? '').trim()])))
+        // Only public host names are probed: the register must not point the workflow at internal services.
+        .filter((v) => v.vendor && /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(v.domain) && !/\.(local|internal|lan|home|corp)$/.test(v.domain));
+      return [{ json: { now: new Date().toISOString(), vendors } }];
+  - {name: "Any vendors?", type: if, when: "$json.vendors.length > 0"}
+  - name: One item per vendor
+    type: splitOut
+    after: "Any vendors?:true"
+    params: {fieldToSplitOut: vendors, options: {}}
+  - name: Check DMARC record
+    type: httpRequest
+    onError: continue
+    params:
+      url: https://dns.google/resolve
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: name, value: "=_dmarc.{{ $json.domain }}"}
+          - {name: type, value: TXT}
+  - name: Check security contact
+    type: httpRequest
+    onError: continue
+    note: RFC 9116 security.txt
+    params: {url: "=https://{{ $('One item per vendor').item.json.domain }}/.well-known/security.txt"}
+
+  - name: Build input
+    section: 3. Assess
+    type: code
+    code: |
+      const list = $('List vendors').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const dns = all('Check DMARC record'), txt = all('Check security contact');
+      const kev = $('Fetch exploited list').first().json;
+      const wanted = new Set(list.vendors.map((v) => v.kevName.toLowerCase()).filter(Boolean));
+      return [{ json: {
+        now: list.now,
+        vendors: list.vendors.map((v, i) => {
+          const record = dns[i].error ? null : (dns[i].Answer ?? []).map((a) => String(a.data).replace(/"/g, '')).find((d) => d.startsWith('v=DMARC1')) ?? '';
+          return { ...v, dmarc: record === null ? 'unknown' : /(^|;)\s*p\s*=\s*(quarantine|reject)/.test(record) ? 'enforced' : 'weak', securityTxt: /^contact:/im.test(String(txt[i].data ?? '')) };
+        }),
+        kev: kev.vulnerabilities ? kev.vulnerabilities.filter((k) => wanted.has(String(k.vendorProject).toLowerCase())).map((k) => ({ vendor: k.vendorProject.toLowerCase(), cve: k.cveID, added: k.dateAdded })) : null,
+        log: all('Read review log').filter((r) => r.vendor).map((r) => ({ vendor: String(r.vendor), status: String(r.status), at: String(r.at) })),
+      } }];
+  - {name: Assess vendors, type: logic}
+  - name: "Anything due?"
+    type: if
+    when: "$json.summary !== ''"
+  - name: Post weekly summary
+    type: slack
+    after: "Anything due?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.riskChannel }}"}, text: "={{ $json.summary }}"}
+  - name: One item per action
+    type: splitOut
+    after: Assess vendors
+    params: {fieldToSplitOut: actions, options: {}}
+  - name: Route by action
+    type: switch
+    route: "['request', 'chase', 'accept', 'clear'].indexOf($json.action)"
+    outputs: 4
+
+  - name: Ask owner to send request
+    section: 4. Request evidence
+    type: slack
+    after: "Route by action:0"
+    note: Nothing goes to a vendor unread
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.riskChannel }}"}
+      message: "={{ $json.question }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Send approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Email vendor
+    type: gmail
+    after: "Send approved?:true"
+    params: {sendTo: "={{ $('One item per action').item.json.contact }}", subject: "={{ $('One item per action').item.json.subject }}", emailType: text, message: "={{ $('One item per action').item.json.text }}"}
+  - name: Log request
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+      columns: {mappingMode: defineBelow, value: {vendor: "={{ $('One item per action').item.json.vendor }}", status: requested, tier: "={{ $('One item per action').item.json.tier }}", residual: "={{ $('One item per action').item.json.residual }}", detail: "={{ $('One item per action').item.json.detail }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Log request not sent
+    type: googleSheets
+    after: "Send approved?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+      columns: {mappingMode: defineBelow, value: {vendor: "={{ $('One item per action').item.json.vendor }}", status: held, tier: "={{ $('One item per action').item.json.tier }}", residual: "={{ $('One item per action').item.json.residual }}", detail: "={{ $('One item per action').item.json.detail }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - name: Open chase task
+    section: 5. Chase silent vendors
+    type: jira
+    after: "Route by action:1"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.subject }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - name: Log chase
+    type: googleSheets
+    after: "Route by action:1"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+      columns: {mappingMode: defineBelow, value: {vendor: "={{ $json.vendor }}", status: chased, tier: "={{ $json.tier }}", residual: "={{ $json.residual }}", detail: "={{ $json.detail }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - name: Ask security to accept
+    section: 6. Accept or reject high risk
+    type: slack
+    after: "Route by action:2"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.riskChannel }}"}
+      message: "={{ $json.question }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Risk accepted?", type: if, when: "$json.data?.approved === true"}
+  - name: Log acceptance
+    type: googleSheets
+    after: "Risk accepted?:true"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+      columns: {mappingMode: defineBelow, value: {vendor: "={{ $('One item per action').item.json.vendor }}", status: accepted, tier: "={{ $('One item per action').item.json.tier }}", residual: "={{ $('One item per action').item.json.residual }}", detail: "={{ $('One item per action').item.json.detail }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Open remediation task
+    type: jira
+    after: "Risk accepted?:false"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $('One item per action').item.json.subject }}"
+      additionalFields: {description: "={{ $('One item per action').item.json.text }}"}
+  - name: Log rejection
+    type: googleSheets
+    after: "Risk accepted?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+      columns: {mappingMode: defineBelow, value: {vendor: "={{ $('One item per action').item.json.vendor }}", status: rejected, tier: "={{ $('One item per action').item.json.tier }}", residual: "={{ $('One item per action').item.json.residual }}", detail: "={{ $('One item per action').item.json.detail }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Log clean review
+    type: googleSheets
+    after: "Route by action:3"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+      columns: {mappingMode: defineBelow, value: {vendor: "={{ $json.vendor }}", status: reviewed, tier: "={{ $json.tier }}", residual: "={{ $json.residual }}", detail: "={{ $json.detail }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}

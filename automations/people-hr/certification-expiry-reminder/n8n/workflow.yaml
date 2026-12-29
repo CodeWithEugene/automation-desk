@@ -1,0 +1,132 @@
+nodes:
+  - name: Every morning
+    section: 1. Read
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 6}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, leadChannel: "#shift-leads", complianceChannel: "#compliance", rosterChannel: "#rostering", jiraProjectId: "10000", jiraIssueTypeId: "10001", leadFromDays: 30}
+  - name: Read people
+    type: googleSheets
+    always: true
+    after: Settings
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: People}
+  - name: Read requirements
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Requirements}}
+  - name: Read certificates
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Certificates}}
+  - name: Read roster
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Shifts}}
+  - name: Read sent reminders
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: &sentTab {__rl: true, mode: name, value: Sent}}
+  - name: Read shift blocks
+    type: googleSheets
+    always: true
+    after: Settings
+    params: {documentId: *sheet, sheetName: &blockTab {__rl: true, mode: name, value: Blocks}}
+  - name: Wait for reads
+    type: merge
+    after: [Read people, Read requirements, Read certificates, Read roster, Read sent reminders, Read shift blocks]
+    params: {}
+  - name: Build input
+    section: 2. Decide
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const all = (name) => $(name).all().map((i) => i.json);
+      const yes = (v) => v === true || String(v).toLowerCase() === 'yes';
+      return [{ json: { now, today: now.slice(0, 10),
+        people: all('Read people').filter((p) => p.employeeId),
+        requirements: all('Read requirements').filter((r) => r.type).map((r) => ({ role: r.role, type: r.type, graceDays: Number(r.graceDays || 0), blocksShifts: yes(r.blocksShifts) })),
+        certificates: all('Read certificates').filter((c) => c.certId).map((c) => ({ certId: String(c.certId), employeeId: c.employeeId, type: c.type, expires: String(c.expires), verified: yes(c.verified), evidence: c.evidence ?? '' })),
+        shifts: all('Read roster').filter((s) => s.shiftId).map((s) => ({ shiftId: String(s.shiftId), employeeId: s.employeeId, date: s.date, requires: s.requires })),
+        sent: all('Read sent reminders').filter((s) => s.key).map((s) => ({ key: s.key })),
+        blocks: all('Read shift blocks').filter((b) => b.shiftId).map((b) => ({ shiftId: String(b.shiftId) })),
+        settings: { leadFromDays: $('Settings').first().json.leadFromDays } } }];
+  - {name: Check certificates, type: logic}
+
+  - name: One email per notice
+    section: 3. Remind
+    type: splitOut
+    after: Check certificates
+    params: {fieldToSplitOut: notices, options: {}}
+  - name: Email the holder
+    type: gmail
+    params: {sendTo: "={{ $json.email }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - {name: "Leads to tell?", type: if, after: Check certificates, when: "$json.leadAlerts.length > 0"}
+  - name: Tell shift leads
+    type: slack
+    after: "Leads to tell?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "={{ $json.leadText }}"}
+
+  - name: One task per upload
+    section: 4. Verify and fix records
+    type: splitOut
+    after: Check certificates
+    params: {fieldToSplitOut: verify, options: {}}
+  - name: Open verification task
+    type: jira
+    params:
+      project: &project {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: &issue {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Verify {{ $json.type }} for {{ $json.name }}"
+      additionalFields: {description: "=New certificate {{ $json.certId }}, valid to {{ $json.expires }}. Evidence: {{ $json.evidence }}. Check it with the issuer, then set verified to yes."}
+  - {name: "Records to fix?", type: if, after: Check certificates, when: "$json.missing.length + $json.problems.length > 0"}
+  - name: Report record gaps
+    type: slack
+    after: "Records to fix?:true"
+    params: {select: channel, channelId: &compliance {__rl: true, mode: name, value: "={{ $('Settings').first().json.complianceChannel }}"}, text: "={{ $json.gapText }}"}
+
+  - {name: "Uncovered shifts?", section: 5. Protect the roster, type: if, after: Check certificates, when: "$json.blockShifts.length > 0"}
+  - name: Ask compliance to block
+    type: slack
+    after: "Uncovered shifts?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: *compliance
+      message: "={{ $json.blockText }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 4, resumeUnit: hours}}}
+  - {name: "Block approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Blocked shift rows
+    type: code
+    after: "Block approved?:true"
+    code: |
+      const r = $('Check certificates').first().json;
+      return r.blockShifts.map((s) => ({ json: { shiftId: s.shiftId, date: s.date, employeeId: s.employeeId, type: s.type, blockedOn: r.today } }));
+  - name: Record blocks
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *blockTab, columns: {mappingMode: autoMapInputData, value: {}}}
+  - name: Ask rostering for cover
+    type: slack
+    after: Blocked shift rows
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.rosterChannel }}"}, text: "=Find cover for shift {{ $json.shiftId }} on {{ $json.date }} ({{ $json.type }})."}
+  - name: Escalate open shifts
+    type: slack
+    after: "Block approved?:false"
+    note: Asked again tomorrow
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "=:rotating_light: Not decided. These shifts still have no valid certificate:\n{{ $('Check certificates').first().json.blockText }}"}
+
+  - name: One row per reminder
+    section: 6. Remember what was sent
+    type: splitOut
+    after: Check certificates
+    params: {fieldToSplitOut: logRows, options: {}}
+  - name: Append sent log
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *sentTab, columns: {mappingMode: autoMapInputData, value: {}}}

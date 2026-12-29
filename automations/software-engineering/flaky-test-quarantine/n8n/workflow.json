@@ -1,0 +1,1711 @@
+{
+  "name": "Flaky test quarantine with a way back",
+  "nodes": [
+    {
+      "id": "5226c447-e116-57b0-bbfc-fd79872b4acb",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Flaky test quarantine with a way back\nFinds tests that both pass and fail on the same commit, keeps real breakage out, quarantines the flaky ones after a yes, releases them when stable and chases the ones left to rot.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create test_results(test_id text, file text, sha text, run_id text, attempt int, branch text, passed boolean, message text, ran_at timestamptz) and quarantine(test_id text primary key, file text, status text, since timestamptz, issue_number int, reminded_at timestamptz, decided_at timestamptz).\n2. Have CI insert one row per test per run, and run tests listed as active in quarantine without failing the build.\n3. Connect Postgres, GitHub and Slack, and set the repository and channel in Settings.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 447
+      }
+    },
+    {
+      "id": "462a4bcf-a07d-5efa-9800-e68791c09353",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Read history",
+        "width": 1660,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "cecc959a-9363-5f75-b0e2-40b908a2494d",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Sort flaky from broken",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "729f41cd-e36f-501e-b0dc-c482bc2b25b6",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Quarantine with approval",
+        "width": 1660,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "0d578a08-9545-57fc-9279-270103323721",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Release the stable ones",
+        "width": 1180,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "5cb204eb-a8fc-57e4-be92-a4938ffa9892",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Chase the old ones",
+        "width": 1180,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "50fb1c08-20a8-511a-b52d-c86ab8a4e5af",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Summary",
+        "width": 220,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "0dc27ce4-0906-592a-b8d9-cfce7d9734d7",
+      "name": "Every weekday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "03478473-2655-59fe-bf04-7f9e468981b3",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"repo\": \"example-org/shop\",\n  \"channel\": \"#ci-health\",\n  \"mainBranch\": \"main\",\n  \"windowDays\": 14,\n  \"infraShare\": 0.3,\n  \"infraMinTests\": 20,\n  \"brokenStreak\": 5,\n  \"minFlakyShas\": 2,\n  \"askAgainDays\": 7,\n  \"maxQuarantined\": 10,\n  \"releasePasses\": 30,\n  \"maxDays\": 14,\n  \"remindDays\": 7\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "27c34407-3087-5526-b424-2973eb7c41d9",
+      "name": "Read test results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT test_id AS \"testId\", file, sha, run_id AS \"runId\", branch, passed, message, to_char(ran_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS at, run_failed::int AS \"runFailed\", run_total::int AS \"runTotal\" FROM (SELECT *, count(*) FILTER (WHERE NOT passed) OVER w AS run_failed, count(*) OVER w AS run_total FROM test_results WHERE ran_at > $1::timestamptz - interval '14 days' WINDOW w AS (PARTITION BY run_id, attempt)) r WHERE test_id IN (SELECT test_id FROM test_results WHERE NOT passed UNION SELECT test_id FROM quarantine WHERE status = 'active') ORDER BY ran_at, test_id",
+        "options": {
+          "queryReplacement": "={{ [new Date().toISOString()] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "Rows your CI writes after each run",
+      "notesInFlow": true
+    },
+    {
+      "id": "0015ecd7-3994-5e7b-bf3b-02af74d85b72",
+      "name": "Collect runs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { now: new Date().toISOString(), runs: $input.all().map((i) => i.json).filter((r) => r.testId) } }];"
+      }
+    },
+    {
+      "id": "6a5a04e4-b800-5679-b3cf-1577398be44b",
+      "name": "Read quarantine",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT test_id AS \"testId\", status, issue_number::int AS \"issueNumber\", to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS since, to_char(reminded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"remindedAt\", to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"decidedAt\" FROM quarantine WHERE status IN ('active', 'rejected')",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "ef5b434d-71ed-5bc0-83dd-490e73fd36ca",
+      "name": "Collect quarantine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { quarantine: $input.all().map((i) => i.json).filter((r) => r.testId) } }];"
+      }
+    },
+    {
+      "id": "b5ff98e3-38d6-5a89-b8c0-3a1bad5cfa94",
+      "name": "Fetch CODEOWNERS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/contents/.github/CODEOWNERS",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "accept",
+              "value": "application/vnd.github.raw+json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "98eeaae1-deef-5037-9e7e-58a54dcb17e3",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst { repo, channel, ...settings } = s;\nconst keys = ['windowDays', 'infraShare', 'infraMinTests', 'brokenStreak', 'minFlakyShas', 'askAgainDays', 'maxQuarantined', 'releasePasses', 'maxDays', 'remindDays', 'mainBranch'];\nreturn [{ json: {\n  now: $('Collect runs').first().json.now, repo,\n  runs: $('Collect runs').first().json.runs, quarantine: $('Collect quarantine').first().json.quarantine,\n  codeowners: $input.first().json.data ?? null,\n  settings: Object.fromEntries(keys.map((k) => [k, settings[k]])),\n} }];"
+      }
+    },
+    {
+      "id": "9251a706-c78b-563e-ba1d-aa72f10db0dd",
+      "name": "Classify tests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\n// One * matches inside a path segment.\nfunction segment(p, s) {\n  if (p === '') return s === '';\n  if (p[0] === '*') return segment(p.slice(1), s) || (s !== '' && segment(p, s.slice(1)));\n  return s !== '' && p[0] === s[0] && segment(p.slice(1), s.slice(1));\n}\n\n// CODEOWNERS follows .gitignore rules: a directory match covers everything below it, \"docs/*\" only direct children.\nfunction matches(pattern, file) {\n  const dirOnly = pattern.endsWith('/');\n  let p = dirOnly ? pattern.slice(0, -1) : pattern;\n  const anchored = p.includes('/');\n  if (p.startsWith('/')) p = p.slice(1);\n  const pat = anchored ? p.split('/') : ['**', ...p.split('/')];\n  const path = file.split('/');\n  const walk = (i, j) => {\n    if (i === pat.length) {\n      if (j === path.length) return !dirOnly;\n      return pat[i - 1] !== '*' || dirOnly;\n    }\n    if (pat[i] === '**') return walk(i + 1, j) || (j < path.length && walk(i, j + 1));\n    return j < path.length && segment(pat[i], path[j]) && walk(i + 1, j + 1);\n  };\n  return walk(0, 0);\n}\n\nconst days = (from, to) => Math.floor((Date.parse(to) - Date.parse(from)) / 86400000);\nconst byTime = (a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);\n\nfunction ownersOf(codeowners, file) {\n  const table = (codeowners ?? '').split('\\n').map((l) => l.split('#')[0].trim()).filter(Boolean).map((l) => l.split(/\\s+/));\n  return table.filter((r) => matches(r[0], file)).at(-1)?.slice(1) ?? [];\n}\n\nmodule.exports = function run({ now, repo, runs, quarantine, codeowners, settings }) {\n  // A run where much of the suite failed points at the runner, not at single tests.\n  const broad = (r) => r.runTotal >= settings.infraMinTests && r.runFailed / r.runTotal > settings.infraShare;\n  const infraRuns = [...new Set(runs.filter(broad).map((r) => r.runId))].sort();\n  const tests = new Map();\n  for (const r of runs) {\n    if (broad(r) || days(r.at, now) >= settings.windowDays) continue;\n    if (!tests.has(r.testId)) tests.set(r.testId, []);\n    tests.get(r.testId).push(r);\n  }\n  const known = new Map(quarantine.map((q) => [q.testId, q]));\n  const active = quarantine.filter((q) => q.status === 'active');\n  const found = [];\n  const broken = [];\n  const watch = [];\n\n  for (const testId of [...tests.keys()].sort()) {\n    const list = tests.get(testId).sort(byTime);\n    const q = known.get(testId);\n    if (q?.status === 'active') continue;\n    const file = list.at(-1).file;\n    const owners = ownersOf(codeowners, file);\n    const main = list.filter((r) => r.branch === settings.mainBranch).slice(-settings.brokenStreak);\n    // Failing every time on the main branch is a real break. Hiding it would be wrong.\n    if (main.length >= settings.brokenStreak && main.every((r) => !r.passed)) {\n      broken.push({ testId, owners, message: main.at(-1).message });\n      continue;\n    }\n    // Flaky means the same commit both passed and failed.\n    const shas = new Map();\n    for (const r of list) shas.set(r.sha, (shas.get(r.sha) ?? new Set()).add(r.passed));\n    const flakyShas = [...shas.values()].filter((s) => s.size === 2).length;\n    if (!flakyShas) continue;\n    if (flakyShas < settings.minFlakyShas) { watch.push(testId); continue; }\n    if (q?.status === 'rejected' && days(q.decidedAt, now) < settings.askAgainDays) continue;\n    const fails = list.filter((r) => !r.passed);\n    found.push({ testId, file, owners, flakyShas, failPct: Math.round((fails.length / list.length) * 100), message: (fails.at(-1).message ?? '').split('\\n')[0] });\n  }\n\n  found.sort((a, b) => b.flakyShas - a.flakyShas || b.failPct - a.failPct || (a.testId < b.testId ? -1 : 1));\n  const room = Math.max(0, settings.maxQuarantined - active.length);\n  const candidates = found.slice(0, room).map((c) => ({\n    ...c,\n    title: `Flaky test: ${c.testId}`,\n    body: `\\`${c.testId}\\` passed and failed on the same commit ${c.flakyShas} times in ${settings.windowDays} days and failed ${c.failPct}% of runs.\\nFile: ${c.file}\\nOwners: ${c.owners.join(' ') || 'none in CODEOWNERS'}\\nLast failure: ${c.message}\\n\\nIt is quarantined. It returns after ${settings.releasePasses} passing runs in a row. Please fix or delete it within ${settings.maxDays} days.`,\n  }));\n  const overCap = found.slice(room).map((c) => c.testId);\n\n  const releases = [];\n  const overdue = [];\n  for (const q of [...active].sort((a, b) => (a.testId < b.testId ? -1 : 1))) {\n    const since = (tests.get(q.testId) ?? []).filter((r) => r.at > q.since).sort(byTime);\n    let passes = 0;\n    while (passes < since.length && since[since.length - 1 - passes].passed) passes += 1;\n    const age = days(q.since, now);\n    if (passes >= settings.releasePasses) {\n      releases.push({ testId: q.testId, issueNumber: q.issueNumber, passes });\n    } else if (age > settings.maxDays && (!q.remindedAt || days(q.remindedAt, now) >= settings.remindDays)) {\n      overdue.push({ testId: q.testId, issueNumber: q.issueNumber, days: age, comment: `Still quarantined after ${age} days, ${passes} passing runs in a row. It protects nothing while it is off. Fix it or delete it.` });\n    }\n  }\n\n  const who = (o) => o.join(' ') || 'no owner';\n  return {\n    candidates, releases, overdue, broken, watch, overCap, infraRuns,\n    approvalText: candidates.length ? `Quarantine ${candidates.length} flaky test(s) in ${repo}? They will stop blocking merges.\\n${candidates.map((c) => `- ${c.testId} (${who(c.owners)}): ${c.flakyShas} flaky commits, ${c.failPct}% failures`).join('\\n')}` : '',\n    brokenText: broken.length ? `:red_circle: Broken on ${settings.mainBranch} in ${repo}, not quarantined:\\n${broken.map((b) => `- ${b.testId} (${who(b.owners)}): ${(b.message ?? '').split('\\n')[0]}`).join('\\n')}` : '',\n    digest: `Flaky tests in ${repo}: ${candidates.length} proposed, ${releases.length} released, ${overdue.length} overdue, ${broken.length} broken, ${watch.length} on watch, ${active.length - releases.length} stay quarantined, ${overCap.length} over the limit of ${settings.maxQuarantined}, ${infraRuns.length} infrastructure run(s) ignored.`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "eb7740cc-b1d9-55ef-afd0-98c32a39e56b",
+      "name": "Anything broken?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "60e64f2b-5ca2-5002-8ebf-e9f4509f0086",
+              "leftValue": "={{ $json.broken.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "03748227-130d-5db2-882f-884b83f7176b",
+      "name": "Report broken tests",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.brokenText }}"
+      },
+      "notes": "Never quarantined",
+      "notesInFlow": true
+    },
+    {
+      "id": "3b5cb71a-8a54-5d07-8284-68ded7af7248",
+      "name": "New flaky tests?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8a304f43-536e-546a-8db5-06f875b8161a",
+              "leftValue": "={{ $json.candidates.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e22e5a49-d718-5928-9619-c65ff76f06f8",
+      "name": "Ask before quarantine",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "message": "={{ $json.approvalText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "297c78f3-35ef-5a99-a5e2-6f735467ae6b",
+      "name": "Quarantine approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "504dd42a-2dcf-5828-9579-adf683c4f29f",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "05b37357-2dfd-5519-9f38-dad8395b3b85",
+      "name": "One per flaky test",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Classify tests').first().json.candidates.map((c) => ({ json: c }));"
+      }
+    },
+    {
+      "id": "47303415-3d01-5af4-ba2f-441b7d9ce7ef",
+      "name": "Open tracking issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.title, body: $json.body, labels: ['flaky-test'] }) }}"
+      }
+    },
+    {
+      "id": "455dcefc-1ebd-59ed-a97e-c1ea46348813",
+      "name": "Link issues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const issues = $input.all();\nconst now = $('Collect runs').first().json.now;\nreturn $('One per flaky test').all().map((c, i) => ({ json: { testId: c.json.testId, file: c.json.file, now, issue: String(issues[i]?.json.number ?? '') } }));"
+      }
+    },
+    {
+      "id": "82a2942d-d669-5b0c-985c-6686187fa843",
+      "name": "Add to quarantine",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4200,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO quarantine (test_id, file, status, since, issue_number, decided_at) VALUES ($1, $2, 'active', $3::timestamptz, NULLIF($4, '')::int, $3::timestamptz) ON CONFLICT (test_id) DO UPDATE SET status = 'active', since = excluded.since, issue_number = excluded.issue_number, reminded_at = NULL, decided_at = excluded.decided_at RETURNING test_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.testId, $json.file, $json.now, $json.issue] }}"
+        }
+      },
+      "notes": "CI reads this table and skips these tests",
+      "notesInFlow": true
+    },
+    {
+      "id": "e2ae6dd2-bdca-5862-a697-6ba7f8888a82",
+      "name": "Rejected tests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const now = $('Collect runs').first().json.now;\nreturn $('Classify tests').first().json.candidates.map((c) => ({ json: { testId: c.testId, file: c.file, now } }));"
+      }
+    },
+    {
+      "id": "19f3f551-b57a-5915-b342-3c2c76df11be",
+      "name": "Remember the no",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3720,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO quarantine (test_id, file, status, decided_at) VALUES ($1, $2, 'rejected', $3::timestamptz) ON CONFLICT (test_id) DO UPDATE SET status = 'rejected', decided_at = excluded.decided_at RETURNING test_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.testId, $json.file, $json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "4d327913-0774-520e-ac12-ee9d636087ae",
+      "name": "One per release",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.first().json.releases.map((r) => ({ json: r }));"
+      }
+    },
+    {
+      "id": "668bf009-37fb-5c01-8784-5d2222e7ac14",
+      "name": "Has an issue to close?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3bce98eb-c0f0-5883-ac83-96370b279be6",
+              "leftValue": "={{ Boolean($json.issueNumber) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cbb7edb0-6f06-5c9f-88fc-69cea5f93d00",
+      "name": "Close fixed issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.issueNumber }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'closed' }) }}"
+      }
+    },
+    {
+      "id": "aff8731c-b58f-5cbb-b353-fb2afbd42265",
+      "name": "Released tests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = $('Collect runs').first().json.now;\nreturn $('Classify tests').first().json.releases.map((r) => ({ json: { testId: r.testId, now } }));"
+      }
+    },
+    {
+      "id": "5ceda578-9d9b-59b3-add0-63028c214b9d",
+      "name": "Release from quarantine",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5460,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE quarantine SET status = 'released', decided_at = $2::timestamptz WHERE test_id = $1 RETURNING test_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.testId, $json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "d642f163-2d45-5651-a284-f5b4f6827239",
+      "name": "One per overdue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.first().json.overdue.map((r) => ({ json: r }));"
+      }
+    },
+    {
+      "id": "053d9d01-9de2-5322-99d4-e7787b9884ee",
+      "name": "Has an issue to nudge?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "baf0719d-b9bf-5a10-a091-4690a5c983d0",
+              "leftValue": "={{ Boolean($json.issueNumber) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3fb53293-f76d-5dd8-b511-a6ffb365445b",
+      "name": "Remind on the issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6240,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.issueNumber }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $json.comment }) }}"
+      }
+    },
+    {
+      "id": "f56ecdab-94bf-59a8-8949-7031dd5c22fe",
+      "name": "Reminded tests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = $('Collect runs').first().json.now;\nreturn $('Classify tests').first().json.overdue.map((r) => ({ json: { testId: r.testId, now } }));"
+      }
+    },
+    {
+      "id": "561ef946-f847-5002-882e-1e7e97280121",
+      "name": "Note the reminder",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE quarantine SET reminded_at = $2::timestamptz WHERE test_id = $1 RETURNING test_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.testId, $json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "75bb3e47-a4b6-5e13-936f-125975cb73c8",
+      "name": "Post the digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7020,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.digest }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every weekday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read test results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read test results": {
+      "main": [
+        [
+          {
+            "node": "Collect runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect runs": {
+      "main": [
+        [
+          {
+            "node": "Read quarantine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read quarantine": {
+      "main": [
+        [
+          {
+            "node": "Collect quarantine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect quarantine": {
+      "main": [
+        [
+          {
+            "node": "Fetch CODEOWNERS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CODEOWNERS": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Classify tests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify tests": {
+      "main": [
+        [
+          {
+            "node": "Anything broken?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New flaky tests?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per release",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per overdue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post the digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything broken?": {
+      "main": [
+        [
+          {
+            "node": "Report broken tests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New flaky tests?": {
+      "main": [
+        [
+          {
+            "node": "Ask before quarantine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask before quarantine": {
+      "main": [
+        [
+          {
+            "node": "Quarantine approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quarantine approved?": {
+      "main": [
+        [
+          {
+            "node": "One per flaky test",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rejected tests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per flaky test": {
+      "main": [
+        [
+          {
+            "node": "Open tracking issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open tracking issue": {
+      "main": [
+        [
+          {
+            "node": "Link issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link issues": {
+      "main": [
+        [
+          {
+            "node": "Add to quarantine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rejected tests": {
+      "main": [
+        [
+          {
+            "node": "Remember the no",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per release": {
+      "main": [
+        [
+          {
+            "node": "Has an issue to close?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has an issue to close?": {
+      "main": [
+        [
+          {
+            "node": "Close fixed issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Released tests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Close fixed issue": {
+      "main": [
+        [
+          {
+            "node": "Released tests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Released tests": {
+      "main": [
+        [
+          {
+            "node": "Release from quarantine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per overdue": {
+      "main": [
+        [
+          {
+            "node": "Has an issue to nudge?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has an issue to nudge?": {
+      "main": [
+        [
+          {
+            "node": "Remind on the issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reminded tests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remind on the issue": {
+      "main": [
+        [
+          {
+            "node": "Reminded tests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminded tests": {
+      "main": [
+        [
+          {
+            "node": "Note the reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read test results": [
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g0",
+          "runId": "g0-2025-12-27T08:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T08:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g1",
+          "runId": "g1-2025-12-27T09:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T09:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g2",
+          "runId": "g2-2025-12-27T10:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T10:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g3",
+          "runId": "g3-2025-12-27T11:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T11:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g4",
+          "runId": "g4-2025-12-27T12:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T12:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g5",
+          "runId": "g5-2025-12-27T13:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T13:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g6",
+          "runId": "g6-2025-12-27T14:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T14:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g7",
+          "runId": "g7-2025-12-27T15:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-27T15:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g8",
+          "runId": "g8-2025-12-28T08:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T08:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g9",
+          "runId": "g9-2025-12-28T09:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T09:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g10",
+          "runId": "g10-2025-12-28T10:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T10:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g11",
+          "runId": "g11-2025-12-28T11:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T11:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g12",
+          "runId": "g12-2025-12-28T12:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T12:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g13",
+          "runId": "g13-2025-12-28T13:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T13:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g14",
+          "runId": "g14-2025-12-28T14:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T14:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g15",
+          "runId": "g15-2025-12-28T15:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-28T15:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g16",
+          "runId": "g16-2025-12-29T08:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T08:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g17",
+          "runId": "g17-2025-12-29T09:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T09:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g18",
+          "runId": "g18-2025-12-29T10:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T10:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g19",
+          "runId": "g19-2025-12-29T11:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T11:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g20",
+          "runId": "g20-2025-12-29T12:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T12:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g21",
+          "runId": "g21-2025-12-29T13:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T13:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g22",
+          "runId": "g22-2025-12-29T14:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T14:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g23",
+          "runId": "g23-2025-12-29T15:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-29T15:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g24",
+          "runId": "g24-2025-12-30T08:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-30T08:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g25",
+          "runId": "g25-2025-12-30T09:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-30T09:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g26",
+          "runId": "g26-2025-12-30T10:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-30T10:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g27",
+          "runId": "g27-2025-12-30T11:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-30T11:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g28",
+          "runId": "g28-2025-12-30T12:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-30T12:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "login remembers user",
+          "file": "tests/auth/login.test.ts",
+          "sha": "g29",
+          "runId": "g29-2025-12-30T13:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2025-12-30T13:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "checkout retries payment",
+          "file": "tests/checkout/pay.test.ts",
+          "sha": "s1",
+          "runId": "s1-2026-01-05T08:00:00Z",
+          "branch": "pr-9",
+          "passed": false,
+          "message": "Timeout after 5000 ms\n  at pay.test.ts:12",
+          "at": "2026-01-05T08:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "checkout retries payment",
+          "file": "tests/checkout/pay.test.ts",
+          "sha": "s1",
+          "runId": "s1-2026-01-05T09:00:00Z",
+          "branch": "pr-9",
+          "passed": true,
+          "message": null,
+          "at": "2026-01-05T09:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "checkout retries payment",
+          "file": "tests/checkout/pay.test.ts",
+          "sha": "s2",
+          "runId": "s2-2026-01-06T08:00:00Z",
+          "branch": "main",
+          "passed": true,
+          "message": null,
+          "at": "2026-01-06T08:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "checkout retries payment",
+          "file": "tests/checkout/pay.test.ts",
+          "sha": "s2",
+          "runId": "s2-2026-01-06T09:00:00Z",
+          "branch": "main",
+          "passed": false,
+          "message": "Timeout after 5000 ms\n  at pay.test.ts:12",
+          "at": "2026-01-06T09:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "invoice totals round",
+          "file": "tests/billing/invoice.test.ts",
+          "sha": "m1",
+          "runId": "m1-2026-01-07T01:00:00Z",
+          "branch": "main",
+          "passed": false,
+          "message": "expected 10.01 to equal 10.00",
+          "at": "2026-01-07T01:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "invoice totals round",
+          "file": "tests/billing/invoice.test.ts",
+          "sha": "m2",
+          "runId": "m2-2026-01-07T02:00:00Z",
+          "branch": "main",
+          "passed": false,
+          "message": "expected 10.01 to equal 10.00",
+          "at": "2026-01-07T02:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "invoice totals round",
+          "file": "tests/billing/invoice.test.ts",
+          "sha": "m3",
+          "runId": "m3-2026-01-07T03:00:00Z",
+          "branch": "main",
+          "passed": false,
+          "message": "expected 10.01 to equal 10.00",
+          "at": "2026-01-07T03:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "invoice totals round",
+          "file": "tests/billing/invoice.test.ts",
+          "sha": "m4",
+          "runId": "m4-2026-01-07T04:00:00Z",
+          "branch": "main",
+          "passed": false,
+          "message": "expected 10.01 to equal 10.00",
+          "at": "2026-01-07T04:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      },
+      {
+        "json": {
+          "testId": "invoice totals round",
+          "file": "tests/billing/invoice.test.ts",
+          "sha": "m5",
+          "runId": "m5-2026-01-07T05:00:00Z",
+          "branch": "main",
+          "passed": false,
+          "message": "expected 10.01 to equal 10.00",
+          "at": "2026-01-07T05:00:00Z",
+          "runFailed": 1,
+          "runTotal": 200
+        }
+      }
+    ],
+    "Read quarantine": [
+      {
+        "json": {
+          "testId": "login remembers user",
+          "status": "active",
+          "issueNumber": 41,
+          "since": "2025-12-26T06:00:00Z",
+          "remindedAt": null,
+          "decidedAt": "2025-12-26T06:00:00Z"
+        }
+      },
+      {
+        "json": {
+          "testId": "search ranks exact match",
+          "status": "active",
+          "issueNumber": 39,
+          "since": "2025-12-20T06:00:00Z",
+          "remindedAt": null,
+          "decidedAt": "2025-12-20T06:00:00Z"
+        }
+      }
+    ],
+    "Fetch CODEOWNERS": [
+      {
+        "json": {
+          "data": "/tests/checkout/ @example-org/payments\n/tests/billing/ @example-org/billing\n"
+        }
+      }
+    ],
+    "Report broken tests": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask before quarantine": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Open tracking issue": [
+      {
+        "json": {
+          "number": 77
+        }
+      }
+    ],
+    "Add to quarantine": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remember the no": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Close fixed issue": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Release from quarantine": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remind on the issue": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note the reminder": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post the digest": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

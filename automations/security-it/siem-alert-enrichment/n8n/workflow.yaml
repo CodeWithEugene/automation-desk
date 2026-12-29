@@ -1,0 +1,206 @@
+nodes:
+  - name: SIEM alert webhook
+    section: 1. Receive once
+    type: webhook
+    params: {httpMethod: POST, path: siem-alert, authentication: headerAuth, responseMode: responseNode, options: {}}
+  - name: Settings
+    type: set
+    json: {socChannel: "#soc", cloudflareAccountId: YOUR_ACCOUNT_ID, sheetId: YOUR_SHEET_ID, jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Normalise alert
+    type: code
+    code: |
+      const b = $('SIEM alert webhook').first().json.body ?? {};
+      const text = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+      const raw = text(b.srcip).toLowerCase();
+      const v4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(raw) && raw.split('.').every((x) => Number(x) < 256);
+      const ip = v4 || (raw.includes(':') && /^[0-9a-f:]+$/.test(raw)) ? raw : '';
+      const [x, y] = v4 ? ip.split('.').map(Number) : [0, 0];
+      // Private, loopback, link-local, carrier NAT and multicast addresses are never sent to outside services.
+      const inside = v4 ? x === 0 || x === 10 || x === 127 || x >= 224 || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168) || (x === 169 && y === 254) || (x === 100 && y >= 64 && y < 128)
+        : ip === '::1' || ip === '::' || /^f[cd]|^fe[89ab]|^ff|^::ffff:/.test(ip);
+      const level = text(b.rule?.level).toLowerCase();
+      const alert = { id: text(b.id), ruleId: text(b.rule?.id), title: text(b.rule?.title).slice(0, 200), level, host: text(b.host).toLowerCase(), user: text(b.user).toLowerCase(), srcip: ip, isPublic: ip !== '' && !inside };
+      const ok = !!(alert.id && alert.ruleId && alert.host) && ['informational', 'low', 'medium', 'high', 'critical'].includes(level);
+      return [{ json: { now: new Date().toISOString(), ok, alert } }];
+  - {name: "Usable alert?", type: if, when: "$json.ok"}
+  - name: Answer unusable
+    type: respondToWebhook
+    after: "Usable alert?:false"
+    params: {respondWith: json, responseBody: "={{ { result: 'unusable' } }}", options: {responseCode: 400}}
+  - name: Report broken feed
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.socChannel }}"}, text: ":warning: The SIEM sent an alert without id, rule, host or a known level. It was not triaged."}
+
+  - name: Claim alert
+    section: 2. Drop repeats
+    type: postgres
+    after: "Usable alert?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: "INSERT INTO siem_alerts (alert_id, received_at, host, srcip, rule_id) VALUES ($1, $2::timestamptz, $3, $4, $5) ON CONFLICT (alert_id) DO NOTHING RETURNING alert_id"
+      options: {queryReplacement: "={{ (() => { const p = $('Normalise alert').first().json; return [p.alert.id, p.now, p.alert.host, p.alert.srcip, p.alert.ruleId]; })() }}"}
+  - {name: "New alert?", type: if, when: "!!$json.alert_id"}
+  - name: Answer duplicate
+    type: respondToWebhook
+    after: "New alert?:false"
+    params: {respondWith: json, responseBody: "={{ { result: 'duplicate' } }}", options: {}}
+  - name: Answer accepted
+    type: respondToWebhook
+    after: "New alert?:true"
+    params: {respondWith: json, responseBody: "={{ { result: 'accepted' } }}", options: {}}
+
+  - name: Read asset
+    section: 3. Add context
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "SELECT coalesce((SELECT criticality FROM assets WHERE hostname = $1), 'unknown') AS criticality, coalesce((SELECT owner FROM assets WHERE hostname = $1), '') AS owner"
+      options: {queryReplacement: "={{ [$('Normalise alert').first().json.alert.host] }}"}
+  - name: Read identity
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "SELECT coalesce((SELECT privileged FROM identities WHERE username = $1), false) AS privileged"
+      options: {queryReplacement: "={{ [$('Normalise alert').first().json.alert.user] }}"}
+  - name: Read 24 hour history
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "SELECT count(*) FILTER (WHERE srcip = $1 AND srcip <> '')::int AS same_source, count(DISTINCT rule_id) FILTER (WHERE host = $2)::int AS host_rules FROM siem_alerts WHERE received_at > $3::timestamptz - interval '24 hours' AND alert_id <> $4"
+      options: {queryReplacement: "={{ (() => { const p = $('Normalise alert').first().json; return [p.alert.srcip, p.alert.host, p.now, p.alert.id]; })() }}"}
+  - name: Read allowlist
+    type: postgres
+    note: Scanners and offices, each with an expiry
+    params:
+      operation: executeQuery
+      query: "SELECT EXISTS (SELECT 1 FROM siem_allowlist WHERE ip = $1 AND expires_at > $2::timestamptz) AS allowlisted"
+      options: {queryReplacement: "={{ (() => { const p = $('Normalise alert').first().json; return [p.alert.srcip, p.now]; })() }}"}
+  - {name: "Public source?", type: if, when: "$('Normalise alert').first().json.alert.isPublic"}
+  - name: Check VirusTotal
+    type: httpRequest
+    after: "Public source?:true"
+    onError: continue
+    params:
+      url: "=https://www.virustotal.com/api/v3/ip_addresses/{{ encodeURIComponent($('Normalise alert').first().json.alert.srcip) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Check AbuseIPDB
+    type: httpRequest
+    onError: continue
+    params:
+      url: https://api.abuseipdb.com/api/v2/check
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: ipAddress, value: "={{ $('Normalise alert').first().json.alert.srcip }}"}
+          - {name: maxAgeInDays, value: "90"}
+
+  - name: Build input
+    section: 4. Score
+    type: code
+    after: ["Check AbuseIPDB", "Public source?:false"]
+    code: |
+      const p = $('Normalise alert').first().json;
+      const row = (name) => $(name).first().json;
+      let vt = null, abuse = null;
+      if (p.alert.isPublic) {
+        const v = row('Check VirusTotal').data?.attributes?.last_analysis_stats;
+        const a = row('Check AbuseIPDB').data;
+        if (v) vt = { malicious: v.malicious ?? 0 };
+        if (a && typeof a.abuseConfidenceScore === 'number') abuse = { score: a.abuseConfidenceScore, whitelisted: a.isWhitelisted === true, usage: a.usageType ?? '' };
+      }
+      const h = row('Read 24 hour history');
+      return [{ json: { now: p.now, alert: p.alert, asset: { criticality: row('Read asset').criticality, owner: row('Read asset').owner }, privileged: row('Read identity').privileged === true,
+        history: { sameSource: h.same_source, hostRules: h.host_rules }, allowlisted: row('Read allowlist').allowlisted === true, vt, abuse } }];
+  - {name: Score the alert, type: logic}
+  - name: Save score
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "UPDATE siem_alerts SET priority = $2, score = $3 WHERE alert_id = $1 RETURNING alert_id"
+      options: {queryReplacement: "={{ [$json.alertId, $json.priority, $json.score] }}"}
+  - name: Route by priority
+    type: switch
+    after: Score the alert
+    route: "['p1', 'p2', 'p3', 'closed'].indexOf($json.priority)"
+    outputs: 4
+
+  - name: Page on-call
+    section: 5. Respond by priority
+    type: httpRequest
+    after: "Route by priority:0"
+    note: The credential adds routing_key to the body
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.page) }}"
+  - name: Open incident ticket
+    type: jira
+    after: [Page on-call, "Route by priority:1"]
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $('Score the alert').first().json.summary }}"
+      additionalFields: {description: "={{ $('Score the alert').first().json.evidence }}"}
+  - name: Post evidence
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.socChannel }}"}, text: "={{ $('Score the alert').first().json.evidence }}"}
+  - name: Queue for review
+    type: googleSheets
+    after: "Route by priority:2"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Queue}
+      columns: {mappingMode: defineBelow, value: {alertId: "={{ $json.alertId }}", priority: "={{ $json.priority }}", score: "={{ $json.score }}", summary: "={{ $json.summary }}", reasons: "={{ $json.reasons.join('; ') }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Log closed alert
+    type: googleSheets
+    after: "Route by priority:3"
+    note: Closed alerts stay searchable
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Closed}
+      columns: {mappingMode: defineBelow, value: {alertId: "={{ $json.alertId }}", priority: "={{ $json.priority }}", score: "={{ $json.score }}", summary: "={{ $json.summary }}", reasons: "={{ $json.reasons.join('; ') }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - name: "Offer to block?"
+    section: 6. Contain with approval
+    type: if
+    after: Post evidence
+    when: "$('Score the alert').first().json.offerBlock"
+  - name: Ask to block address
+    type: slack
+    after: "Offer to block?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.socChannel }}"}
+      message: "=Block {{ $('Score the alert').first().json.ip }} at the edge for all zones? {{ $('Score the alert').first().json.summary }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 30, resumeUnit: minutes}}}
+  - {name: "Block approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Block at Cloudflare
+    type: httpRequest
+    after: "Block approved?:true"
+    params:
+      method: POST
+      url: "=https://api.cloudflare.com/client/v4/accounts/{{ $('Settings').first().json.cloudflareAccountId }}/firewall/access_rules/rules"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($('Score the alert').first().json.block) }}"
+  - name: Confirm block
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.socChannel }}"}, text: "={{ $json.success === true ? 'Blocked ' + $('Score the alert').first().json.ip + '. Remove the rule when the incident closes.' : ':warning: The block for ' + $('Score the alert').first().json.ip + ' failed. Block it by hand.' }}"}
+  - name: Note no block
+    type: slack
+    after: "Block approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.socChannel }}"}, text: "=No block was placed for {{ $('Score the alert').first().json.ip }}. Declined or not answered in 30 minutes."}

@@ -1,0 +1,166 @@
+nodes:
+  - name: Every weekday
+    section: 1. Read history
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 6 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json: {repo: example-org/shop, channel: "#ci-health", mainBranch: main, windowDays: 14, infraShare: 0.3, infraMinTests: 20, brokenStreak: 5, minFlakyShas: 2, askAgainDays: 7, maxQuarantined: 10, releasePasses: 30, maxDays: 14, remindDays: 7}
+  - name: Read test results
+    type: postgres
+    always: true
+    note: Rows your CI writes after each run
+    params:
+      operation: executeQuery
+      query: "SELECT test_id AS \"testId\", file, sha, run_id AS \"runId\", branch, passed, message, to_char(ran_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS at, run_failed::int AS \"runFailed\", run_total::int AS \"runTotal\" FROM (SELECT *, count(*) FILTER (WHERE NOT passed) OVER w AS run_failed, count(*) OVER w AS run_total FROM test_results WHERE ran_at > $1::timestamptz - interval '14 days' WINDOW w AS (PARTITION BY run_id, attempt)) r WHERE test_id IN (SELECT test_id FROM test_results WHERE NOT passed UNION SELECT test_id FROM quarantine WHERE status = 'active') ORDER BY ran_at, test_id"
+      options: {queryReplacement: "={{ [new Date().toISOString()] }}"}
+  - name: Collect runs
+    type: code
+    code: |
+      return [{ json: { now: new Date().toISOString(), runs: $input.all().map((i) => i.json).filter((r) => r.testId) } }];
+  - name: Read quarantine
+    type: postgres
+    always: true
+    params: {operation: executeQuery, query: "SELECT test_id AS \"testId\", status, issue_number::int AS \"issueNumber\", to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS since, to_char(reminded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"remindedAt\", to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"decidedAt\" FROM quarantine WHERE status IN ('active', 'rejected')", options: {}}
+  - name: Collect quarantine
+    type: code
+    code: |
+      return [{ json: { quarantine: $input.all().map((i) => i.json).filter((r) => r.testId) } }];
+  - name: Fetch CODEOWNERS
+    type: httpRequest
+    onError: continue
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/contents/.github/CODEOWNERS"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendHeaders: true
+      headerParameters: {parameters: [{name: accept, value: application/vnd.github.raw+json}]}
+      options: {response: {response: {responseFormat: text}}}
+  - name: Build input
+    section: 2. Sort flaky from broken
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const { repo, channel, ...settings } = s;
+      const keys = ['windowDays', 'infraShare', 'infraMinTests', 'brokenStreak', 'minFlakyShas', 'askAgainDays', 'maxQuarantined', 'releasePasses', 'maxDays', 'remindDays', 'mainBranch'];
+      return [{ json: {
+        now: $('Collect runs').first().json.now, repo,
+        runs: $('Collect runs').first().json.runs, quarantine: $('Collect quarantine').first().json.quarantine,
+        codeowners: $input.first().json.data ?? null,
+        settings: Object.fromEntries(keys.map((k) => [k, settings[k]])),
+      } }];
+  - {name: Classify tests, type: logic}
+  - {name: "Anything broken?", type: if, when: "$json.broken.length > 0"}
+  - name: Report broken tests
+    type: slack
+    after: "Anything broken?:true"
+    note: Never quarantined
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $json.brokenText }}"}
+  - name: New flaky tests?
+    section: 3. Quarantine with approval
+    type: if
+    after: "Classify tests"
+    when: "$json.candidates.length > 0"
+  - name: Ask before quarantine
+    type: slack
+    after: "New flaky tests?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      message: "={{ $json.approvalText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Quarantine approved?", type: if, when: "$json.data?.approved === true"}
+  - name: One per flaky test
+    type: code
+    after: "Quarantine approved?:true"
+    code: |
+      return $('Classify tests').first().json.candidates.map((c) => ({ json: c }));
+  - name: Open tracking issue
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ title: $json.title, body: $json.body, labels: ['flaky-test'] }) }}"
+  - name: Link issues
+    type: code
+    code: |
+      const issues = $input.all();
+      const now = $('Collect runs').first().json.now;
+      return $('One per flaky test').all().map((c, i) => ({ json: { testId: c.json.testId, file: c.json.file, now, issue: String(issues[i]?.json.number ?? '') } }));
+  - name: Add to quarantine
+    type: postgres
+    note: CI reads this table and skips these tests
+    params: {operation: executeQuery, query: "INSERT INTO quarantine (test_id, file, status, since, issue_number, decided_at) VALUES ($1, $2, 'active', $3::timestamptz, NULLIF($4, '')::int, $3::timestamptz) ON CONFLICT (test_id) DO UPDATE SET status = 'active', since = excluded.since, issue_number = excluded.issue_number, reminded_at = NULL, decided_at = excluded.decided_at RETURNING test_id", options: {queryReplacement: "={{ [$json.testId, $json.file, $json.now, $json.issue] }}"}}
+  - name: Rejected tests
+    type: code
+    after: "Quarantine approved?:false"
+    code: |
+      const now = $('Collect runs').first().json.now;
+      return $('Classify tests').first().json.candidates.map((c) => ({ json: { testId: c.testId, file: c.file, now } }));
+  - name: Remember the no
+    type: postgres
+    params: {operation: executeQuery, query: "INSERT INTO quarantine (test_id, file, status, decided_at) VALUES ($1, $2, 'rejected', $3::timestamptz) ON CONFLICT (test_id) DO UPDATE SET status = 'rejected', decided_at = excluded.decided_at RETURNING test_id", options: {queryReplacement: "={{ [$json.testId, $json.file, $json.now] }}"}}
+  - name: One per release
+    section: 4. Release the stable ones
+    type: code
+    after: "Classify tests"
+    code: |
+      return $input.first().json.releases.map((r) => ({ json: r }));
+  - {name: "Has an issue to close?", type: if, when: "Boolean($json.issueNumber)"}
+  - name: Close fixed issue
+    type: httpRequest
+    after: "Has an issue to close?:true"
+    params:
+      method: PATCH
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.issueNumber }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: 'closed' }) }}"
+  - name: Released tests
+    type: code
+    after: ["Close fixed issue", "Has an issue to close?:false"]
+    code: |
+      const now = $('Collect runs').first().json.now;
+      return $('Classify tests').first().json.releases.map((r) => ({ json: { testId: r.testId, now } }));
+  - name: Release from quarantine
+    type: postgres
+    params: {operation: executeQuery, query: "UPDATE quarantine SET status = 'released', decided_at = $2::timestamptz WHERE test_id = $1 RETURNING test_id", options: {queryReplacement: "={{ [$json.testId, $json.now] }}"}}
+  - name: One per overdue
+    section: 5. Chase the old ones
+    type: code
+    after: "Classify tests"
+    code: |
+      return $input.first().json.overdue.map((r) => ({ json: r }));
+  - {name: "Has an issue to nudge?", type: if, when: "Boolean($json.issueNumber)"}
+  - name: Remind on the issue
+    type: httpRequest
+    after: "Has an issue to nudge?:true"
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.issueNumber }}/comments"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: $json.comment }) }}"
+  - name: Reminded tests
+    type: code
+    after: ["Remind on the issue", "Has an issue to nudge?:false"]
+    code: |
+      const now = $('Collect runs').first().json.now;
+      return $('Classify tests').first().json.overdue.map((r) => ({ json: { testId: r.testId, now } }));
+  - name: Note the reminder
+    type: postgres
+    params: {operation: executeQuery, query: "UPDATE quarantine SET reminded_at = $2::timestamptz WHERE test_id = $1 RETURNING test_id", options: {queryReplacement: "={{ [$json.testId, $json.now] }}"}}
+  - name: Post the digest
+    section: 6. Summary
+    type: slack
+    after: "Classify tests"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $json.digest }}"}

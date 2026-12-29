@@ -11,9 +11,9 @@
         -40
       ],
       "parameters": {
-        "content": "## Backup restore verification\nRestores the newest PostgreSQL backup into a throwaway cluster every week, compares it with the source as it was at the backup time, records the evidence and removes the copy.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run [schema.sql](schema.sql) in a database that is not on the tested cluster, and connect it to the three restore_drills nodes.\n2. Create a DigitalOcean token that can read, create and delete databases, view database credentials and create tags. Store it as a Header Auth credential: name Authorization, value Bearer and the token.\n3. In Settings enter the cluster ID, database name, the public IPv4 address of the runner, channels and limits. List your critical tables, each with a timestamp column that is set once when a row is added.\n4. Create a read-only user on the source for Measure source.\n5. For Measure copy, create a Postgres credential whose host, port, user and password are expressions: {{ $json.host }}, {{ $json.port }}, {{ $json.user }} and {{ $json.password }}. Enter the database name and turn SSL on.\n6. The Python and Rust versions read DIGITALOCEAN_TOKEN, DATABASE_URL and SOURCE_DATABASE_URL, and take the settings from environment variables.\n7. Run it once by hand. Compare the restore time with your recovery target, then set the waits and limits.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "content": "## Backup restore verification\nRestores the newest PostgreSQL backup into a throwaway cluster every week, compares it with the source as it was at the backup time, records the evidence and removes the copy.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run [schema.sql](schema.sql) in a database that is not on the tested cluster, and connect it to the three restore_drills nodes.\n2. Create a DigitalOcean token that can read, create and delete databases, view database credentials and create tags. Store it as a Header Auth credential: name Authorization, value Bearer and the token.\n3. In Settings enter the cluster ID, database name, the public IPv4 address of the runner, channels and limits. List your critical tables, each with a timestamp column that is set once when a row is added.\n4. Create a read-only user on the source for Measure source.\n5. For Measure copy, create a Postgres credential whose host, port, user and password are expressions: {{ $json.host }}, {{ $json.port }}, {{ $json.user }} and {{ $json.password }}. Enter the database name and turn SSL on.\n6. The Python and Rust versions read DIGITALOCEAN_TOKEN, DATABASE_URL and SOURCE_DATABASE_URL, and take the settings from environment variables.\n7. Run it once by hand. Compare the restore time with your recovery target, then set the waits and limits.\n8. After the first drill, open the test copy's trusted sources and check that only the runner address is listed. DigitalOcean accepts rules in the create request but does not say that they apply to a restore.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
         "width": 460,
-        "height": 629
+        "height": 675
       }
     },
     {
@@ -224,6 +224,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "Copies left behind by a crashed or paused drill",
       "notesInFlow": true
     },
@@ -298,7 +299,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO restore_drills (cluster_id, started_at, status, backup_at) VALUES ($1, $2::timestamptz, 'skipped', $3::timestamptz) RETURNING id",
+        "query": "WITH done AS (INSERT INTO restore_drills (cluster_id, started_at, status, backup_at) VALUES ($1, $2::timestamptz, 'skipped', $3::timestamptz) RETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.cluster.id, $json.now, $json.backup.createdAt] }}"
         }
@@ -392,7 +393,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "6ba258be-92a1-59c6-867f-e1f90cc49f5e",
@@ -460,7 +462,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "a0b0c404-5a7e-506c-875d-35dcaa6dc8d6",
@@ -527,6 +530,7 @@
           "queryReplacement": "={{ [JSON.stringify($('Settings').first().json.tables), $('Plan drill').first().json.backup.createdAt] }}"
         }
       },
+      "executeOnce": true,
       "notes": "Read-only user. Counts rows up to the backup time",
       "notesInFlow": true
     },
@@ -546,6 +550,7 @@
           "queryReplacement": "={{ [JSON.stringify($('Settings').first().json.tables), $('Plan drill').first().json.backup.createdAt] }}"
         }
       },
+      "executeOnce": true,
       "notes": "Credential fields use expressions such as $json.host",
       "notesInFlow": true
     },
@@ -599,7 +604,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO restore_drills (cluster_id, started_at, status, backup_at, backup_age_hours, restore_minutes, copy_id, findings, tables)\nSELECT \"clusterId\", \"startedAt\", status, \"backupAt\", \"backupAgeHours\", \"restoreMinutes\", \"copyId\", findings, tables\nFROM jsonb_to_record($1::jsonb) AS r(\"clusterId\" text, \"startedAt\" timestamptz, status text, \"backupAt\" timestamptz, \"backupAgeHours\" numeric, \"restoreMinutes\" numeric, \"copyId\" text, findings jsonb, tables jsonb)\nRETURNING id",
+        "query": "WITH done AS (INSERT INTO restore_drills (cluster_id, started_at, status, backup_at, backup_age_hours, restore_minutes, copy_id, findings, tables)\nSELECT \"clusterId\", \"startedAt\", status, \"backupAt\", \"backupAgeHours\", \"restoreMinutes\", \"copyId\", findings, tables\nFROM jsonb_to_record($1::jsonb) AS r(\"clusterId\" text, \"startedAt\" timestamptz, status text, \"backupAt\" timestamptz, \"backupAgeHours\" numeric, \"restoreMinutes\" numeric, \"copyId\" text, findings jsonb, tables jsonb)\nRETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify({ clusterId: $('Build input').first().json.cluster.id, startedAt: $('Build input').first().json.now, status: $json.status, backupAt: $('Build input').first().json.backup?.createdAt ?? null, backupAgeHours: $json.backupAgeHours, restoreMinutes: $json.restoreMinutes, copyId: $json.copyId, findings: $json.findings, tables: $json.tables })] }}"
         }
@@ -639,7 +644,8 @@
           "value": "={{ $('Settings').first().json.channel }}"
         },
         "text": "={{ $('Judge the backup').first().json.message }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "54cc117b-39b1-5d3c-b75b-3459f72b4a90",
@@ -665,7 +671,8 @@
         "additionalFields": {
           "description": "={{ $('Judge the backup').first().json.message }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "e64692ea-073c-536c-ab09-dcb422b5ef61",
@@ -681,7 +688,8 @@
         "subject": "=Backup of {{ $('Build input').first().json.cluster.name }} could not be verified",
         "emailType": "text",
         "message": "={{ $('Judge the backup').first().json.message }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "05735ef9-7682-5136-a1a1-bf3d328d1678",
@@ -734,7 +742,8 @@
           "value": "={{ $('Settings').first().json.escalationChannel }}"
         },
         "text": "=:rotating_light: {{ $('Judge the backup').first().json.message }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "a41ed567-98f4-53af-b32e-ee09643ad6c0",
@@ -805,6 +814,7 @@
           }
         }
       },
+      "executeOnce": true,
       "notes": "No answer within 2 days keeps the copy, and the next drill lists it",
       "notesInFlow": true
     },
@@ -859,7 +869,8 @@
           "value": "={{ $('Settings').first().json.channel }}"
         },
         "text": "=The copy {{ $('Plan drill').first().json.request.name }} stays. Delete it by hand when you are done."
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "4dfd5f4d-ad0f-5df5-91a4-f53e746afe14",
@@ -960,7 +971,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "4bf1c1fe-1432-5834-b01d-a55be38d352c",
@@ -1013,7 +1025,8 @@
           "value": "={{ $('Settings').first().json.channel }}"
         },
         "text": "=:warning: {{ $('Confirm target').first().json.name }} was deleted but is still listed. Check it by hand, because it holds production data."
-      }
+      },
+      "executeOnce": true
     }
   ],
   "connections": {

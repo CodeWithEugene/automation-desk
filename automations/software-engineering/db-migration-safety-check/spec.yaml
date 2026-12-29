@@ -1,0 +1,59 @@
+title: Database migration safety check
+summary: Reads the SQL migrations in a pull request, flags statements that lock or destroy, grades them by the real size of each table and holds the merge until a database reviewer approves.
+effort: M
+tags: [postgres, migrations, github, database, code-review]
+problem: >
+  A migration that is instant on a laptop can block every query on a table with millions of rows. Reviewers who are not database
+  specialists cannot tell which ALTER TABLE rewrites the table. Generic linters flag the same things on a ten-row table and a
+  ten-million-row table, so people stop reading them.
+who: [Backend developers, Database administrators, SRE teams]
+bottlenecks:
+  - {before: Risky SQL is spotted only if the right reviewer looks, after: Every migration is checked before merge}
+  - {before: Warnings ignore table size, after: Row estimates from production decide what blocks}
+  - {before: Exceptions are agreed in chat and forgotten, after: "A reviewer's approval is tied to the commit and recorded"}
+trigger: {type: webhook, detail: "GitHub pull_request events (opened, synchronize, reopened, ready_for_review)."}
+inputs:
+  - {name: files, type: "array of {path, status, sql}", source: Pull request files under the migrations folder, required: true}
+  - {name: tables, type: "array of {name, rows}", source: pg_class in production, required: true, notes: rows is the planner estimate and -1 when never analysed}
+  - {name: indexes, type: "array of {index, table}", source: pg_indexes, required: true}
+  - {name: approved, type: boolean, source: Checks tab, required: true}
+  - {name: settings, type: object, source: Settings, required: true, notes: smallRows is 10000}
+outputs:
+  - {name: verdict, type: "clean, warn, blocked or approved", destination: Routing}
+  - {name: findings, type: array, destination: Pull request comment, notes: "File, line, rule, table size and the safer way"}
+  - {name: state, type: "success or failure", destination: Commit status}
+steps:
+  - {name: Receive the pull request, kind: trigger, detail: "Skips drafts and passes pull requests with no migration.", make: GitHub webhook, zapier: GitHub trigger}
+  - {name: Fetch the SQL, kind: fetch, detail: Reads each migration at the head commit., make: GitHub, zapier: GitHub}
+  - {name: Read production statistics, kind: fetch, detail: Row estimates and which table each index belongs to., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Lint, kind: logic, detail: Splits the SQL into statements and applies the rules., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report, kind: action, detail: Sets a commit status and comments the findings., make: GitHub, zapier: GitHub}
+  - {name: Database review, kind: human, detail: Blocking findings go to a reviewer who can allow them., make: Slack, zapier: Slack}
+  - {name: Record, kind: store, detail: Keeps every verdict and approval by commit., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Comments, string literals and dollar-quoted bodies are not read as SQL."
+  - "Dropping or truncating data, renames, a required column without a default, editing an existing migration and CONCURRENTLY inside a transaction always block."
+  - "Index builds and drops without CONCURRENTLY, type changes, SET NOT NULL, volatile defaults, constraints without NOT VALID, unique constraints without a prepared index, writes without WHERE and full rewrites block from 10000 rows and warn below."
+  - "A table with no estimate is treated as large. A table created in the same pull request is ignored."
+  - "ALTER TABLE on a table that is not small, with no lock_timeout earlier in the file, is a warning."
+  - "Blocking findings fail the status until a reviewer approves that commit."
+failure_modes:
+  - {what: Migrations written in an ORM language, handling: "Only .sql files are read. Generate the SQL in CI and commit it"}
+  - {what: SQL built inside a DO block or function, handling: It is not inspected}
+  - {what: The database is unreachable, handling: "The run fails and no status is set, so a required check keeps the merge waiting"}
+  - {what: A file cannot be read, handling: The run fails rather than passing unread SQL}
+  - {what: A valid CHECK constraint already proves NOT NULL, handling: It is still flagged. The reviewer can approve it}
+idempotency: An approval is stored with the commit, so a redelivered event passes without asking again. A new commit is judged afresh. A redelivery can post the comment twice.
+security: "Use a database role that can only read the catalog views. The SQL stays in your systems and GitHub. Put a gateway in front of the webhook that checks X-Hub-Signature-256."
+limits: "This is a set of pattern rules over tokens, not a SQL parser. It knows PostgreSQL only and reads 100 changed files. Names are compared in lower case. A linter such as Squawk covers more statements."
+metrics: [Blocking findings fixed before merge, Approvals against fixes, Lock incidents caused by migrations]
+setup:
+  - "Create a read-only database role and set it as the Postgres credential."
+  - "Create a Google Sheet with a Checks tab: at, pr, sha, decision, rules."
+  - "Add a pull_request webhook, set the migrations folder in Settings and connect GitHub, Slack and Google Sheets."
+  - "Make migration-safety a required status once the team trusts it."
+sources:
+  - {title: "PostgreSQL: ALTER TABLE", url: "https://www.postgresql.org/docs/current/sql-altertable.html", note: "Lock levels, rewrites, NOT VALID and SET NOT NULL"}
+  - {title: "Squawk rules", url: "https://squawkhq.com/docs/rules", note: "An established Postgres migration linter and its rule list"}
+  - {title: "GitHub REST: pull request files", url: "https://docs.github.com/en/rest/pulls/pulls", note: Changed files and their status}
+  - {title: "GitHub REST: commit statuses", url: "https://docs.github.com/en/rest/commits/statuses", note: Status states and context}

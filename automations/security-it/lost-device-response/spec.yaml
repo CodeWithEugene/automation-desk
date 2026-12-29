@@ -1,0 +1,59 @@
+title: Lost or stolen device response
+summary: Turns a lost device report into an exposure rating, approved lock and sign-out, a privacy review when the disk was not encrypted, and data removal only if the device stays missing.
+effort: M
+tags: [mdm, intune, incident-response, privacy]
+problem: >
+  A phone or laptop goes missing on a Friday evening. Someone has to find it in device management, check whether
+  it was encrypted, sign the person out, decide between lock, retire and wipe, and remember that a privacy
+  clock may be running. Done from memory, a personal phone gets wiped or nothing happens until Monday.
+who: [IT administrators, Security teams, Privacy officers]
+bottlenecks:
+  - {before: "Device facts are looked up by hand", after: "Encryption, ownership, compliance and last sync arrive with the report"}
+  - {before: "Lock and wipe are decided under pressure", after: "Written rules advise wipe or retire and a person approves each step"}
+  - {before: "Nobody thinks about breach notification until later", after: "An unencrypted device opens a privacy task with the 72 hour time"}
+trigger: {type: webhook, detail: "A form behind single sign-on posts reporter, device, what (lost or stolen), lastSeen and place."}
+inputs:
+  - {name: report, type: object, source: Form, required: true, notes: "lastSeen is an ISO time with a time zone"}
+  - {name: devices, type: array, source: Microsoft Graph, required: true, notes: Intune managed devices for the reporter}
+  - {name: sensitive, type: boolean, source: Register tab, required: false, notes: Treated as restricted when the person is not listed}
+outputs:
+  - {name: exposure, type: "low, medium or high", destination: "Slack and Jira"}
+  - {name: removal, type: "none, wipe or retire", destination: Intune}
+  - {name: privacyText, type: text, destination: Jira and privacy channel}
+steps:
+  - {name: Take the report, kind: trigger, detail: Refuses an incomplete report and flags it to security., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Find device and account, kind: fetch, detail: "Intune devices, Okta user and data register.", make: "HTTP, Google Sheets", zapier: "Webhooks, Google Sheets"}
+  - {name: Assess, kind: logic, detail: Matches the device and rates exposure., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Record the case, kind: action, detail: "Posts it, emails the reporter, opens the incident and any privacy task.", make: "Slack, Gmail, Jira", zapier: "Slack, Gmail, Jira"}
+  - {name: Approve containment, kind: human, detail: Lock and sign-out wait for a person for 30 minutes., make: Slack, zapier: Slack}
+  - {name: Contain, kind: action, detail: "Remote lock and Okta session revocation.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Hold and recheck, kind: decision, detail: "Waits, then checks the found list.", make: "Sleep, Google Sheets", zapier: "Delay, Google Sheets"}
+  - {name: Remove data, kind: human, detail: "A second approval, then wipe or retire.", make: "Slack, HTTP", zapier: "Slack, Webhooks"}
+decision_rules:
+  - "The device is matched by serial, then name, then system or model. More than one match means no device action."
+  - "An unencrypted or unidentified device is high exposure. So is a theft from someone with restricted data."
+  - "Theft, restricted data, non-compliance or 24 hours missing make it at least medium."
+  - "Low exposure: lock and sign-out only. Otherwise company devices are wiped and personal devices retired."
+  - "Stolen or unencrypted devices are not held. Others wait 24 hours."
+  - "iOS, Android and macOS are offered remote lock; Windows is not."
+  - "An unencrypted device, or an unidentified one of a person with restricted data, opens a privacy review."
+  - "A device on the found list since it was last seen is not wiped."
+failure_modes:
+  - {what: Intune or Okta does not answer, handling: "The case is still opened as high exposure or without sign-out, and says so"}
+  - {what: Nobody approves containment, handling: After 30 minutes the channel is warned that nothing was done}
+  - {what: The device is offline, handling: "Intune queues the command; the message says it runs on next connection"}
+  - {what: The same report is sent twice, handling: "A second case and second approvals appear. Refuse the duplicate by hand"}
+idempotency: Not deduplicated. Every destructive step needs its own approval, so a repeated report cannot act alone.
+security: "Protect the form with single sign-on: the reporter address decides whose devices are touched. Lock, sign-out, wipe and retire each need approval."
+limits: "Only Intune managed devices and Okta sessions. Whether Windows supports remote lock depends on the device and was not confirmed; the flow never tries it. It does not decide whether a breach is notifiable. Okta says revoking sessions does not end sessions already created inside web or native apps. Microsoft does not document $filter on userPrincipalName for managed devices; before use, query one person and check that only their devices come back."
+metrics: [Minutes from report to lock, Share of devices encrypted, Devices recovered during the hold, Privacy reviews closed within 72 hours]
+setup:
+  - "Add Register (email, dataClass) and Found (serial, foundAt) tabs."
+  - "Connect Microsoft Graph with DeviceManagementManagedDevices.PrivilegedOperations.All and read access to managed devices."
+  - "Add an Okta header credential (SSWS token), Slack, Gmail and Jira."
+  - Run the form behind single sign-on and post to the webhook with a secret header.
+sources:
+  - {title: "Microsoft Graph: managedDevice resource", url: "https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-manageddevice?view=graph-rest-1.0", note: "Fields and the lock, retire and wipe actions"}
+  - {title: "Microsoft Graph: wipe action", url: "https://learn.microsoft.com/en-us/graph/api/intune-devices-manageddevice-wipe?view=graph-rest-1.0", note: Request and permission}
+  - {title: "GDPR Article 33", url: "https://gdpr-info.eu/art-33-gdpr/", note: Notification within 72 hours where feasible}
+  - {title: "Prey: lost corporate laptop checklist", url: "https://preyproject.com/resources/lost-corporate-laptop-response-checklist", note: "The common manual approach, aimed at the first 24 hours"}

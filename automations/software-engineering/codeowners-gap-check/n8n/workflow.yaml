@@ -1,0 +1,257 @@
+nodes:
+  - name: Every Monday
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: weeks, triggerAtDay: [1], triggerAtHour: 7}]}}
+  - name: Settings
+    type: set
+    json:
+      repo: acme/shop
+      branch: main
+      codeownersPath: .github/CODEOWNERS
+      sheetId: YOUR_SHEET_ID
+      slackChannel: "#engineering"
+      sensitive: [".github/", "infra/", "src/auth/", "src/payments/", "*.tf"]
+      minTeamMembers: 2
+      bigGap: 10
+      historyDays: 180
+      minCommits: 3
+      minShare: 0.5
+
+  - name: Read head commit
+    section: 2. Read the repository
+    type: httpRequest
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/commits/{{ $('Settings').first().json.branch }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Read file tree
+    type: httpRequest
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/git/trees/{{ $('Read head commit').first().json.sha }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: recursive, value: "1"}]}
+  - name: Read CODEOWNERS
+    type: httpRequest
+    onError: continue
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/contents/{{ $('Settings').first().json.codeownersPath }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: ref, value: "={{ $('Read head commit').first().json.sha }}"}]}
+      sendHeaders: true
+      headerParameters: {parameters: [{name: accept, value: application/vnd.github.raw+json}]}
+  - name: Read broken lines
+    type: httpRequest
+    note: GitHub's own syntax check
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/codeowners/errors"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: ref, value: "={{ $('Read head commit').first().json.sha }}"}]}
+  - name: Read exceptions
+    section: 3. Read what was agreed
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Exceptions}
+  - name: Keep exceptions
+    type: code
+    code: |
+      return [{ json: { exceptions: $input.all().map((i) => i.json).filter((e) => e.path).map((e) => ({ path: String(e.path), until: String(e.until ?? '') })) } }];
+  - name: Read last snapshot
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Gaps}
+  - name: List the teams
+    type: code
+    code: |
+      const rows = $input.all().map((i) => i.json).filter((r) => r.at);
+      const last = rows.map((r) => r.at).sort().at(-1);
+      const text = String($('Read CODEOWNERS').first().json.data ?? '');
+      const lines = text.split('\n').filter((l) => !l.trim().startsWith('#'));
+      const teams = [...new Set(lines.flatMap((l) => l.split(/[ \t]+/)).filter((t) => /^@[^/ ]+\/[^/ ]+$/.test(t)))].sort();
+      return [{ json: { teams, previous: rows.filter((r) => r.at === last).map((r) => r.dir) } }];
+  - {name: "Any teams named?", type: if, when: "$json.teams.length > 0"}
+  - name: One item per team
+    section: 4. Check the owners
+    type: splitOut
+    after: "Any teams named?:true"
+    params: {fieldToSplitOut: teams, options: {}}
+  - name: Fetch team members
+    type: httpRequest
+    onError: continue
+    note: Returns members_count
+    params:
+      url: "=https://api.github.com/orgs/{{ $json.teams.slice(1).split('/')[0] }}/teams/{{ $json.teams.split('/')[1] }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Build input
+    type: code
+    after: ["Any teams named?:false", Fetch team members]
+    code: |
+      const settings = $('Settings').first().json;
+      const tree = $('Read file tree').first().json;
+      const owners = $('Read CODEOWNERS').first().json;
+      const listed = $('List the teams').first().json;
+      const answers = listed.teams.length ? $('Fetch team members').all().map((i) => i.json) : [];
+      const errors = ($('Read broken lines').first().json.errors ?? []).map((e) => ({ line: e.line, kind: e.kind }));
+      const teams = listed.teams.map((name, i) => ({ name, members: answers[i]?.members_count ?? null }));
+      const { sensitive, minTeamMembers, bigGap } = settings;
+      return [{ json: {
+        now: new Date().toISOString(), settings: { sensitive, minTeamMembers, bigGap },
+        files: (tree.tree ?? []).filter((t) => t.type === 'blob').map((t) => t.path), truncated: tree.truncated === true,
+        codeowners: typeof owners.data === 'string' ? owners.data : null, errors, teams,
+        exceptions: $('Keep exceptions').first().json.exceptions, previous: listed.previous,
+      } }];
+  - {name: Measure coverage, section: 5. Measure, type: logic}
+  - name: Route by result
+    type: switch
+    route: "['ok', 'gaps', 'blocked'].indexOf($json.status)"
+    outputs: 3
+
+  - name: Log clean run
+    section: 6. Report
+    type: googleSheets
+    after: "Route by result:0"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", status: ok, coverage: "={{ $json.coverage }}"}, schema: []}
+  - name: Warn check blocked
+    type: slack
+    after: "Route by result:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.report }}"}
+  - name: Post report
+    type: slack
+    after: "Route by result:1"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.report }}"}
+  - name: One item per gap
+    type: splitOut
+    after: "Route by result:1"
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Record snapshot
+    type: googleSheets
+    note: Marks what is new next week
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Gaps}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - name: List open pull requests
+    section: 7. Propose an owner
+    type: httpRequest
+    after: "Route by result:1"
+    always: true
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/pulls"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: state, value: open}, {name: per_page, value: "100"}]}
+  - name: Is there a new proposal to make?
+    type: code
+    code: |
+      const open = $input.all().some((i) => String(i.json.head?.ref ?? '').startsWith('codeowners-gap-'));
+      const target = $('Measure coverage').first().json.target;
+      const since = new Date(Date.parse($('Build input').first().json.now) - $('Settings').first().json.historyDays * 86400000).toISOString();
+      return [{ json: { propose: !open && target !== null, target, since } }];
+  - {name: "Propose?", type: if, when: "$json.propose"}
+  - name: Read recent commits
+    type: httpRequest
+    after: "Propose?:true"
+    always: true
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/commits"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: path, value: "={{ $json.target.dir }}"}, {name: since, value: "={{ $json.since }}"}, {name: per_page, value: "100"}]}
+  - name: Suggest an owner
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const dir = $('Is there a new proposal to make?').first().json.target.dir;
+      const counts = new Map();
+      for (const c of $input.all().map((i) => i.json)) {
+        const login = c.author?.login;
+        if (login && !login.endsWith('[bot]')) counts.set(login, (counts.get(login) ?? 0) + 1);
+      }
+      const total = [...counts.values()].reduce((a, b) => a + b, 0);
+      const [login, n] = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0] ?? [null, 0];
+      const owner = n >= s.minCommits && n / total >= s.minShare ? `@${login}` : null;
+      const current = String($('Read CODEOWNERS').first().json.data).replace(/\n*$/, '\n');
+      const day = $('Build input').first().json.now.slice(0, 10);
+      return [{ json: { owner, dir, commits: n, total, branch: `codeowners-gap-${day}`, content: `${current}/${dir} ${owner}\n` } }];
+  - {name: "Clear owner?", section: 8. Open the pull request, type: if, when: "$json.owner !== null"}
+  - name: Ask for a person to choose
+    type: slack
+    after: "Clear owner?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=No clear owner for {{ $json.dir }}: {{ $json.total }} recent commit(s), at most {{ $json.commits }} by one person. Please add a line to CODEOWNERS."}
+  - name: Approve the new line
+    type: slack
+    after: "Clear owner?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "=Open a pull request adding `/{{ $json.dir }} {{ $json.owner }}` to CODEOWNERS? {{ $json.owner }} wrote {{ $json.commits }} of the last {{ $json.total }} commits there."
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Create tree
+    type: httpRequest
+    after: "Approved?:true"
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/git/trees"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ base_tree: $('Read head commit').first().json.commit.tree.sha, tree: [{ path: $('Settings').first().json.codeownersPath, mode: '100644', type: 'blob', content: $('Suggest an owner').first().json.content }] }) }}"
+  - name: Create commit
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/git/commits"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ message: 'Add owner for ' + $('Suggest an owner').first().json.dir, tree: $json.sha, parents: [$('Read head commit').first().json.sha] }) }}"
+  - name: Create branch
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/git/refs"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ref: 'refs/heads/' + $('Suggest an owner').first().json.branch, sha: $json.sha }) }}"
+  - name: Open pull request
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/pulls"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ title: 'Add CODEOWNERS entry for ' + $('Suggest an owner').first().json.dir, head: $('Suggest an owner').first().json.branch, base: $('Settings').first().json.branch, body: 'This area had no owner. ' + $('Suggest an owner').first().json.owner + ' wrote most of its recent commits. Change the owner here if that is wrong.' }) }}"
+  - name: Log declined proposal
+    type: googleSheets
+    after: "Approved?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", status: declined, detail: "={{ $('Suggest an owner').first().json.dir }}"}, schema: []}

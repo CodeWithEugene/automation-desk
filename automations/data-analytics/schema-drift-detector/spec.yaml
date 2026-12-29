@@ -1,0 +1,65 @@
+title: Database schema drift detector with consumer impact
+summary: Compares the live database schema with an accepted baseline every hour, grades each change by who reads the column, accepts harmless ones, and opens an issue for the rest.
+effort: M
+tags: [postgres, schema-drift, data-contracts, github]
+problem: >
+  Someone renames a column or shortens a type in an application database. Nothing fails at once. The export,
+  the dashboard and the nightly sync that read it break later, or quietly load nulls, and the person who
+  finds out is the one reading the report. A raw diff of two schemas does not say which change matters.
+who: [Data engineers, Analytics teams that read application databases, Backend teams with downstream consumers]
+bottlenecks:
+  - {before: A broken dashboard is the first sign of a change, after: The change is reported within the hour with the readers it affects}
+  - {before: "Every difference looks equally alarming, so alerts get muted", after: Widenings and optional columns are accepted and noted; only risky and breaking changes open issues}
+  - {before: The same difference is reported on every run, after: "One issue per change, a daily reminder, and a comment when it is reverted"}
+  - {before: A lost permission looks like every table was dropped, after: The check says it cannot see and leaves the baseline alone}
+trigger: {type: schedule, detail: Every hour.}
+inputs:
+  - {name: live, type: "array of {table, columns}", source: information_schema, required: true, notes: "Columns carry name, type, nullable, position and hasDefault"}
+  - {name: baseline, type: "array of {table, columns}", source: schema_baseline table, required: true, notes: Empty on the first run}
+  - {name: drift, type: array, source: schema_drift table, required: false, notes: Findings that are still open or deliberately kept}
+  - {name: consumers, type: "array of {table, column, consumer, owner}", source: Consumers tab, required: false, notes: "Column * means the whole table"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "remindHours, maxMissingPct"}
+  - {name: now, type: text, source: Clock, required: true}
+outputs:
+  - {name: status, type: "blind, first-run, unchanged or drift", destination: Routing and audit}
+  - {name: findings, type: array, destination: "GitHub issues and Slack"}
+  - {name: autoAccept, type: array, destination: schema_baseline table}
+  - {name: reminders and resolved, type: array, destination: "Slack and GitHub"}
+  - {name: blocking, type: array, destination: Approval, notes: Tables whose new shape a person must accept}
+steps:
+  - {name: Hourly schedule, kind: trigger, detail: Starts the check., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read schema and history, kind: fetch, detail: "Reads columns, the accepted baseline, open findings and the consumer list.", make: "PostgreSQL, Google Sheets", zapier: "PostgreSQL, Google Sheets"}
+  - {name: Compare and grade, kind: logic, detail: "Finds removed, renamed, retyped and added columns and grades them by who reads them.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Accept safe changes, kind: store, detail: Saves the new baseline for tables with only harmless changes., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Report drift, kind: action, detail: Opens an issue per table and tells the owners., make: "GitHub, Slack", zapier: "GitHub, Slack"}
+  - {name: Follow up, kind: action, detail: "Reminds about open findings and comments on reverted ones.", make: "GitHub, Slack", zapier: "GitHub, Slack"}
+  - {name: Accept the new baseline, kind: human, detail: A person confirms that readers are ready., make: Slack, zapier: Slack}
+  - {name: Audit, kind: store, detail: Logs every check with its result., make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "A removed or renamed column, a dropped table, or a type change that can lose or reinterpret values is breaking."
+  - "A rename is assumed when a column disappears and a new one has the same type in the same position."
+  - "Wider integers, float4 to float8, longer or unbounded text, and numeric changes that keep both whole and decimal digits are safe."
+  - "Nullability changes, and new required columns without a default, are risky."
+  - "A breaking change to a column that no listed consumer reads becomes risky, only when the table has a consumer list."
+  - "A table with only safe changes, and every new table, is accepted automatically. Any other table waits for a person."
+  - "An open finding is reminded after 24 hours. If a person refuses the new baseline, there are no reminders."
+  - "If nothing is visible, or at least two tables and more than 30% of known tables are missing, the check stops without touching the baseline."
+failure_modes:
+  - {what: The connection loses a privilege on one table, handling: "information_schema hides it, so it is reported as dropped. Grant the checking role the same access every time"}
+  - {what: A column is renamed and moved or retyped at once, handling: It shows as one removal and one addition}
+  - {what: GitHub fails after the baseline step, handling: The finding is not recorded and the next run reports it again}
+  - {what: Nobody answers the approval, handling: The run waits and the baseline keeps the old shape. Later runs remind instead of opening more issues}
+idempotency: A finding is keyed by table and exact set of changes. The same drift opens one issue. Baseline writes are upserts.
+security: Reads only column metadata, never row data. Use a read-only role for the source and a separate one for the three state tables.
+limits: Watches columns and types, not constraints, indexes, views, functions or the meaning of values. Consumers are only as complete as the list you keep. In the Python and Rust versions the run stops at the approval question after the findings are recorded, so rerunning with --approve does not accept them; update schema_baseline by hand, or use the n8n version, which waits for the answer.
+metrics: [Changes caught before a consumer failed, Hours from change to issue, Findings reverted versus accepted, Share of findings with no listed consumer]
+setup:
+  - "Create the tables: schema_baseline(table_name text primary key, columns jsonb, accepted_at timestamptz), schema_drift(fingerprint text primary key, table_name text, issue_number int, status text, last_notified_at timestamptz), schema_checks(checked_at timestamptz, status text, summary text)."
+  - "Create a sheet with a Consumers tab: table, column, consumer, owner. Write tables as schema.table."
+  - "Set the schemas, repository, sheet ID and Slack channel in Settings, and connect Postgres, Google Sheets, GitHub and Slack."
+  - Run it once to save the baseline.
+sources:
+  - {title: "PostgreSQL information_schema.columns", url: "https://www.postgresql.org/docs/current/infoschema-columns.html", note: "The fields read, and the rule that only accessible columns are shown"}
+  - {title: "Airbyte: schema change management", url: "https://docs.airbyte.com/platform/using-airbyte/schema-change-management", note: How a data movement tool separates breaking from other changes and offers approval}
+  - {title: "GitHub REST API: create an issue", url: "https://docs.github.com/en/rest/issues/issues", note: The request that opens a finding and the number and link it returns}
+  - {title: "GitHub REST API: issue comments", url: "https://docs.github.com/en/rest/issues/comments", note: The comment added when a change is reverted or replaced}

@@ -1,0 +1,1415 @@
+{
+  "name": "CSV import validator with row quarantine",
+  "nodes": [
+    {
+      "id": "d4ca6f3e-e4e8-5b89-a519-4c279fbaeb5b",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## CSV import validator with row quarantine\nChecks an uploaded CSV against a column contract before it touches the database, loads the good rows, holds back the bad ones with line numbers, and asks the data owner when the file looks wrong as a whole.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables: csv_imports(file_id text, dataset text, md5 text, file_name text, status text, total_rows int, loaded_rows int, reasons text, created_at timestamptz) and imported_records(dataset text, record_key text, data jsonb, file_id text, primary key (dataset, record_key)).\n2. Create a sheet with a Contracts tab: dataset, column, aliases, type, required, unique, allowed, min, max. Types are text, email, integer, decimal, date and phone. Separate lists with |. Add a Rejected tab: fileId, fileName, line, column, value, problem.\n3. Put the sheet ID and Slack channel in Settings and connect Google Drive, Google Sheets, Postgres, Slack and Gmail.\n4. Set a secret on the webhook and have your upload step call it.\n5. Build a view over imported_records that casts the JSON fields into the columns your reports need.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 553
+      }
+    },
+    {
+      "id": "0bcaaf06-7b73-51f5-a73a-e2614e6fd742",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive the file",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "83b860bc-0cde-5c65-a48d-d31487c4668d",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Skip content already loaded",
+        "width": 700,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "9964ba43-7f39-5701-bf2c-79e8cf12dc3d",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Gather rules and data",
+        "width": 940,
+        "height": 690,
+        "color": 4
+      }
+    },
+    {
+      "id": "c8198a76-5b27-5506-93f5-2dc8fcf4597d",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "8a54df86-b609-5449-9881-98e1198924db",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Approve a doubtful load",
+        "width": 700,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "ef706335-ebff-5226-9e41-a8a8dfc45fdc",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4550,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Load and report",
+        "width": 940,
+        "height": 890,
+        "color": 7
+      }
+    },
+    {
+      "id": "ca99b54d-e95c-522e-9a96-946b9591cd5d",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5570,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Reject the file",
+        "width": 220,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "cdfe8f1c-a078-59e0-8e12-c3a0c63d032d",
+      "name": "Section 8",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5870,
+        -100
+      ],
+      "parameters": {
+        "content": "## 8. Quarantine bad rows",
+        "width": 460,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "5a2f4a10-911a-561b-ba3e-e8f2ed6ccb5b",
+      "name": "Upload webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "csv-import",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "webhookId": "8b7b334e-8c5d-5520-adb2-bc3d936ce920",
+      "notes": "Body: fileId, dataset, uploader",
+      "notesInFlow": true
+    },
+    {
+      "id": "78d18dc7-0498-5f8a-aa76-47ce19162e65",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"driveApi\": \"https://www.googleapis.com/drive/v3\",\n  \"slackChannel\": \"#data-imports\",\n  \"maxBytes\": 5000000,\n  \"maxRows\": 50000,\n  \"maxBadPct\": 10,\n  \"rejectBadPct\": 40,\n  \"sizeDropPct\": 50\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "2e149243-72c0-5228-bd89-8cd7eba92a9c",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const body = $('Upload webhook').first().json.body;\nconst fileId = String(body.fileId);\nif (!/^[A-Za-z0-9_-]{5,100}$/.test(fileId)) throw new Error('fileId is not a Drive file ID');\nreturn [{ json: { now: new Date().toISOString(), fileId, dataset: String(body.dataset), uploader: String(body.uploader) } }];"
+      }
+    },
+    {
+      "id": "51d1c266-339c-537d-93de-79684da361b9",
+      "name": "Get file details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.driveApi }}/files/{{ $json.fileId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "id,name,md5Checksum,size"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Name, size and content hash",
+      "notesInFlow": true
+    },
+    {
+      "id": "cdc39fb9-7bff-524e-bd90-c61a6f33d0dc",
+      "name": "Small enough?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0f907b8c-1103-5d42-a628-574933a6c62d",
+              "leftValue": "={{ Number($json.size) <= $('Settings').first().json.maxBytes }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b6c1898d-5567-5b8d-9705-7fc83f2fe6d9",
+      "name": "Refuse large file",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Check request').first().json.uploader }}",
+        "subject": "=Not imported: {{ $json.name }}",
+        "emailType": "text",
+        "message": "The file is larger than the import limit. Split it into smaller files and upload them again."
+      }
+    },
+    {
+      "id": "d5e606e4-6006-52e5-abe7-d42d1644a471",
+      "name": "Find earlier import",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT status, file_name FROM csv_imports WHERE dataset = $1 AND md5 = $2 AND status = 'loaded' LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "54ae9f0c-af1a-5b3a-89c6-2afa316ad2e7",
+      "name": "New content?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1adf041d-168c-5f6b-a8fa-af8f64b07553",
+              "leftValue": "={{ !$('Find earlier import').all().some((i) => i.json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4f48ffbc-bc4a-5ba5-ba31-7cea3e2b0af0",
+      "name": "Record duplicate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO csv_imports (file_id, dataset, md5, file_name, status, total_rows, loaded_rows, reasons, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING file_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'duplicate', 0, 0, 'Same content was already loaded', $('Check request').first().json.now] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "a9009dbc-0c25-584b-867d-5ef107d34534",
+      "name": "Tell uploader duplicate",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Check request').first().json.uploader }}",
+        "subject": "=Already imported: {{ $('Get file details').first().json.name }}",
+        "emailType": "text",
+        "message": "=A file with exactly this content was already loaded into {{ $('Check request').first().json.dataset }}. Nothing was changed."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "f522f10c-8bc6-5172-a2b4-2e36d9fd8ed7",
+      "name": "Read contract",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Contracts"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "762db4f2-e6c0-57bb-9d64-4c7383469d38",
+      "name": "Read recent sizes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2280,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT total_rows::int AS total_rows FROM csv_imports WHERE dataset = $1 AND status = 'loaded' ORDER BY created_at DESC LIMIT 5",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.dataset] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "Spots a cut-off export",
+      "notesInFlow": true
+    },
+    {
+      "id": "3da8bfdb-e1e9-566b-af4a-d0e1380a5ff8",
+      "name": "Download file",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2280,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.driveApi }}/files/{{ $('Check request').first().json.fileId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "alt",
+              "value": "media"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "c72c2d34-eb80-5e3a-ae55-b742e1b08ad5",
+      "name": "Find existing keys",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2520,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_key FROM imported_records WHERE dataset = $1 AND strpos(lower($2), split_part(record_key, '|', 1)) > 0",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.dataset, $('Download file').first().json.data] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "Only keys that appear in the file",
+      "notesInFlow": true
+    },
+    {
+      "id": "4ae810b7-7bdc-5f8d-ae99-0a09e9d10367",
+      "name": "Wait for rules and data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "714bb219-48bb-5068-8e39-c94fb91e2cf6",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const request = $('Check request').first().json;\nconst info = $('Get file details').first().json;\nconst settings = $('Settings').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst yes = (v) => String(v).trim().toLowerCase() === 'yes';\nconst number = (v) => (v === '' || v === null || v === undefined ? null : Number(v));\nconst split = (v) => String(v).split('|').map((s) => s.trim()).filter(Boolean);\nreturn [{ json: {\n  now: request.now,\n  file: { id: request.fileId, name: info.name, md5: info.md5Checksum, dataset: request.dataset, uploader: request.uploader },\n  text: $('Download file').first().json.data,\n  contract: all('Read contract').filter((c) => c.dataset === request.dataset).map((c) => ({ column: c.column, aliases: split(c.aliases), type: c.type, required: yes(c.required), unique: yes(c.unique), allowed: split(c.allowed), min: number(c.min), max: number(c.max) })),\n  existingKeys: all('Find existing keys').map((r) => r.record_key).filter(Boolean),\n  previousRows: all('Read recent sizes').map((r) => r.total_rows).filter((n) => n !== undefined && n !== null),\n  settings: { maxRows: settings.maxRows, maxBadPct: settings.maxBadPct, rejectBadPct: settings.rejectBadPct, sizeDropPct: settings.sizeDropPct },\n} }];"
+      }
+    },
+    {
+      "id": "7754d50c-0cc3-5bee-a850-45b8aa50c0ea",
+      "name": "Check file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst normalise = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');\n\n// Comma, semicolon or tab: whichever appears most often outside quotes in the header line.\nfunction delimiterOf(text) {\n  const counts = { ',': 0, ';': 0, '\\t': 0 };\n  let quoted = false;\n  for (const c of text) {\n    if (c === '\"') quoted = !quoted;\n    else if (!quoted && (c === '\\n' || c === '\\r')) break;\n    else if (!quoted && c in counts) counts[c] += 1;\n  }\n  return [',', ';', '\\t'].reduce((best, d) => (counts[d] > counts[best] ? d : best), ',');\n}\n\n// RFC 4180: quoted fields may hold delimiters, line breaks and doubled quotes.\nfunction parse(text, delimiter) {\n  const records = [];\n  let record = [], field = '', quoted = false;\n  for (let i = 0; i < text.length; i += 1) {\n    const c = text[i];\n    if (quoted) {\n      if (c !== '\"') field += c;\n      else if (text[i + 1] === '\"') { field += '\"'; i += 1; } else quoted = false;\n    } else if (c === '\"' && field === '') quoted = true;\n    else if (c === delimiter) { record.push(field); field = ''; }\n    else if (c === '\\n' || c === '\\r') {\n      if (c === '\\r' && text[i + 1] === '\\n') i += 1;\n      record.push(field); records.push(record); record = []; field = '';\n    } else field += c;\n  }\n  if (field !== '' || record.length) { record.push(field); records.push(record); }\n  return { records, unterminated: quoted };\n}\n\nfunction realDate(v) {\n  const m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(v);\n  if (!m) return false;\n  const [y, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];\n  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;\n  return month >= 1 && month <= 12 && day >= 1 && day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];\n}\n\n// Returns { value } or { problem }.\nfunction check(column, raw, delimiter) {\n  const v = raw.trim();\n  if (v === '') return column.required ? { problem: 'is required' } : { value: null };\n  if (column.type === 'integer' || column.type === 'decimal') {\n    // Semicolon files usually come from locales that write 12,5.\n    const text = column.type === 'decimal' && delimiter === ';' ? v.replace(/^(-?[0-9]+),([0-9]+)$/, '$1.$2') : v;\n    const shape = column.type === 'integer' ? /^-?[0-9]{1,15}$/ : /^-?[0-9]{1,12}(\\.[0-9]{1,6})?$/;\n    if (!shape.test(text)) return { problem: column.type === 'integer' ? 'is not a whole number' : 'is not a plain number' };\n    const n = Number(text);\n    if (column.min !== null && n < column.min) return { problem: `is below the minimum ${column.min}` };\n    if (column.max !== null && n > column.max) return { problem: `is above the maximum ${column.max}` };\n    return { value: n };\n  }\n  if (column.type === 'date') return realDate(v) ? { value: v } : { problem: 'is not a real date written YYYY-MM-DD' };\n  if (column.type === 'phone') return /^\\+?[0-9 ()-]{7,20}$/.test(v) ? { value: v } : { problem: 'is not a phone number' };\n  if (column.allowed.length) {\n    const hit = column.allowed.find((a) => a.toLowerCase() === v.toLowerCase());\n    return hit === undefined ? { problem: `is not one of ${column.allowed.join(', ')}` } : { value: hit };\n  }\n  if (/^[=+\\-@]/.test(v)) return { problem: 'starts like a spreadsheet formula' };\n  if (column.type === 'email') return /^[^@ ]+@[^@ ]+\\.[^@ ]+$/.test(v) ? { value: v.toLowerCase() } : { problem: 'is not an email address' };\n  return { value: v };\n}\n\nfunction mapHeader(header, contract) {\n  const map = [], errors = [], ignored = [], used = new Set();\n  header.forEach((name, i) => {\n    const key = normalise(name);\n    const column = contract.find((c) => [c.column, ...c.aliases].some((a) => normalise(a) === key));\n    if (!column) { if (key) ignored.push(name.trim()); return; }\n    if (used.has(column.column)) errors.push(`two headers map to ${column.column}`);\n    used.add(column.column);\n    map.push({ i, column });\n  });\n  for (const c of contract) if ((c.required || c.unique) && !used.has(c.column)) errors.push(`required column ${c.column} is missing`);\n  return { map, errors, ignored };\n}\n\nfunction median(values) {\n  const s = [...values].sort((a, b) => a - b);\n  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;\n}\n\nmodule.exports = function run({ file, text, contract, existingKeys, previousRows, settings }) {\n  const clean = text.replace(/^\\uFEFF/, '');\n  const fileErrors = [];\n  const delimiter = delimiterOf(clean);\n  if (clean.includes('\\uFFFD')) fileErrors.push('the file is not valid UTF-8');\n  const { records, unterminated } = parse(clean, delimiter);\n  if (unterminated) fileErrors.push('a quoted field is never closed');\n  if (!contract.length) fileErrors.push(`there is no contract for dataset ${file.dataset}`);\n  const header = records[0] ?? [];\n  const { map, errors, ignored } = mapHeader(header, contract);\n  if (contract.length) fileErrors.push(...errors);\n  const body = records.slice(1).map((fields, i) => ({ fields, line: i + 2 })).filter((r) => r.fields.some((f) => f.trim() !== ''));\n  if (!body.length) fileErrors.push('the file has no data rows');\n  if (body.length > settings.maxRows) fileErrors.push(`the file has ${body.length} rows, the limit is ${settings.maxRows}`);\n\n  const rejected = [], parsed = [];\n  if (!fileErrors.length) {\n    const keys = contract.filter((c) => c.unique).map((c) => c.column);\n    for (const { fields, line } of body) {\n      if (fields.length !== header.length) { rejected.push({ line, column: '', value: '', problem: `has ${fields.length} fields, the header has ${header.length}` }); continue; }\n      const data = {}, problems = [];\n      for (const { i, column } of map) {\n        const result = check(column, fields[i], delimiter);\n        if (result.problem) problems.push({ line, column: column.column, value: fields[i].slice(0, 80), problem: result.problem });\n        else data[column.column] = result.value;\n      }\n      if (problems.length) rejected.push(...problems);\n      else parsed.push({ line, data, key: keys.length ? keys.map((k) => String(data[k]).toLowerCase()).join('|') : `${file.id}:${line}` });\n    }\n  }\n\n  // Exact copies keep the first one. Copies that disagree are all held back: nobody can know which is right.\n  const groups = new Map();\n  for (const row of parsed) groups.set(row.key, [...(groups.get(row.key) ?? []), row]);\n  const known = new Set(existingKeys.map((k) => k.toLowerCase()));\n  const rows = [];\n  for (const [key, copies] of groups) {\n    const signature = (r) => map.map(({ column }) => JSON.stringify(r.data[column.column])).join(',');\n    const same = copies.every((r) => signature(r) === signature(copies[0]));\n    copies.forEach((r, i) => {\n      const problem = known.has(key) ? 'is already in the table' : !same ? 'repeats a key with different values' : i > 0 ? `repeats line ${copies[0].line}` : null;\n      if (problem) rejected.push({ line: r.line, column: 'key', value: key.slice(0, 80), problem });\n      else rows.push({ key, data: r.data });\n    });\n  }\n  rejected.sort((a, b) => a.line - b.line);\n\n  const totalRows = body.length;\n  const badRows = fileErrors.length ? totalRows : new Set(rejected.map((r) => r.line)).size;\n  const badPct = totalRows ? round((badRows / totalRows) * 100) : 0;\n  const reasons = [...fileErrors];\n  let status = 'clean';\n  if (fileErrors.length) status = 'reject';\n  else if (!rows.length) { status = 'reject'; reasons.push('no row passed the checks'); }\n  else if (badPct > settings.rejectBadPct) { status = 'reject'; reasons.push(`${badPct}% of rows failed, above ${settings.rejectBadPct}%`); }\n  else {\n    if (badPct > settings.maxBadPct) reasons.push(`${badPct}% of rows failed, above ${settings.maxBadPct}%`);\n    if (previousRows.length >= 3) {\n      const usual = median(previousRows);\n      if (totalRows < usual * (1 - settings.sizeDropPct / 100)) reasons.push(`${totalRows} rows against a usual ${usual}: the export may be cut off`);\n    }\n    status = reasons.length ? 'approve' : badRows ? 'partial' : 'clean';\n  }\n  const accepted = status === 'reject' ? [] : rows;\n  const counts = `${totalRows} row(s), ${accepted.length} ready to load, ${badRows} held back`;\n  const lines = rejected.slice(0, 20).map((r) => `Line ${r.line}${r.column ? ` ${r.column}` : ''}: ${r.problem}${r.value ? ` (${r.value})` : ''}`);\n  if (rejected.length > 20) lines.push(`and ${rejected.length - 20} more, listed in the Rejected sheet`);\n  return {\n    status,\n    route: status === 'reject' ? 'reject' : status === 'approve' ? 'approve' : 'load',\n    totalRows, badRows, badPct, reasons, rows: accepted,\n    rejected: rejected.map((r) => ({ fileId: file.id, fileName: file.name, ...r })),\n    ignoredColumns: ignored,\n    message: `${file.name} (${file.dataset}): ${counts}.`,\n    report: [...reasons.map((r) => `- ${r}`), ...lines].join('\\n'),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "1f65515a-e2c1-5c8d-92ef-1d0e55679fc8",
+      "name": "Route by outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['load', 'approve', 'reject'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "511f4405-d0d1-5ba6-9e74-18972d92fb11",
+      "name": "Ask data owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.message }}\n\n{{ $json.report }}\n\nLoad the good rows?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "e3677edf-57c7-5022-81a6-a3dee4b62435",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ad38d638-0bed-50e5-804c-d909a2d00938",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a0b1968c-47da-5f1f-8f18-bea518730bc4",
+      "name": "Record refusal",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO csv_imports (file_id, dataset, md5, file_name, status, total_rows, loaded_rows, reasons, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING file_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'refused', $('Check file').first().json.totalRows, 0, $('Check file').first().json.reasons.join('; '), $('Check request').first().json.now] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "0f9439e8-7de8-55ca-ac4c-ef2f96012763",
+      "name": "Email refusal",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4320,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Check request').first().json.uploader }}",
+        "subject": "=Not imported: {{ $('Get file details').first().json.name }}",
+        "emailType": "text",
+        "message": "={{ $('Check file').first().json.message }}\nThe data owner declined the load.\n\n{{ $('Check file').first().json.report }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "e26315c3-1ab0-5161-9e21-c68c7cb65a88",
+      "name": "Load rows",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO imported_records (dataset, record_key, data, file_id) SELECT $1, r->>'key', r->'data', $2 FROM jsonb_array_elements($3::jsonb) AS r ON CONFLICT (dataset, record_key) DO NOTHING RETURNING record_key) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.dataset, $('Check request').first().json.fileId, JSON.stringify($('Check file').first().json.rows)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "One statement, existing keys are left alone",
+      "notesInFlow": true
+    },
+    {
+      "id": "610f7a05-bb1b-5bb5-9da8-d3025be45414",
+      "name": "Count inserted",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const out = $('Check file').first().json;\nreturn [{ json: { inserted: $input.all().filter((i) => i.json.record_key !== undefined && i.json.record_key !== null).length, expected: out.rows.length, rejected: out.rejected } }];"
+      }
+    },
+    {
+      "id": "214b8be1-4a09-51a8-a624-9ae15aec3473",
+      "name": "Record import",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO csv_imports (file_id, dataset, md5, file_name, status, total_rows, loaded_rows, reasons, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING file_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'loaded', $('Check file').first().json.totalRows, $json.inserted, $('Check file').first().json.reasons.join('; '), $('Check request').first().json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "e8f4ae5a-8629-5ca5-8e80-2935d2ae9054",
+      "name": "Count mismatch?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5100,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb5d13f3-3d8d-5a2e-bdec-7f0e3d7e200d",
+              "leftValue": "={{ $json.inserted !== $json.expected }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1f841159-86de-5eae-b0f2-62a641dfbe44",
+      "name": "Alert count mismatch",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5340,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: {{ $('Get file details').first().json.name }}: {{ $json.expected }} rows were sent to {{ $('Check request').first().json.dataset }} but {{ $json.inserted }} were inserted. Another load may have added the same keys."
+      }
+    },
+    {
+      "id": "ec99a5d2-a1b6-5a79-be42-f81426c4386e",
+      "name": "Post summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5100,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $('Check file').first().json.message }} Inserted {{ $json.inserted }}."
+      }
+    },
+    {
+      "id": "b9f01023-7449-57d7-adf1-c7ca85a3c5d6",
+      "name": "Email import report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5100,
+        600
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Check request').first().json.uploader }}",
+        "subject": "=Imported: {{ $('Get file details').first().json.name }}",
+        "emailType": "text",
+        "message": "={{ $('Check file').first().json.message }}\nInserted {{ $json.inserted }} row(s) into {{ $('Check request').first().json.dataset }}.{{ $json.rejected.length ? '\\n\\nRows held back. Fix them and upload only those rows:\\n' + $('Check file').first().json.report : '' }}"
+      }
+    },
+    {
+      "id": "a1b07343-bb7d-51d2-9f1c-aa6896605255",
+      "name": "Record rejection",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5640,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO csv_imports (file_id, dataset, md5, file_name, status, total_rows, loaded_rows, reasons, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING file_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'rejected', $json.totalRows, 0, $json.reasons.join('; '), $('Check request').first().json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "c026bef3-1321-5ef0-bc02-350a2623535b",
+      "name": "Email rejection",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5640,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Check request').first().json.uploader }}",
+        "subject": "=Not imported: {{ $('Get file details').first().json.name }}",
+        "emailType": "text",
+        "message": "={{ $json.message }}\nNothing was loaded.\n\n{{ $json.report }}"
+      }
+    },
+    {
+      "id": "8805b9b0-c26b-5a6f-972d-c2a5bc2ebd8a",
+      "name": "One row per problem",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5940,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rejected",
+        "options": {}
+      }
+    },
+    {
+      "id": "65e8d7b9-a97e-5099-a4a9-d71fb388dd11",
+      "name": "Append rejected rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6180,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Rejected"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Upload webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Get file details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get file details": {
+      "main": [
+        [
+          {
+            "node": "Small enough?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Small enough?": {
+      "main": [
+        [
+          {
+            "node": "Find earlier import",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refuse large file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find earlier import": {
+      "main": [
+        [
+          {
+            "node": "New content?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New content?": {
+      "main": [
+        [
+          {
+            "node": "Read contract",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read recent sizes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record duplicate",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell uploader duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Find existing keys",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read contract": {
+      "main": [
+        [
+          {
+            "node": "Wait for rules and data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recent sizes": {
+      "main": [
+        [
+          {
+            "node": "Wait for rules and data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Find existing keys": {
+      "main": [
+        [
+          {
+            "node": "Wait for rules and data",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for rules and data": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Check file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check file": {
+      "main": [
+        [
+          {
+            "node": "Route by outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by outcome": {
+      "main": [
+        [
+          {
+            "node": "Load rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask data owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record rejection",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email rejection",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One row per problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask data owner": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Load rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record refusal",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load rows": {
+      "main": [
+        [
+          {
+            "node": "Count inserted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count inserted": {
+      "main": [
+        [
+          {
+            "node": "Record import",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Count mismatch?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post summary",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email import report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One row per problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count mismatch?": {
+      "main": [
+        [
+          {
+            "node": "Alert count mismatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per problem": {
+      "main": [
+        [
+          {
+            "node": "Append rejected rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Upload webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "fileId": "1AbCdEfGhIj",
+            "dataset": "contacts",
+            "uploader": "ops@example.com"
+          }
+        }
+      }
+    ],
+    "Get file details": [
+      {
+        "json": {
+          "id": "1AbCdEfGhIj",
+          "name": "contacts.csv",
+          "md5Checksum": "9e107d9d372bb6826bd81d3542a419d6",
+          "size": "640"
+        }
+      }
+    ],
+    "Refuse large file": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Find earlier import": [],
+    "Record duplicate": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell uploader duplicate": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read contract": [
+      {
+        "json": {
+          "dataset": "contacts",
+          "column": "email",
+          "aliases": "e-mail|email address",
+          "type": "email",
+          "required": "yes",
+          "unique": "yes",
+          "allowed": "",
+          "min": "",
+          "max": ""
+        }
+      },
+      {
+        "json": {
+          "dataset": "contacts",
+          "column": "name",
+          "aliases": "full name",
+          "type": "text",
+          "required": "yes",
+          "unique": "no",
+          "allowed": "",
+          "min": "",
+          "max": ""
+        }
+      },
+      {
+        "json": {
+          "dataset": "contacts",
+          "column": "signup_date",
+          "aliases": "signup date",
+          "type": "date",
+          "required": "yes",
+          "unique": "no",
+          "allowed": "",
+          "min": "",
+          "max": ""
+        }
+      },
+      {
+        "json": {
+          "dataset": "contacts",
+          "column": "plan",
+          "aliases": "",
+          "type": "text",
+          "required": "yes",
+          "unique": "no",
+          "allowed": "free|pro|team",
+          "min": "",
+          "max": ""
+        }
+      },
+      {
+        "json": {
+          "dataset": "contacts",
+          "column": "seats",
+          "aliases": "",
+          "type": "integer",
+          "required": "no",
+          "unique": "no",
+          "allowed": "",
+          "min": 1,
+          "max": 500
+        }
+      }
+    ],
+    "Read recent sizes": [
+      {
+        "json": {
+          "total_rows": 12
+        }
+      },
+      {
+        "json": {
+          "total_rows": 11
+        }
+      },
+      {
+        "json": {
+          "total_rows": 13
+        }
+      }
+    ],
+    "Download file": [
+      {
+        "json": {
+          "data": "﻿Email,Full Name,Signup Date,Plan,Seats\nuser1@example.com,User 1,2026-12-01,pro,2\nuser2@example.com,User 2,2026-12-01,pro,2\nuser3@example.com,User 3,2026-12-01,pro,2\nuser4@example.com,User 4,2026-12-01,pro,2\nuser5@example.com,User 5,2026-12-01,pro,2\nuser6@example.com,User 6,2026-12-01,pro,2\nuser7@example.com,User 7,2026-12-01,pro,2\nuser8@example.com,User 8,2026-12-01,pro,2\nuser9@example.com,\"Ng, Dee\",2026-12-02,PRO,4\nuser10@example.com,User 10,01/12/2026,pro,2\nuser11@example.com,User 11,2026-12-01,pro,2\nuser12@example.com,User 12,2026-12-01,pro,2\n"
+        }
+      }
+    ],
+    "Find existing keys": [],
+    "Ask data owner": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Record refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Load rows": [
+      {
+        "json": {
+          "record_key": "user1@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user2@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user3@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user4@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user5@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user6@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user7@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user8@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user9@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user11@example.com"
+        }
+      },
+      {
+        "json": {
+          "record_key": "user12@example.com"
+        }
+      }
+    ],
+    "Record import": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Alert count mismatch": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email import report": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record rejection": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email rejection": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Append rejected rows": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

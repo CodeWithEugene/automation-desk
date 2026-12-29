@@ -1,0 +1,63 @@
+title: CI failure classifier
+summary: Reads each failed GitLab pipeline, says whether every job failed because of the code, the runner, memory or a dependency, retries only what a retry can fix, and tells the right people.
+effort: M
+tags: [ci, gitlab, flaky-tests, claude, devops]
+problem: >
+  A red pipeline could mean a broken test, a runner that died, a full disk or a registry that hiccuped. Developers open the log,
+  scroll to the end, and often just press retry. Retrying a real bug wastes a runner and teaches the team to ignore red builds.
+  Not retrying a runner fault blocks a merge for no reason.
+who: [Developers, CI platform engineers, Release managers]
+bottlenecks:
+  - {before: Every failure is read by hand, after: "Known causes are recognised from GitLab's failure reason and the log, with the line as evidence"}
+  - {before: People retry blindly, after: "Only infrastructure faults and proven flaky jobs are retried, a limited number of times"}
+  - {before: Ten developers debug the same broken main branch, after: A failure already on the default branch is labelled as inherited}
+trigger: {type: webhook, detail: GitLab pipeline events. Failed pipelines are classified and successful ones are used to learn which retries worked.}
+inputs:
+  - {name: jobs, type: "array of {id, name, reason, attempts, logRead, hits, tail}", source: GitLab jobs and job logs, required: true, notes: "hits holds the first log line matching each kind of signature"}
+  - {name: history, type: "array of {at, kind, pipelineId, jobId, job, ref, signature}", source: Failures tab, required: true}
+  - {name: answer, type: "{jobs} or {error} or null", source: Claude, required: false}
+  - {name: project and pipeline, type: objects, source: Webhook, required: true}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: results, type: array, destination: Routing, notes: "Class, evidence and action for each job"}
+  - {name: retries, type: array, destination: GitLab}
+  - {name: comment, type: text, destination: Merge request note}
+  - {name: platformAlert and teamAlert, type: text, destination: Slack}
+steps:
+  - {name: Receive the pipeline, kind: trigger, detail: "Separates failed, successful and other events.", make: Webhook, zapier: GitLab trigger}
+  - {name: Collect jobs and logs, kind: fetch, detail: "Lists jobs with earlier attempts and reads the log of each failed one.", make: GitLab, zapier: GitLab}
+  - {name: Recognise signatures, kind: logic, detail: Looks for known error lines in the last 200 lines., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Read unrecognised logs, kind: ai, detail: Claude classifies logs that no rule matches and quotes a line., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Decide, kind: decision, detail: "Retry, leave to the author, raise with the platform team or mark as inherited.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Act, kind: action, detail: "Retries jobs, comments on the merge request and posts alerts.", make: "GitLab and Slack", zapier: "GitLab and Slack"}
+  - {name: Remember, kind: store, detail: "Records each failure, and records a recovery when a retried job passes.", make: Google Sheets, zapier: Google Sheets}
+ai:
+  role: Claude reads the end of logs that no rule matches and names a cause with a quoted line.
+  guardrail: The quote must be in that log and the class must be one of the allowed values. A model answer never causes a retry. A refusal or failure leaves the job unknown, for a person.
+decision_rules:
+  - "GitLab failure reasons for runner, scheduler and stuck jobs are infrastructure."
+  - "Otherwise the log decides, in this order: code, memory, infrastructure, dependency. A timeout with no signature is a timeout."
+  - "The same job and error on the default branch in the last 24 hours is inherited: no retry."
+  - "The same infrastructure error in 3 pipelines within 30 minutes is an incident: no retries, one alert."
+  - "An infrastructure failure is retried until the job has been retried twice, then raised with the platform team."
+  - "A code failure on a job that recovered on retry 2 times in 14 days is retried once."
+  - "Memory and timeout failures go to the platform team. Code, dependency and unknown failures go to the author, or to the team if there is no merge request."
+  - "A job already recorded is not handled again."
+failure_modes:
+  - {what: A log cannot be read, handling: The job is unknown and goes to a person}
+  - {what: A test prints a network error on purpose, handling: "Code signatures are checked first, so an assertion in the same log wins"}
+  - {what: Two webhooks for one pipeline arrive together, handling: "Both may act before either writes. GitLab refuses a second retry of the same job. The run goes on; a refusal for another reason, such as token rights, looks the same, so check the execution if a job was not retried"}
+  - {what: The signature list misses your tools, handling: "Add lines to the list. Until then those logs go to Claude, which cannot retry"}
+idempotency: Jobs already in the Failures tab are skipped. A retried job has a new id, so its next failure is judged again.
+security: "Log tails of unrecognised failures are sent to the Claude API. Mask secrets in CI variables, because a log can contain them. The GitLab token needs the api scope to retry jobs; use a project token."
+limits: "Signatures are English substrings and will miss some causes. Only the first 100 jobs of a pipeline are read. If your GitLab serves job logs by redirect, the Python and Rust versions do not follow it with a token and the job stays unknown."
+metrics: [Retries that ended green, Failures left unknown, Minutes from failure to the right person]
+setup:
+  - "Add a project webhook for pipeline events with a secret token, and set the same value in the n8n header credential as X-Gitlab-Token."
+  - "Create a Google Sheet with tabs Failures (at, kind, project, pipelineId, jobId, job, ref, class, signature, action) and Ignored (at, status, pipelineId)."
+  - "Add GitLab, Anthropic, Slack and Google Sheets credentials, and set your GitLab URL in Settings."
+  - "Let it record for a week, then compare its classes with what people found."
+sources:
+  - {title: "GitLab jobs API", url: "https://docs.gitlab.com/api/jobs/", note: "Pipeline jobs, job trace, retry and failure_reason"}
+  - {title: "GitLab webhook events", url: "https://docs.gitlab.com/user/project/integrations/webhook_events/", note: Pipeline event fields}
+  - {title: "Understanding and Detecting Flaky Builds in GitHub Actions", url: "https://arxiv.org/abs/2602.02307", note: "Rerun data showing tests, network and dependency resolution as the most common causes of flaky builds"}

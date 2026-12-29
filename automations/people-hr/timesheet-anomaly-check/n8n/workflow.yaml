@@ -1,0 +1,144 @@
+nodes:
+  - name: Every Monday
+    section: 1. Read
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: weeks, triggerAtDay: [1], triggerAtHour: 8}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, harvestAccountId: "100000", userAgent: "automation-desk (payroll@example.com)", country: US, hrChannel: "#people-ops", payrollChannel: "#payroll", payrollEmail: payroll@example.com, dailyMax: 12, weeklyLimit: 40, mealAfterHours: 5, mealMinutes: 30, lateDays: 3}
+  - name: Choose week
+    type: code
+    code: |
+      // The last complete Monday to Sunday week, and the week before it for comparison.
+      const now = new Date().toISOString();
+      const today = Date.parse(now.slice(0, 10));
+      const monday = today - ((new Date(today).getUTCDay() + 6) % 7) * 86400000;
+      const day = (offset) => new Date(monday + offset * 86400000).toISOString().slice(0, 10);
+      return [{ json: { now, start: day(-7), end: day(-1), from: day(-14), year: day(-7).slice(0, 4) } }];
+  - name: Read weekly log
+    section: 2. Gather
+    type: googleSheets
+    always: true
+    after: Choose week
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &log {__rl: true, mode: name, value: Checks}
+  - name: Read employees
+    type: googleSheets
+    always: true
+    after: Choose week
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Employees}}
+  - name: Read approved leave
+    type: googleSheets
+    always: true
+    after: Choose week
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: LeaveDays}}
+  - name: Read overtime approvals
+    type: googleSheets
+    always: true
+    after: Choose week
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Overtime}}
+  - name: Fetch time entries
+    type: httpRequest
+    after: Choose week
+    params:
+      url: https://api.harvestapp.com/v2/time_entries
+      authentication: predefinedCredentialType
+      nodeCredentialType: harvestApi
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: from, value: "={{ $json.from }}"}
+          - {name: to, value: "={{ $json.end }}"}
+          - {name: per_page, value: "2000"}
+      sendHeaders: true
+      headerParameters:
+        parameters:
+          - {name: Harvest-Account-Id, value: "={{ $('Settings').first().json.harvestAccountId }}"}
+          - {name: User-Agent, value: "={{ $('Settings').first().json.userAgent }}"}
+  - name: Fetch public holidays
+    type: httpRequest
+    after: Choose week
+    params: {url: "={{ 'https://date.nager.at/api/v3/PublicHolidays/' + $json.year + '/' + $('Settings').first().json.country }}"}
+  - name: Wait for reads
+    type: merge
+    after: [Read weekly log, Read employees, Read approved leave, Read overtime approvals, Fetch time entries, Fetch public holidays]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const plan = $('Choose week').first().json;
+      const s = $('Settings').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const yes = (v) => v === true || String(v).toLowerCase() === 'yes';
+      const page = $('Fetch time entries').first().json;
+      const history = all('Read weekly log').filter((r) => r.userId).map((r) => ({ weekStart: r.weekStart, userId: String(r.userId), severity: r.severity }));
+      return [{ json: { now: plan.now, week: { start: plan.start, end: plan.end }, done: history.some((h) => h.weekStart === plan.start), truncated: !!page.next_page,
+        employees: all('Read employees').filter((e) => e.userId).map((e) => ({ userId: String(e.userId), name: e.name, email: e.email, managerSlack: e.managerSlack, weeklyHours: Number(e.weeklyHours), exempt: yes(e.exempt), mealRule: yes(e.mealRule) })),
+        entries: page.time_entries.map((e) => ({ userId: String(e.user.id), date: e.spent_date, hours: e.hours, started: e.started_time ?? null, ended: e.ended_time ?? null, project: e.project?.name ?? '', notes: e.notes ?? '', running: e.is_running === true, createdAt: e.created_at })),
+        leave: all('Read approved leave').filter((l) => l.userId).map((l) => ({ userId: String(l.userId), date: l.date })),
+        overtime: all('Read overtime approvals').filter((o) => o.userId).map((o) => ({ userId: String(o.userId), weekStart: o.weekStart, hours: Number(o.hours) })),
+        holidays: all('Fetch public holidays').filter((h) => h.global && h.types.includes('Public')).map((h) => h.date),
+        history, settings: { dailyMax: s.dailyMax, weeklyLimit: s.weeklyLimit, mealAfterHours: s.mealAfterHours, mealMinutes: s.mealMinutes, lateDays: s.lateDays } } }];
+  - {name: "Week already checked?", section: 3. Check, type: if, when: "$json.done"}
+  - name: Say it was checked
+    type: slack
+    after: "Week already checked?:true"
+    params: {select: channel, channelId: &payroll {__rl: true, mode: name, value: "={{ $('Settings').first().json.payrollChannel }}"}, text: "=The week of {{ $json.week.start }} was already checked. Remove its rows from the Checks tab to run it again."}
+  - {name: Find anomalies, type: logic, after: "Week already checked?:false"}
+  - {name: "Could run?", type: if, when: "$json.status !== 'blocked'"}
+  - name: Report blocked check
+    type: slack
+    after: "Could run?:false"
+    params: {select: channel, channelId: *payroll, text: "=:warning: {{ $json.summary }}"}
+
+  - name: One email per person
+    section: 4. Ask employees
+    type: splitOut
+    after: "Could run?:true"
+    params: {fieldToSplitOut: asks, options: {}}
+  - name: Ask to check entries
+    type: gmail
+    params: {sendTo: "={{ $json.email }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: One digest per manager
+    section: 5. Tell managers and HR
+    type: splitOut
+    after: "Could run?:true"
+    params: {fieldToSplitOut: managerDigests, options: {}}
+  - name: Send manager digest
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}"}
+  - {name: "Repeated problems?", type: if, after: "Could run?:true", when: "$json.repeats.length > 0"}
+  - name: Tell HR about repeats
+    type: slack
+    after: "Repeated problems?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "={{ $json.repeatText }}"}
+  - name: One row per person
+    section: 6. Record
+    type: splitOut
+    after: "Could run?:true"
+    params: {fieldToSplitOut: logRows, options: {}}
+  - name: Append weekly log
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: {mappingMode: autoMapInputData, value: {}}}
+
+  - name: Ask payroll to release
+    section: 7. Payroll release
+    type: slack
+    after: "Could run?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: *payroll
+      message: "={{ $json.readyText }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 1, resumeUnit: days}}}
+  - {name: "Release approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Email payroll list
+    type: gmail
+    after: "Release approved?:true"
+    params: {sendTo: "={{ $('Settings').first().json.payrollEmail }}", subject: "=Timesheets ready, week of {{ $('Find anomalies').first().json.weekStart }}", emailType: text, message: "={{ $('Find anomalies').first().json.summary + '\\nReady: ' + ($('Find anomalies').first().json.ready.join(', ') || 'nobody') + '\\nHeld for review: ' + ($('Find anomalies').first().json.held.join(', ') || 'nobody') }}"}
+  - name: Say payroll is not released
+    type: slack
+    after: "Release approved?:false"
+    params: {select: channel, channelId: *payroll, text: "=The list for {{ $('Find anomalies').first().json.weekStart }} was not released. Run payroll checks by hand before the deadline."}

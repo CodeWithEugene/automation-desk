@@ -1,0 +1,68 @@
+title: Pulse survey digest that protects small groups
+summary: Turns pulse survey answers into department and team results without exposing small groups, checks the comment themes against the real comments, and releases nothing until HR approves.
+effort: L
+tags: [hr, engagement, survey, anonymity, claude]
+problem: >
+  A survey is promised as anonymous, then a spreadsheet filter shows the one person in a two-person team.
+  Hiding small teams is not enough, because the department total minus the visible teams gives the hidden one back.
+  Free-text comments name colleagues. Meanwhile someone spends days building the same charts by hand.
+who: [HR and people teams, Engagement survey owners, Department heads]
+bottlenecks:
+  - {before: "Results are pivoted and pasted into slides by hand", after: "One run computes company, department and team figures with the change since the last wave"}
+  - {before: "Small teams are hidden by eye, and can still be worked out by subtraction", after: "Groups under 5 are hidden, and a second group is hidden when subtraction would reveal them"}
+  - {before: "Someone reads hundreds of comments and picks the loudest", after: "Claude groups them, and a theme is kept only when its quotes are found in 3 or more comments"}
+  - {before: "A falling score is noticed a quarter later", after: "A drop of 10 points opens an action row with an owner"}
+trigger: {type: schedule, detail: "Mondays at 08:00. While the wave is open it only reminds; after it closes it builds the digest once."}
+inputs:
+  - {name: responses, type: "array of {team, scores, enps}", source: Responses tab, required: true, notes: "One row per single-use token; the token is dropped after removing repeat answers"}
+  - {name: teams, type: "array of {team, department, managerEmail, invited}", source: Teams tab, required: true, notes: "Each team belongs to one department"}
+  - {name: comments, type: "array of text", source: Responses tab, required: false, notes: "Names, contact details and long numbers removed, then sorted"}
+  - {name: "themes and themesError", type: "array or null", source: Claude, required: false, notes: "Asked only when there are 8 or more comments"}
+  - {name: history, type: "array of {wave, unit, favourablePct}", source: History tab, required: false, notes: "Only figures that were published"}
+  - {name: "wave and closesOn", type: text, source: "Runs tab, planned row", required: true, notes: "HR adds one row per wave"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Minimum group 5, comments 8, theme 3, target rate 60, drop 10"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: status, type: "open, review or hold", destination: Routing}
+  - {name: "company, departments and teams", type: figures, destination: "Digest and manager emails"}
+  - {name: themes, type: array, destination: Digest, notes: "Labels and counts only"}
+  - {name: "digest and managerNotes", type: text, destination: "HR approval, Slack and Gmail"}
+  - {name: actions, type: array, destination: Actions tab}
+  - {name: history, type: array, destination: History tab}
+  - {name: reminders, type: array, destination: Gmail}
+steps:
+  - {name: Weekly run, kind: trigger, detail: "Skips a wave that is already published.", make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Collect the wave, kind: fetch, detail: "Reads responses, teams, staff names and earlier figures.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Strip identities, kind: logic, detail: "Keeps one answer per token and removes names, addresses and numbers from comments.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Theme the comments, kind: ai, detail: "Claude groups comments and quotes them.", make: Anthropic, zapier: Anthropic}
+  - {name: Apply anonymity rules, kind: decision, detail: "Hides small groups, hides a second group against subtraction and checks every quote.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Release, kind: human, detail: "HR reads the digest and approves or holds it.", make: Slack, zapier: Slack}
+  - {name: Share and follow up, kind: action, detail: "Emails each manager, posts the leadership digest and opens actions.", make: "Gmail, Slack, Google Sheets", zapier: "Gmail, Slack, Google Sheets"}
+  - {name: Record the wave, kind: store, detail: "Stores published figures for the next comparison and marks the wave done.", make: Google Sheets, zapier: Google Sheets}
+ai: {role: "Groups anonymous comments into themes.", guardrail: "Claude sees only scrubbed comments with no team. A theme needs exact quotes from 3 different comments, quotes are never published, and HR approves the digest."}
+decision_rules:
+  - "While the survey is open, managers of teams with at least 5 invited and participation under 60% get a reminder. No counts are given."
+  - "Fewer than 5 responses in total: nothing is published."
+  - "A team or department is shown only with 5 or more responses. eNPS needs 5 answers to that question."
+  - "If the hidden teams in a department add up to 1 to 4 people, the smallest shown team is hidden too. Departments are protected the same way, with all their teams."
+  - "Favourable is the share of 4 and 5 answers on a 1 to 5 scale. eNPS is promoters (9, 10) minus detractors (0 to 6). Values off the scale are ignored."
+  - "Change is measured against the latest earlier wave in which that unit was published."
+  - "Themes need 8 comments overall and quotes of 12 or more characters found in 3 different comments. At most 5 are listed."
+  - "A shown team that fell 10 points or more gets an action row."
+failure_modes:
+  - {what: "A name is misspelled or is a nickname", handling: "Scrubbing misses it. Claude is told not to name anyone, quotes are not published and HR reads the digest first"}
+  - {what: "Claude fails or refuses", handling: "The digest says themes are missing and HR reads the comments before approving"}
+  - {what: "HR does not answer", handling: "Silence counts as no. The wave is logged as rejected and can be rerun after removing that row"}
+  - {what: "A team is renamed between waves", handling: "It shows no change for that wave"}
+idempotency: A published wave is skipped. The run row is written last, so a failed release is repeated in full and can send a manager note twice.
+security: "Do not collect names or email addresses in the Responses tab. Issue single-use tokens and do not keep a list of who got which. Restrict the sheet to the survey owner."
+limits: "Protection covers subtraction within one wave across team, department and company. It does not cover comparing waves after someone joins or leaves, or other cuts such as tenure. Add those cuts only with the same rules. Writing style can still identify a comment's author."
+metrics: [Participation rate, Days from close to results, Share of teams that can be shown, Open team actions]
+setup:
+  - "Create a sheet with tabs Responses (wave, token, team, q1, q2, q3, enps, comment, submittedAt), Teams (team, department, managerEmail, invited), People (name), History, Runs (wave, status, loggedAt, closesOn) and Actions."
+  - "For each wave add a Runs row with status planned and its closing date. Set thresholds in Settings."
+  - "Connect Google Sheets, Slack, Gmail and Anthropic."
+  - "Run once while the wave is open to check the reminders."
+sources:
+  - {title: "CultureMonkey: anonymity thresholds in employee surveys", url: "https://www.culturemonkey.io/employee-engagement/anonymity-thresholds-in-employee-surveys/", note: "Default minimum of 5, a higher bar for comments and the subtraction problem"}
+  - {title: "Anthropic: structured outputs", url: "https://platform.claude.com/docs/en/build-with-claude/structured-outputs", note: "How the theme answer is constrained to a schema"}

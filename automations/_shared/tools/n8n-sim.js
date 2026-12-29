@@ -47,6 +47,7 @@ function simulate(pins, label) {
   const pair = (input, out) => out.map((o, i) => ({ json: o.json, trail: (input.length === out.length ? input[i] : input.length === 1 ? input[0] : null)?.trail ?? {} }));
 
   function exec(node, input) {
+    if (node.executeOnce) input = input.slice(0, 1);
     const type = node.type.split('.').pop(), p = node.parameters;
     const each = (fn) => input.map((item) => fn(item, scope(node, input, item)));
     if (pins[node.name]) {

@@ -1,0 +1,1301 @@
+{
+  "name": "Run the quarterly access review as a tracked campaign",
+  "nodes": [
+    {
+      "id": "3baeb3e4-3515-5d76-b030-f61c452d40cd",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Run the quarterly access review as a tracked campaign\nOpens a review each quarter from live Okta data, asks each application owner about each account, removes what they reject, confirms it is gone and sends the evidence.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with tabs Apps (app, appId, reviewer, backup), Roster (email, status), Items (campaign, itemId, app, appId, userId, username, role, flags, suggestion, reviewer, decision, decidedBy) and Events (campaign, event, itemId, at).\n2. Create an Okta API token and set the header value to SSWS followed by the token.\n3. Set service accounts, conflicting app pairs, auditor address and Slack channel in Settings.\n4. Run the first campaign with removals disabled and compare the list with the apps.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 487
+      }
+    },
+    {
+      "id": "439dce6b-8082-5221-bb51-cfd0c319a870",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Wake up",
+        "width": 700,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "af65dc43-4b06-547f-97ff-30405cd28030",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read state and access",
+        "width": 700,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "ed20ab73-8b03-5aa5-93d1-32ec797da442",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1490,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Work out where we are",
+        "width": 700,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "22b16a3e-adc2-5c8d-b307-7663b485f523",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Open a campaign",
+        "width": 460,
+        "height": 890,
+        "color": 5
+      }
+    },
+    {
+      "id": "11e1f787-3821-5a4c-99f8-397cbde51d11",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2810,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Follow up every day",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "4811ad53-6fc2-5c43-835b-e11d30a19f62",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3350,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Close with evidence",
+        "width": 460,
+        "height": 890,
+        "color": 7
+      }
+    },
+    {
+      "id": "f8b4518b-a167-5a33-a228-b44471126cc0",
+      "name": "Every weekday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b28e9a92-85f2-533c-b0bb-8e4f15d7eb58",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"oktaUrl\": \"https://example.okta.com\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#security\",\n  \"auditor\": \"compliance@example.com\",\n  \"serviceAccounts\": [\n    \"ci-bot@example.com\"\n  ],\n  \"conflicts\": [\n    [\n      \"0oaPAYROLL\",\n      \"0oaBANK\"\n    ]\n  ],\n  \"unusedDays\": 90,\n  \"remindDay\": 7,\n  \"escalateDay\": 14,\n  \"closeDay\": 21\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "34a282d2-e192-5257-8735-768fddf39117",
+      "name": "Start the clock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst since = new Date(Date.parse(now) - $('Settings').first().json.unusedDays * 86400000).toISOString();\nreturn [{ json: { now, since } }];"
+      }
+    },
+    {
+      "id": "ea3089cd-02fa-55b2-abc6-09ea4da8fe4d",
+      "name": "Read events",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "47eb47b0-51a9-5cf7-b70c-1caada439e4f",
+      "name": "Read items",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Items"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "f5cddf4e-29fa-5669-a349-5d2bd48f3dfe",
+      "name": "Read roster",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Roster"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "7bc1a5ee-4a1d-5995-b18c-ef3be13fab0a",
+      "name": "Read apps",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Apps"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "9419c335-c9f3-5724-bcc4-63afb3efcb3e",
+      "name": "List app accounts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        600
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/apps/{{ $json.appId }}/users",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "500"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "One call per app",
+      "notesInFlow": true
+    },
+    {
+      "id": "3cf34190-214c-5492-b369-2e934f657596",
+      "name": "List sign-ins",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        800
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/logs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=eventType eq \"user.authentication.sso\" and target.id eq \"{{ $json.appId }}\""
+            },
+            {
+              "name": "since",
+              "value": "={{ $('Start the clock').first().json.since }}"
+            },
+            {
+              "name": "limit",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A full page means usage is unknown",
+      "notesInFlow": true
+    },
+    {
+      "id": "87d70e8b-27a6-5024-af96-934a33786bfc",
+      "name": "Wait for state",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "bfbb7e26-f8aa-56cd-b4a7-a0d4c9df8a97",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now } = $('Start the clock').first().json;\nconst { serviceAccounts, conflicts, unusedDays, remindDay, escalateDay, closeDay, auditor } = $('Settings').first().json;\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);\nconst apps = rows('Read apps', 'appId').map((a) => ({ app: a.app, appId: a.appId, reviewer: a.reviewer, backup: a.backup }));\nconst users = $('List app accounts').all().map((i) => i.json.body);\nconst logs = $('List sign-ins').all().map((i) => i.json.body);\nif (users.length !== apps.length || users.some((u) => !Array.isArray(u) || u.length >= 500)) throw new Error('An app user list is missing or cut off, so nothing can be concluded');\nreturn [{ json: {\n  now, apps,\n  accounts: apps.flatMap((a, i) => users[i].map((u) => ({ appId: a.appId, userId: u.id, username: u.credentials?.userName ?? u.id, role: u.profile?.role ?? null, created: u.created }))),\n  lastUse: apps.flatMap((a, i) => [...new Set(logs[i].map((e) => e.actor.id))].map((userId) => ({ appId: a.appId, userId }))),\n  truncated: apps.filter((a, i) => logs[i].length >= 1000).map((a) => a.appId),\n  roster: rows('Read roster', 'email').map((p) => ({ email: p.email, status: p.status })),\n  items: rows('Read items', 'itemId').map((r) => ({ campaign: r.campaign, itemId: r.itemId, app: r.app, appId: r.appId, userId: r.userId, username: r.username, decision: r.decision ?? '', decidedBy: r.decidedBy ?? '' })),\n  events: rows('Read events', 'event').map((e) => ({ campaign: e.campaign, event: e.event, itemId: e.itemId ?? '', at: e.at })),\n  settings: { serviceAccounts, conflicts, unusedDays, remindDay, escalateDay, closeDay, auditor },\n} }];"
+      }
+    },
+    {
+      "id": "3be54cfc-899c-5c8c-b047-674826673b6b",
+      "name": "Run the campaign",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst lower = (s) => String(s ?? '').toLowerCase();\nconst DAY = 86400000;\nconst order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);\n\nfunction quarter(now) {\n  return `${now.slice(0, 4)}-Q${Math.floor((Number(now.slice(5, 7)) - 1) / 3) + 1}`;\n}\n\n// Every account becomes one line with what is known about it and a suggested decision.\nfunction review(data, campaign) {\n  const { now, apps, accounts, lastUse, truncated, roster, settings } = data;\n  const people = new Map(roster.map((p) => [lower(p.email), p]));\n  const service = settings.serviceAccounts.map(lower);\n  const used = new Set(lastUse.map((u) => `${u.appId}|${u.userId}`));\n  const holds = new Set(accounts.map((a) => `${a.appId}|${lower(a.username)}`));\n  return accounts.map((a) => {\n    const app = apps.find((x) => x.appId === a.appId);\n    const user = lower(a.username);\n    const person = people.get(user);\n    const flags = [];\n    if (service.includes(user)) flags.push('service account');\n    else if (!person) flags.push('no HR record');\n    else if (person.status !== 'active') flags.push('has left');\n    if (/admin|owner/i.test(a.role ?? '')) flags.push('privileged role');\n    const old = Date.parse(now) - Date.parse(a.created) > settings.unusedDays * DAY;\n    if (old && !used.has(`${a.appId}|${a.userId}`)) flags.push(truncated.includes(a.appId) ? 'usage unknown' : `no sign-in for ${settings.unusedDays} days`);\n    for (const [x, y] of settings.conflicts) {\n      const other = a.appId === x ? y : a.appId === y ? x : null;\n      if (other && holds.has(`${other}|${user}`)) flags.push(`also has ${apps.find((p) => p.appId === other)?.app ?? other}`);\n    }\n    let suggestion = flags.length ? 'check' : 'keep';\n    if (flags.includes('has left') || flags.includes('no HR record') || flags.some((f) => f.startsWith('no sign-in'))) suggestion = 'revoke';\n    // Nobody reviews their own access.\n    const reviewer = lower(app.reviewer) === user ? lower(app.backup) : lower(app.reviewer);\n    return { campaign, itemId: `${campaign}:${a.appId}:${a.userId}`, app: app.app, appId: a.appId, userId: a.userId, username: user, role: a.role ?? '', flags: flags.join(', '), suggestion, reviewer, decision: '', decidedBy: '' };\n  }).sort((a, b) => order(a.itemId, b.itemId));\n}\n\nconst line = (i) => `- ${i.username} in ${i.app}${i.role ? ` (${i.role})` : ''}: suggested ${i.suggestion}${i.flags ? `. ${i.flags}` : ''} [${i.itemId}]`;\n// Stored items carry no suggestion, so a chaser names only the account.\nconst pendingLine = (i) => `- ${i.username} in ${i.app} [${i.itemId}]`;\n\nfunction perPerson(items, address, subject, intro, describe) {\n  const groups = new Map();\n  for (const i of items) groups.set(address(i), [...(groups.get(address(i)) ?? []), i]);\n  return [...groups].sort((a, b) => order(a[0], b[0])).map(([to, list]) => ({ to, subject, text: [intro, ...list.map(describe)].join('\\n') }));\n}\n\nmodule.exports = function run(data) {\n  const { now, apps, accounts, items, events, settings } = data;\n  const out = { phase: 'idle', campaign: null, day: 0, newItems: [], emails: [], revocations: [], events: [], leavers: '', summary: '' };\n  const closed = new Set(events.filter((e) => e.event === 'closed').map((e) => e.campaign));\n  const open = events.filter((e) => e.event === 'opened' && !closed.has(e.campaign)).at(-1);\n  const stamp = (campaign, event, itemId = '') => ({ campaign, event, itemId, at: now });\n\n  if (!open) {\n    const campaign = quarter(now);\n    out.campaign = campaign;\n    if (closed.has(campaign)) return { ...out, summary: `${campaign} is already closed.` };\n    const lines = review(data, campaign);\n    const leavers = lines.filter((i) => i.flags.includes('has left'));\n    return { ...out, phase: 'open', newItems: lines,\n      emails: perPerson(lines, (i) => i.reviewer, `Access review ${campaign}`, `Set decision (keep or revoke) and decidedBy (your address) in the Items tab within ${settings.remindDay} days.`, line),\n      leavers: leavers.length ? `People who have left still hold access:\\n${leavers.map(line).join('\\n')}` : '',\n      events: [stamp(campaign, 'opened')], summary: `${campaign} opened: ${lines.length} account(s), ${lines.filter((i) => i.suggestion !== 'keep').length} need attention.` };\n  }\n\n  const campaign = open.campaign;\n  const day = Math.floor((Date.parse(now) - Date.parse(open.at)) / DAY);\n  const mine = items.filter((i) => i.campaign === campaign);\n  const present = new Set(accounts.map((a) => `${a.appId}|${a.userId}`));\n  const exists = (i) => present.has(`${i.appId}|${i.userId}`);\n  const valid = (i) => ['keep', 'revoke'].includes(lower(i.decision)) && lower(i.decidedBy) !== '' && lower(i.decidedBy) !== lower(i.username);\n  // An account that is already gone needs no decision.\n  const pending = mine.filter((i) => exists(i) && !valid(i));\n  const toRevoke = mine.filter((i) => exists(i) && valid(i) && lower(i.decision) === 'revoke');\n  const revocations = toRevoke.map((i) => ({ appId: i.appId, userId: i.userId, app: i.app, username: i.username }));\n  const logged = new Set(events.filter((e) => e.campaign === campaign).map((e) => `${e.event}|${e.itemId ?? ''}`));\n  const verified = mine.filter((i) => !exists(i) && valid(i) && lower(i.decision) === 'revoke' && !logged.has(`verified|${i.itemId}`));\n  const newEvents = verified.map((i) => stamp(campaign, 'verified', i.itemId));\n  const base = { ...out, campaign, day, revocations };\n\n  if ((!pending.length && !toRevoke.length) || day >= settings.closeDay) {\n    const removed = mine.filter((i) => valid(i) && lower(i.decision) === 'revoke' && !exists(i)).length;\n    const exceptions = [...pending.map((i) => `No decision: ${i.username} in ${i.app}`), ...toRevoke.map((i) => `Revocation not yet confirmed: ${i.username} in ${i.app}`)];\n    const text = [`Access review ${campaign} closed on day ${day}.`, `Accounts reviewed: ${mine.length}. Kept: ${mine.filter((i) => valid(i) && lower(i.decision) === 'keep').length}. Removed and confirmed: ${removed}. Exceptions: ${exceptions.length}.`, ...exceptions].join('\\n');\n    return { ...base, phase: 'close', emails: [{ to: settings.auditor, subject: `Access review ${campaign} evidence`, text }], events: [...newEvents, stamp(campaign, 'closed')], summary: text };\n  }\n\n  let emails = [];\n  if (pending.length && day >= settings.escalateDay && !logged.has('escalated|')) {\n    emails = perPerson(pending, (i) => lower(apps.find((a) => a.appId === i.appId)?.backup ?? settings.auditor), `Overdue access review ${campaign}`, `These have had no valid decision for ${day} days. You are the backup reviewer.`, pendingLine);\n    newEvents.push(stamp(campaign, 'escalated'));\n  } else if (pending.length && day >= settings.remindDay && day < settings.escalateDay && !logged.has('reminded|')) {\n    const chase = (i) => {\n      const app = apps.find((a) => a.appId === i.appId);\n      return lower(lower(app.reviewer) === lower(i.username) ? app.backup : app.reviewer);\n    };\n    emails = perPerson(pending, chase, `Reminder: access review ${campaign}`, 'These still need a decision and your address in decidedBy. Deciding on your own access does not count.', pendingLine);\n    newEvents.push(stamp(campaign, 'reminded'));\n  }\n  return { ...base, phase: 'followup', emails, events: newEvents, summary: `${campaign} day ${day}: ${pending.length} undecided, ${revocations.length} to remove, ${verified.length} newly confirmed.` };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "f41abb43-b874-5fd0-a330-fcea1a67d1cb",
+      "name": "Route by phase",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['open', 'followup', 'close', 'idle'].indexOf($json.phase) }}"
+      }
+    },
+    {
+      "id": "e654dbcd-b6ea-56ef-8f22-127bca9e5e23",
+      "name": "One per new item",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "newItems",
+        "options": {}
+      }
+    },
+    {
+      "id": "7b16fa72-d7f3-50c7-931c-841ac95d4d86",
+      "name": "Add review items",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Items"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "5f44964d-35a4-5b80-af2a-d8bbe47c7afe",
+      "name": "One per review request",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "emails",
+        "options": {}
+      }
+    },
+    {
+      "id": "053f69c3-5c15-5f59-92bf-e7caaaa048fb",
+      "name": "Ask reviewers",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2580,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "9b560740-e6b2-5bba-8b8f-33291209412a",
+      "name": "Leavers with access?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2340,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e3daeeb4-d46b-5c28-92c8-af31c28bea6f",
+              "leftValue": "={{ $json.leavers !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "067b60e7-e332-52d8-80f5-9fc4ade9e274",
+      "name": "Alert security",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2580,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.leavers }}"
+      }
+    },
+    {
+      "id": "968da2b8-1437-55a4-b425-9068e713eba9",
+      "name": "One per opening event",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        600
+      ],
+      "parameters": {
+        "fieldToSplitOut": "events",
+        "options": {}
+      }
+    },
+    {
+      "id": "486189a3-0569-5e59-b480-b3156d51ce74",
+      "name": "Record opening",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2580,
+        600
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "1bf42573-73d8-55eb-9209-11b795966d9c",
+      "name": "One per removal",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "revocations",
+        "options": {}
+      }
+    },
+    {
+      "id": "21353f97-3ea5-56f4-8b89-c7184844f501",
+      "name": "Remove app access",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/apps/{{ $json.appId }}/users/{{ $json.userId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "notes": "Retried daily until the account is gone",
+      "notesInFlow": true
+    },
+    {
+      "id": "0bc73b28-b0a6-54e8-800f-679955287a79",
+      "name": "One per chaser",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "emails",
+        "options": {}
+      }
+    },
+    {
+      "id": "4b5154e8-f9db-536b-8103-6f6be6725ab7",
+      "name": "Chase reviewers",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3120,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "026ed45d-9db2-5091-976e-d80e9ae224a3",
+      "name": "One per follow-up event",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "events",
+        "options": {}
+      }
+    },
+    {
+      "id": "5d2b7e69-9c87-5675-bff2-e4632da1acfe",
+      "name": "Record follow-up",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3120,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "6ccf1b28-20b3-51c0-8940-aba502339505",
+      "name": "One per report",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3420,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "emails",
+        "options": {}
+      }
+    },
+    {
+      "id": "57c63336-4999-518b-9538-aab0bc25ae6d",
+      "name": "Send the evidence",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "03d138fb-6af1-5f43-b01e-6e5445a7eb71",
+      "name": "Announce closure",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3420,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.summary }}"
+      }
+    },
+    {
+      "id": "7d00004c-00ed-5896-98cc-8f4069add585",
+      "name": "One per closing event",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3420,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "events",
+        "options": {}
+      }
+    },
+    {
+      "id": "bb586492-e851-5fa5-9c7d-16181b92a6eb",
+      "name": "Record closure",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3660,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "75608a11-74c3-553b-a303-2b6f5472435c",
+      "name": "Nothing due",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3420,
+        600
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every weekday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Start the clock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start the clock": {
+      "main": [
+        [
+          {
+            "node": "Read events",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read items",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read roster",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read apps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read apps": {
+      "main": [
+        [
+          {
+            "node": "List app accounts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List sign-ins",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read events": {
+      "main": [
+        [
+          {
+            "node": "Wait for state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read items": {
+      "main": [
+        [
+          {
+            "node": "Wait for state",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read roster": {
+      "main": [
+        [
+          {
+            "node": "Wait for state",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "List app accounts": {
+      "main": [
+        [
+          {
+            "node": "Wait for state",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "List sign-ins": {
+      "main": [
+        [
+          {
+            "node": "Wait for state",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for state": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Run the campaign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run the campaign": {
+      "main": [
+        [
+          {
+            "node": "Route by phase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by phase": {
+      "main": [
+        [
+          {
+            "node": "One per new item",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per review request",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Leavers with access?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per opening event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "One per removal",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per chaser",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per follow-up event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "One per report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Announce closure",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per closing event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nothing due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per new item": {
+      "main": [
+        [
+          {
+            "node": "Add review items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per review request": {
+      "main": [
+        [
+          {
+            "node": "Ask reviewers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leavers with access?": {
+      "main": [
+        [
+          {
+            "node": "Alert security",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per opening event": {
+      "main": [
+        [
+          {
+            "node": "Record opening",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per removal": {
+      "main": [
+        [
+          {
+            "node": "Remove app access",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per chaser": {
+      "main": [
+        [
+          {
+            "node": "Chase reviewers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per follow-up event": {
+      "main": [
+        [
+          {
+            "node": "Record follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per report": {
+      "main": [
+        [
+          {
+            "node": "Send the evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per closing event": {
+      "main": [
+        [
+          {
+            "node": "Record closure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read events": [],
+    "Read items": [],
+    "Read roster": [
+      {
+        "json": {
+          "email": "ines.marin@example.com",
+          "status": "active"
+        }
+      },
+      {
+        "json": {
+          "email": "sam.okoro@example.com",
+          "status": "left"
+        }
+      },
+      {
+        "json": {
+          "email": "lee.wong@example.com",
+          "status": "active"
+        }
+      }
+    ],
+    "Read apps": [
+      {
+        "json": {
+          "app": "Payroll",
+          "appId": "0oaPAYROLL",
+          "reviewer": "ines.marin@example.com",
+          "backup": "raj.patel@example.com"
+        }
+      },
+      {
+        "json": {
+          "app": "Bank portal",
+          "appId": "0oaBANK",
+          "reviewer": "raj.patel@example.com",
+          "backup": "ines.marin@example.com"
+        }
+      }
+    ],
+    "List app accounts": [
+      {
+        "json": {
+          "body": [
+            {
+              "id": "00u1",
+              "created": "2025-01-10T00:00:00.000Z",
+              "credentials": {
+                "userName": "ines.marin@example.com"
+              },
+              "profile": {
+                "role": "admin"
+              }
+            },
+            {
+              "id": "00u2",
+              "created": "2025-01-10T00:00:00.000Z",
+              "credentials": {
+                "userName": "sam.okoro@example.com"
+              },
+              "profile": {}
+            },
+            {
+              "id": "00u3",
+              "created": "2025-01-10T00:00:00.000Z",
+              "credentials": {
+                "userName": "ci-bot@example.com"
+              },
+              "profile": {}
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "body": [
+            {
+              "id": "00u1",
+              "created": "2025-01-10T00:00:00.000Z",
+              "credentials": {
+                "userName": "ines.marin@example.com"
+              },
+              "profile": {}
+            },
+            {
+              "id": "00u4",
+              "created": "2025-01-10T00:00:00.000Z",
+              "credentials": {
+                "userName": "lee.wong@example.com"
+              },
+              "profile": {}
+            }
+          ]
+        }
+      }
+    ],
+    "List sign-ins": [
+      {
+        "json": {
+          "body": [
+            {
+              "published": "2026-12-01T00:00:00.000Z",
+              "actor": {
+                "id": "00u1"
+              }
+            },
+            {
+              "published": "2026-12-01T00:00:00.000Z",
+              "actor": {
+                "id": "00u3"
+              }
+            },
+            {
+              "published": "2026-12-01T00:00:00.000Z",
+              "actor": {
+                "id": "00u1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "body": [
+            {
+              "published": "2026-12-01T00:00:00.000Z",
+              "actor": {
+                "id": "00u1"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Add review items": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask reviewers": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Alert security": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record opening": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remove app access": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Chase reviewers": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record follow-up": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Send the evidence": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Announce closure": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record closure": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

@@ -218,12 +218,14 @@ One lead is ready, one needs research, one address is dead and one lookup fails.
 
 ## Set it up
 
-1. In HubSpot create five contact properties: lead_fit_score and lead_interest_score (number), lead_tier (single-line text), lead_score_reasons (multi-line text) and lead_scored_at (date and time).
-2. Create a private app with read and write access to contacts, and connect it in n8n.
-3. Create a Google Sheet with two tabs. Companies: domain, checkedAt, status, employees, industry, country. History: loggedAt, contactId, email, outcome.
-4. Create a header credential named X-Api-Key with your People Data Labs key.
-5. Describe your ideal customer in Settings. Industry names must match the People Data Labs list, in lower case.
-6. Fill in the sheet ID, HubSpot portal ID and Slack channels. Run it once on pinned data, then on ten real leads, before you activate it.
+1. Check that contacts in your HubSpot account have the property hs_email_optout under Settings, Properties. The flow reads it to respect people who opted out of email.
+2. In HubSpot create five contact properties: lead_fit_score and lead_interest_score (number), lead_tier (single-line text), lead_score_reasons (multi-line text) and lead_scored_at (date and time).
+3. Create a private app with read and write access to contacts, and connect it in n8n.
+4. Create a Google Sheet with two tabs. Companies: domain, checkedAt, status, employees, industry, country. History: loggedAt, contactId, email, outcome.
+5. Create a header credential named X-Api-Key with your People Data Labs key.
+6. Describe your ideal customer in Settings. Industry names must match the People Data Labs list, in lower case.
+7. Fill in the sheet ID, HubSpot portal ID and Slack channels. Run it once on pinned data, then on ten real leads, before you activate it.
+8. In HubSpot under Settings, Properties, check the internal names of the activity properties that the flow reads (engagements_last_meeting_booked, hs_sales_email_last_replied, recent_conversion_date, recent_conversion_event_name, hs_analytics_last_visit_timestamp, hs_email_last_click_date). HubSpot's documentation does not list them all, and a wrong name reads as no activity.
 
 ### n8n
 
@@ -318,7 +320,7 @@ Run `python3 automations/_shared/tools/serve.py` and call `POST /run/lead-scorin
 
 **Security and privacy.** Only the company domain leaves your systems, for DNS and for enrichment. Names and email addresses stay in HubSpot, Slack and your sheet. Check that your privacy notice covers scoring.
 
-**Limits.** The weights are a starting point, not a trained model. Compare the tiers with won and lost deals after a quarter and adjust. HubSpot keeps only the latest date of each activity, so ten visits count the same as one. A country must be written out or listed among the aliases. More than about 2,400 open leads cannot all be rescored in a day with these batch sizes.
+**Limits.** The weights are a starting point, not a trained model. Compare the tiers with won and lost deals after a quarter and adjust. HubSpot keeps only the latest date of each activity, so ten visits count the same as one. A country must be written out or listed among the aliases. More than about 2,400 open leads cannot all be rescored in a day with these batch sizes. The HubSpot v3 paths used here become unsupported in September 2027, so move to the date-based versions before then.
 
 ## Measure it
 

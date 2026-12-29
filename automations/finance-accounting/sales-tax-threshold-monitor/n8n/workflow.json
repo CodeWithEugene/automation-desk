@@ -1,0 +1,1329 @@
+{
+  "name": "Sales tax threshold monitor for US states",
+  "nodes": [
+    {
+      "id": "2d10fe2a-2d93-51f8-ac13-6b0b44be4010",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Sales tax threshold monitor for US states\nEach month it totals sales by state from Shopify and other channels, applies each state's own threshold and measuring period, and tells finance which states are near, crossed or charging tax without a registration.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create tabs Rules, Registrations, Other sales (state, month, sales, orders, marketplace), Status (runAt, state, status, window, sales, orders, percent) and Runs (runAt, result).\n2. Fill Rules from each state's guidance. Use the state names Shopify reports. txnThreshold is the lowest count that meets the test, so 'more than 100' is 101.\n3. Give the Shopify app read_reports and request Level 2 customer data access, then set the shop name.\n4. Compare the first table with Shopify's own tax liability page.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 511
+      }
+    },
+    {
+      "id": "10798e8e-6d91-5c05-aee4-086102577642",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Read the rules",
+        "width": 940,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "417b7a77-59e1-5957-8587-eec72bed2916",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect sales",
+        "width": 1660,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "7bbd922d-4ee7-509f-8360-0ea05b9bd4fb",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Judge every state",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "d789ac02-cac6-51b0-b9b8-a967edb64f09",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Raise what is new",
+        "width": 940,
+        "height": 1090,
+        "color": 5
+      }
+    },
+    {
+      "id": "62c6d4b4-d404-557f-9420-621c786e896f",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Remember and report",
+        "width": 460,
+        "height": 890,
+        "color": 6
+      }
+    },
+    {
+      "id": "8012c732-7efd-52c9-8fce-04c647faca33",
+      "name": "Monthly on the 3rd",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "months",
+              "triggerAtDayOfMonth": 3,
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "c697bd35-d8be-5a46-bfdd-2ff25eb8d934",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"shop\": \"example-shop\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#finance\",\n  \"accountant\": \"accountant@example.com\",\n  \"financeEmail\": \"finance@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"nearRatio\": 0.8,\n  \"minMonthsToProject\": 3,\n  \"staleRuleDays\": 180\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ece8a935-018f-5937-af9d-61ea166ad6e5",
+      "name": "Set period",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// From 1 January of last year to the end of last month.\nconst now = new Date().toISOString();\nconst until = new Date(Date.UTC(Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1, 0)).toISOString().slice(0, 10);\nreturn [{ json: { now, since: `${Number(now.slice(0, 4)) - 1}-01-01`, until } }];"
+      }
+    },
+    {
+      "id": "9ce1a61f-fb72-57f6-a3f8-66db6487db7f",
+      "name": "Read state rules",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Rules"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "c60c6713-4820-547a-add1-3aa52d567f3e",
+      "name": "Read registrations",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Registrations"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "4a228436-d8ea-593b-b7dc-91598f5023ba",
+      "name": "Read other channels",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Other sales"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "Marketplace and offline sales",
+      "notesInFlow": true
+    },
+    {
+      "id": "b3e34e96-7342-59ae-bc6a-71f8d434d449",
+      "name": "Read last status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1020,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Status"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "So a state is raised once",
+      "notesInFlow": true
+    },
+    {
+      "id": "ca9a519f-5eb1-5455-bae3-0bb12bfa68b8",
+      "name": "Wait for the tabs",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "411f0fad-2130-5d85-969a-fad12bd371f4",
+      "name": "One request only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: {} }];"
+      },
+      "notes": "So Shopify is queried once, not once per row",
+      "notesInFlow": true
+    },
+    {
+      "id": "1db7afb2-ae0e-54ca-bf8d-7a6501f40b26",
+      "name": "Query Shopify sales",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $('Settings').first().json.shop }}.myshopify.com/admin/api/2026-10/graphql.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { query: 'query($q: String!) { shopifyqlQuery(query: $q) { tableData { columns { name } rows } parseErrors } }', variables: { q: \"FROM sales SHOW gross_sales, net_sales, taxes, orders WHERE shipping_country = 'United States' GROUP BY month, shipping_region SINCE \" + $('Set period').first().json.since + ' UNTIL ' + $('Set period').first().json.until + ' ORDER BY month LIMIT 5000' } } }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "951f2511-9a24-50ff-94ff-026a82106798",
+      "name": "Query worked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "35475b81-e300-5133-a1eb-66bb5f872245",
+              "leftValue": "={{ ($json.data?.shopifyqlQuery?.parseErrors ?? ['no answer']).length === 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "43e11e08-2f6a-52d3-9e8b-85c4d774bee6",
+      "name": "Report broken query",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: The sales tax check did not run. Shopify answered: {{ JSON.stringify($json.data?.shopifyqlQuery?.parseErrors ?? $json.errors ?? 'nothing') }}"
+      }
+    },
+    {
+      "id": "fdeac2d9-5e84-592e-ad67-0866c010cc42",
+      "name": "Log failed run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "runAt": "={{ $('Set period').first().json.now }}",
+            "result": "query failed"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "0fdca27f-4bbf-542f-80e1-cbe4a4f7bf48",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now } = $('Set period').first().json;\nconst rows = (name) => $(name).all().map((i) => i.json).filter((r) => r.state);\nconst number = (v) => Number(v) || 0;\nconst yes = (v) => v === true || String(v).toLowerCase() === 'true';\nconst rules = rows('Read state rules').map((r) => ({ state: r.state, salesThreshold: number(r.salesThreshold), salesOp: r.salesOp, txnThreshold: number(r.txnThreshold),\n  join: r.join, window: r.window, basis: r.basis, marketplaceCounts: yes(r.marketplaceCounts), checkedOn: r.checkedOn || null }));\nconst table = $('Query Shopify sales').first().json.data.shopifyqlQuery.tableData;\nconst sales = table.rows.filter((r) => r.shipping_region).map((r) => ({ state: r.shipping_region, month: r.month.slice(0, 7), gross: number(r.gross_sales), net: number(r.net_sales),\n  taxes: number(r.taxes), orders: number(r.orders), channel: 'shopify' }));\nfor (const r of rows('Read other channels')) {\n  sales.push({ state: r.state, month: String(r.month).slice(0, 7), gross: number(r.sales), net: number(r.sales), taxes: 0, orders: number(r.orders), channel: yes(r.marketplace) ? 'marketplace' : 'other' });\n}\nconst latest = new Map(rows('Read last status').map((r) => [r.state, r.status]));\nconst s = $('Settings').first().json;\nreturn [{ json: { now, rules, registrations: rows('Read registrations').map((r) => r.state), sales,\n  memory: [...latest].map(([state, status]) => ({ state, status })),\n  settings: { nearRatio: s.nearRatio, minMonthsToProject: s.minMonthsToProject, staleRuleDays: s.staleRuleDays } } }];"
+      }
+    },
+    {
+      "id": "c610b623-7ebe-5566-93ba-4376f2e6b967",
+      "name": "Check thresholds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst round = (n, d = 0) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst monthNo = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;\nconst RANK = { ok: 0, projected: 1, near: 2, crossed: 3 };\n\n// The month ranges [first, last] each kind of rule looks at, ending with the last complete month.\nfunction windows(kind, last) {\n  const year = Math.floor(last.now / 12);\n  const thisYear = { label: `${year}`, first: year * 12, last: last.done, current: true };\n  const lastYear = { label: `${year - 1}`, first: (year - 1) * 12, last: (year - 1) * 12 + 11 };\n  if (kind === 'previous_year') return [lastYear];\n  if (kind === 'current_or_previous_year') return last.done >= year * 12 ? [thisYear, lastYear] : [lastYear];\n  if (kind === 'rolling_12') return [{ label: 'last 12 months', first: last.done - 11, last: last.done }];\n  if (kind === 'ny_quarters') {\n    // New York sales tax quarters end in February, May, August and November.\n    let end = last.done;\n    while (![1, 4, 7, 10].includes(end % 12)) end -= 1;\n    return [{ label: 'last four sales tax quarters', first: end - 11, last: end }];\n  }\n  return null;\n}\n\nmodule.exports = function run({ now, rules, registrations, sales, memory, settings }) {\n  const nowMonth = monthNo(now);\n  const last = { now: nowMonth, done: nowMonth - 1 };\n  const registered = new Set(registrations);\n  const before = new Map(memory.map((m) => [m.state, m.status]));\n  const states = [], alerts = [], stale = [], invalid = [];\n\n  for (const rule of rules) {\n    if (rule.checkedOn && (Date.parse(now.slice(0, 10)) - Date.parse(rule.checkedOn)) / DAY > settings.staleRuleDays) stale.push(rule.state);\n    if (!rule.checkedOn) stale.push(rule.state);\n    const spans = windows(rule.window, last);\n    if (!spans || !(rule.salesThreshold > 0)) { invalid.push(rule.state); continue; }\n    const rows = sales.filter((s) => s.state === rule.state && (s.channel !== 'marketplace' || rule.marketplaceCounts));\n    let best = null, projected = false;\n    for (const span of spans) {\n      const inside = rows.filter((s) => monthNo(s.month) >= span.first && monthNo(s.month) <= span.last);\n      const total = inside.reduce((t, s) => t + (rule.basis === 'net' ? s.net : s.gross), 0);\n      const amount = round(total, 2);\n      const orders = inside.reduce((t, s) => t + s.orders, 0);\n      const salesMet = rule.salesOp === 'over' ? amount > rule.salesThreshold : amount >= rule.salesThreshold;\n      const txnMet = rule.txnThreshold > 0 && orders >= rule.txnThreshold;\n      const both = rule.join === 'and' && rule.txnThreshold > 0;\n      const crossed = both ? salesMet && txnMet : salesMet || txnMet;\n      const bySales = amount / rule.salesThreshold;\n      const byOrders = rule.txnThreshold > 0 ? orders / rule.txnThreshold : null;\n      const ratio = byOrders === null ? bySales : both ? Math.min(bySales, byOrders) : Math.max(bySales, byOrders);\n      const found = { window: span.label, sales: amount, orders, crossed, ratio };\n      if (!best || (found.crossed && !best.crossed) || (found.crossed === best.crossed && found.ratio > best.ratio)) best = found;\n      // A straight-line forecast of this year, once there is enough of it.\n      const months = span.last - span.first + 1;\n      if (span.current && !both && months >= settings.minMonthsToProject && (amount * 12) / months > rule.salesThreshold) projected = true;\n    }\n    const status = registered.has(rule.state) ? 'registered' : best.crossed ? 'crossed' : best.ratio >= settings.nearRatio ? 'near' : projected ? 'projected' : 'ok';\n    const percent = Math.floor(best.ratio * 100);\n    states.push({ state: rule.state, status, window: best.window, sales: best.sales, orders: best.orders, percent });\n\n    const collected = round(sales.filter((s) => s.state === rule.state && s.channel === 'shopify' && monthNo(s.month) === last.done).reduce((t, s) => t + s.taxes, 0), 2);\n    if (status !== 'registered' && collected > 0) {\n      alerts.push({ kind: 'collecting', route: 0, state: rule.state, text: `${rule.state}: ${collected} tax was charged last month, but no registration is recorded` });\n    }\n    if (status !== 'registered' && RANK[status] > (RANK[before.get(rule.state)] ?? 0)) {\n      const figures = `${best.sales} sales and ${best.orders} orders in ${best.window}`;\n      if (status === 'crossed') alerts.push({ kind: 'crossed', route: 1, state: rule.state, text: `${rule.state}: threshold crossed with ${figures}. Ask your accountant about registering` });\n      else alerts.push({ kind: status, route: 2, state: rule.state, text: status === 'near' ? `${rule.state}: ${percent}% of the threshold with ${figures}` : `${rule.state}: on course to cross the threshold this year (${figures})` });\n    }\n  }\n  alerts.sort((a, b) => a.route - b.route);\n  const known = new Set(rules.map((r) => r.state));\n  const unmapped = [...new Set(sales.filter((s) => !known.has(s.state)).map((s) => s.state))].sort();\n\n  const open = states.filter((s) => s.status === 'crossed').map((s) => s.state);\n  const lines = [`Sales tax thresholds as of ${now.slice(0, 10)} (complete months only)`, '',\n    ...states.map((s) => `${s.state}: ${s.status}, ${s.percent}% (${s.sales} sales, ${s.orders} orders, ${s.window})`)];\n  if (open.length) lines.push('', `Crossed and not registered: ${open.join(', ')}`);\n  if (unmapped.length) lines.push('', `Sales with no rule row: ${unmapped.join(', ')}`);\n  if (invalid.length) lines.push('', `Rule rows that could not be read: ${invalid.join(', ')}`);\n  if (!rules.length) lines.push('', 'The rules table is empty, so nothing was checked.');\n  return { states, alerts, stale, invalid, unmapped, digest: lines.join('\\n') };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "6e693f90-ae93-5600-b189-38ea6cc877b2",
+      "name": "Anything to raise?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "83ce62ae-6c16-57c1-8768-232a5a106992",
+              "leftValue": "={{ $json.alerts.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "27e7e1ae-d496-5ef0-9592-0680ca5aa80f",
+      "name": "One item per alert",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "alerts",
+        "options": {}
+      }
+    },
+    {
+      "id": "1d57ac1d-05f1-5bd8-bc96-050226a4fa94",
+      "name": "Route alert",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.route }}"
+      },
+      "notes": "collecting | crossed | approaching",
+      "notesInFlow": true
+    },
+    {
+      "id": "d5fa4844-3c0e-568e-bd14-7687c213f8f4",
+      "name": "Warn about tax collected",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:rotating_light: {{ $json.text }}"
+      },
+      "notes": "Money held for a state you are not registered in",
+      "notesInFlow": true
+    },
+    {
+      "id": "ba5ac847-ac61-5daa-8ff6-72264f02d425",
+      "name": "Ticket the collected tax",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4020,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Sales tax charged without registration: {{ $json.state }}",
+        "additionalFields": {
+          "description": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "07cef314-d2a1-5cf4-b72e-59ef7b69581c",
+      "name": "Ticket the registration",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4020,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Review sales tax registration: {{ $json.state }}",
+        "additionalFields": {
+          "description": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "64a1ab81-69d7-5bed-a3bf-0f42de0df892",
+      "name": "Ask the accountant",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4020,
+        600
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.accountant }}",
+        "subject": "=Sales tax threshold crossed: {{ $json.state }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}.\n\nPlease confirm whether and from what date we must register and collect."
+      }
+    },
+    {
+      "id": "23e57a44-de85-55e4-9de2-83c165be28f1",
+      "name": "Heads-up in Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4020,
+        800
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "ae2a4143-07e5-534d-8d26-38fb94059965",
+      "name": "One row per state",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "states",
+        "options": {}
+      }
+    },
+    {
+      "id": "afdfe146-095d-557a-87f0-64b7edfb1ea7",
+      "name": "Save status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Status"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "runAt": "={{ $('Set period').first().json.now }}",
+            "state": "={{ $json.state }}",
+            "status": "={{ $json.status }}",
+            "window": "={{ $json.window }}",
+            "sales": "={{ $json.sales }}",
+            "orders": "={{ $json.orders }}",
+            "percent": "={{ $json.percent }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "15291b51-a101-5f63-8c5a-5f7eb4df56e2",
+      "name": "Email the monthly table",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4320,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.financeEmail }}",
+        "subject": "=Sales tax thresholds, {{ $('Set period').first().json.now.slice(0, 10) }}",
+        "emailType": "text",
+        "message": "={{ $json.digest }}"
+      }
+    },
+    {
+      "id": "8c3624a2-8e61-50d9-8ed9-a2ed707ec0b0",
+      "name": "Rules out of date?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9f268d63-6ed7-53b2-9ace-25fec25fbb8f",
+              "leftValue": "={{ $json.stale.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "44b48d0b-9e8e-57ad-99eb-1f7a4d003b08",
+      "name": "Ask to recheck rules",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4560,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=Please recheck the sales tax rules for {{ $json.stale.join(', ') }}: they were last verified more than {{ $('Settings').first().json.staleRuleDays }} days ago, or never."
+      }
+    },
+    {
+      "id": "8aa65eb6-f8d4-52f6-abc9-93c88c588ffe",
+      "name": "Log run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4320,
+        600
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "runAt": "={{ $('Set period').first().json.now }}",
+            "result": "={{ $json.alerts.length + ' alert(s), ' + $json.states.length + ' state(s)' }}"
+          },
+          "schema": []
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Monthly on the 3rd": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Set period",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set period": {
+      "main": [
+        [
+          {
+            "node": "Read state rules",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read registrations",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read other channels",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read last status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read state rules": {
+      "main": [
+        [
+          {
+            "node": "Wait for the tabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read registrations": {
+      "main": [
+        [
+          {
+            "node": "Wait for the tabs",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read other channels": {
+      "main": [
+        [
+          {
+            "node": "Wait for the tabs",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read last status": {
+      "main": [
+        [
+          {
+            "node": "Wait for the tabs",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for the tabs": {
+      "main": [
+        [
+          {
+            "node": "One request only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One request only": {
+      "main": [
+        [
+          {
+            "node": "Query Shopify sales",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Shopify sales": {
+      "main": [
+        [
+          {
+            "node": "Query worked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query worked?": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report broken query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report broken query": {
+      "main": [
+        [
+          {
+            "node": "Log failed run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Check thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check thresholds": {
+      "main": [
+        [
+          {
+            "node": "Anything to raise?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One row per state",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email the monthly table",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Rules out of date?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to raise?": {
+      "main": [
+        [
+          {
+            "node": "One item per alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per alert": {
+      "main": [
+        [
+          {
+            "node": "Route alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route alert": {
+      "main": [
+        [
+          {
+            "node": "Warn about tax collected",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ticket the collected tax",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ticket the registration",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ask the accountant",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Heads-up in Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per state": {
+      "main": [
+        [
+          {
+            "node": "Save status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rules out of date?": {
+      "main": [
+        [
+          {
+            "node": "Ask to recheck rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Monthly on the 3rd": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read state rules": [
+      {
+        "json": {
+          "state": "California",
+          "salesThreshold": 500000,
+          "salesOp": "over",
+          "txnThreshold": 0,
+          "join": "or",
+          "window": "current_or_previous_year",
+          "basis": "gross",
+          "marketplaceCounts": "TRUE",
+          "checkedOn": "2026-01-15"
+        }
+      },
+      {
+        "json": {
+          "state": "Texas",
+          "salesThreshold": 500000,
+          "salesOp": "atleast",
+          "txnThreshold": 0,
+          "join": "or",
+          "window": "rolling_12",
+          "basis": "gross",
+          "marketplaceCounts": "TRUE",
+          "checkedOn": "2026-01-15"
+        }
+      },
+      {
+        "json": {
+          "state": "New York",
+          "salesThreshold": 500000,
+          "salesOp": "over",
+          "txnThreshold": 101,
+          "join": "and",
+          "window": "ny_quarters",
+          "basis": "gross",
+          "marketplaceCounts": "TRUE",
+          "checkedOn": "2026-01-15"
+        }
+      },
+      {
+        "json": {
+          "state": "Georgia",
+          "salesThreshold": 100000,
+          "salesOp": "over",
+          "txnThreshold": 200,
+          "join": "or",
+          "window": "current_or_previous_year",
+          "basis": "gross",
+          "marketplaceCounts": "TRUE",
+          "checkedOn": "2026-01-15"
+        }
+      },
+      {
+        "json": {
+          "state": "Washington",
+          "salesThreshold": 100000,
+          "salesOp": "over",
+          "txnThreshold": 0,
+          "join": "or",
+          "window": "current_or_previous_year",
+          "basis": "gross",
+          "marketplaceCounts": "TRUE",
+          "checkedOn": "2026-01-15"
+        }
+      },
+      {
+        "json": {
+          "state": "Florida",
+          "salesThreshold": 100000,
+          "salesOp": "over",
+          "txnThreshold": 0,
+          "join": "or",
+          "window": "previous_year",
+          "basis": "gross",
+          "marketplaceCounts": "FALSE",
+          "checkedOn": "2025-05-01"
+        }
+      }
+    ],
+    "Read registrations": [
+      {
+        "json": {
+          "state": "California"
+        }
+      }
+    ],
+    "Read other channels": [
+      {
+        "json": {
+          "state": "Washington",
+          "month": "2026-01",
+          "sales": 30000,
+          "orders": 40,
+          "marketplace": "TRUE"
+        }
+      }
+    ],
+    "Read last status": [
+      {
+        "json": {
+          "state": "Texas",
+          "status": "near"
+        }
+      },
+      {
+        "json": {
+          "state": "Washington",
+          "status": "ok"
+        }
+      }
+    ],
+    "Query Shopify sales": [
+      {
+        "json": {
+          "data": {
+            "shopifyqlQuery": {
+              "tableData": {
+                "columns": [
+                  {
+                    "name": "month"
+                  },
+                  {
+                    "name": "shipping_region"
+                  },
+                  {
+                    "name": "gross_sales"
+                  },
+                  {
+                    "name": "net_sales"
+                  },
+                  {
+                    "name": "taxes"
+                  },
+                  {
+                    "name": "orders"
+                  }
+                ],
+                "rows": [
+                  {
+                    "month": "2026-01-01",
+                    "shipping_region": "California",
+                    "gross_sales": "210000",
+                    "net_sales": "210000",
+                    "taxes": "0",
+                    "orders": 900
+                  },
+                  {
+                    "month": "2026-02-01",
+                    "shipping_region": "California",
+                    "gross_sales": "220000",
+                    "net_sales": "220000",
+                    "taxes": "0",
+                    "orders": 950
+                  },
+                  {
+                    "month": "2025-06-01",
+                    "shipping_region": "Texas",
+                    "gross_sales": "300000",
+                    "net_sales": "300000",
+                    "taxes": "0",
+                    "orders": 400
+                  },
+                  {
+                    "month": "2026-02-01",
+                    "shipping_region": "Texas",
+                    "gross_sales": "210000",
+                    "net_sales": "210000",
+                    "taxes": "0",
+                    "orders": 300
+                  },
+                  {
+                    "month": "2025-09-01",
+                    "shipping_region": "New York",
+                    "gross_sales": "520000",
+                    "net_sales": "520000",
+                    "taxes": "0",
+                    "orders": 90
+                  },
+                  {
+                    "month": "2026-01-01",
+                    "shipping_region": "Georgia",
+                    "gross_sales": "30000",
+                    "net_sales": "30000",
+                    "taxes": "0",
+                    "orders": 210
+                  },
+                  {
+                    "month": "2025-12-01",
+                    "shipping_region": "Washington",
+                    "gross_sales": "40000",
+                    "net_sales": "40000",
+                    "taxes": "0",
+                    "orders": 60
+                  },
+                  {
+                    "month": "2026-02-01",
+                    "shipping_region": "Washington",
+                    "gross_sales": "15000",
+                    "net_sales": "15000",
+                    "taxes": "980.5",
+                    "orders": 30
+                  },
+                  {
+                    "month": "2025-07-01",
+                    "shipping_region": "Florida",
+                    "gross_sales": "20000",
+                    "net_sales": "20000",
+                    "taxes": "0",
+                    "orders": 50
+                  },
+                  {
+                    "month": "2026-02-01",
+                    "shipping_region": "Oregon",
+                    "gross_sales": "9000",
+                    "net_sales": "9000",
+                    "taxes": "0",
+                    "orders": 12
+                  }
+                ]
+              },
+              "parseErrors": []
+            }
+          }
+        }
+      }
+    ],
+    "Report broken query": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log failed run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Warn about tax collected": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ticket the collected tax": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ticket the registration": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask the accountant": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Heads-up in Slack": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save status": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email the monthly table": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to recheck rules": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

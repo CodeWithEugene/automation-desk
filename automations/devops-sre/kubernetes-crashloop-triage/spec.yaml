@@ -1,0 +1,71 @@
+title: Kubernetes crash loop triage with approved rollback
+summary: Takes a crash loop alert, gathers pod state, the crashed run's log, events and rollout history, names a likely cause, tells the owning team, and offers a rollback when a fresh release is to blame.
+effort: L
+tags: [kubernetes, sre, incident-response, alertmanager]
+problem: >
+  A crash loop alert says that a pod keeps restarting and nothing about why. Someone has to run describe, logs --previous,
+  get events and rollout history, then decide whether to roll back, often at night and often again for every replica.
+  Rolling back is wrong when the database is down, when GitOps will undo it, or when the pod was already failing before the release.
+who: [On-call engineers, Platform teams, Developers who own services]
+bottlenecks:
+  - {before: The same four commands are typed for every alert, after: The evidence is gathered before anyone opens a laptop}
+  - {before: One broken release pages once per replica, after: One incident per workload and silence while the diagnosis stays the same}
+  - {before: Rolling back is a guess, after: It is offered only when the failing pod is on a release made in the last two hours}
+  - {before: Logs with passwords are pasted into chat, after: Lines that look like credentials are blanked before they leave the cluster}
+trigger: {type: webhook, detail: "Alertmanager sends KubePodCrashLooping alerts, grouped by namespace and pod."}
+inputs:
+  - {name: alert, type: "{namespace, pod, container}", source: Alertmanager, required: true}
+  - {name: pod, type: "{replicaSet, containers}", source: Kubernetes API, required: false, notes: Missing when the pod is already gone}
+  - {name: "events and log", type: arrays, source: Kubernetes API, required: false, notes: "The log is from the previous, crashed run"}
+  - {name: "deployment and revisions", type: objects, source: Kubernetes API, required: false, notes: Missing for StatefulSets and bare pods}
+  - {name: reading, type: "{cause, summary, quote}", source: Claude, required: false}
+  - {name: incident, type: "{verdict, outage, postedAt}", source: Postgres, required: false}
+outputs:
+  - {name: action, type: "quiet, repeat or report", destination: Workflow, notes: Whether anyone is told}
+  - {name: verdict, type: string, destination: "Slack and Postgres", notes: "The likely cause, such as oom or missing-config"}
+  - {name: rollback, type: object, destination: Approver, notes: "Which revision to return to, or nothing"}
+steps:
+  - {name: Alertmanager webhook, kind: trigger, detail: Accepts only crash loop alerts with safe names., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Collect evidence, kind: fetch, detail: "Reads the pod, the previous log, events, the Deployment and its ReplicaSets.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Explain the log, kind: ai, detail: Claude names a cause and quotes the line that shows it., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Diagnose, kind: logic, detail: "Fixed rules on exit codes, reasons and events; the log reading only refines an application error.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell the team, kind: action, detail: Posts to the team's channel and records the incident., make: "Slack, Postgres", zapier: "Slack, PostgreSQL"}
+  - {name: Page when down, kind: action, detail: Opens a PagerDuty incident if no replica is available., make: PagerDuty, zapier: PagerDuty}
+  - {name: Ask to roll back, kind: human, detail: Shows the evidence and the target revision., make: Slack, zapier: Slack}
+  - {name: Roll back and check, kind: action, detail: "Patches the Deployment, waits three minutes and reports whether it worked.", make: HTTP, zapier: Webhooks by Zapier}
+ai:
+  role: Reads at most 60 redacted log lines and names a cause with a quote.
+  guardrail: The quote must appear in the log, only dependency, config and permission are accepted, and the reading never creates a rollback.
+decision_rules:
+  - A missing pod, a container ready for 10 minutes or fewer than 3 restarts is only logged.
+  - "Causes are checked in order: missing Secret or ConfigMap, out of memory, bad command (exit 126 or 127), liveness probe (exit 137 or 143), other SIGKILL, clean exit, then the log reading."
+  - A log reading counts only if its quote of at least 10 characters is in the log.
+  - A rollback is offered when the pod belongs to the current revision, that revision is at most 120 minutes old and an earlier one exists.
+  - No rollback for a dependency fault, a paused Deployment, a GitOps-managed one or a protected namespace.
+  - The same diagnosis for a workload is not repeated for 6 hours, unless the last replica has since gone.
+  - No available replica pages the on-call engineer.
+failure_modes:
+  - {what: The pod was replaced before it could be read, handling: The alert is logged as gone and the next one is handled}
+  - {what: The Deployment changed while the approval waited, handling: The patch tests the revision number first and is refused}
+  - {what: Claude fails or invents a quote, handling: The message says so and the rule-based cause stands}
+  - {what: The rollback does not restore the replicas, handling: The team is told to take over by hand}
+idempotency: One incident row per workload. Repeats only raise a counter, and a resolved alert closes the row. A rollback cannot apply twice because the revision number moves.
+security: >
+  The service account needs get and list on pods, pods/log, events, deployments and replicasets, and patch on deployments only where rollback is wanted.
+  Log lines and events are redacted by pattern before they reach Claude or Slack, which will not catch every secret. Do not use this on namespaces whose logs hold personal data.
+limits: >
+  Deployments only get rollbacks. Init container crashes are not read. One alert is handled per delivery, so group by pod.
+  The diagnosis is a likely cause, not proof. The approval message has no time limit unless you set one.
+  The Rust program trusts public certificate authorities only, so reach a cluster with a private one through a proxy that has a public certificate.
+metrics: [Minutes from alert to diagnosis, Share of diagnoses the team agrees with, Rollbacks offered and accepted, Repeat alerts suppressed]
+setup:
+  - "Create the tables: crash_incidents(workload text primary key, namespace text, pod text, verdict text, outage boolean, status text, posted_at timestamptz, seen int) and crash_log(id serial primary key, workload text, outcome text, at timestamptz)."
+  - Create a ServiceAccount with the permissions under Security and use its token as an Authorization header credential.
+  - "Set the API server address, Slack channels and PagerDuty service in Settings. For Python with a private certificate authority, set SSL_CERT_FILE."
+  - "Add the webhook to Alertmanager with send_resolved on, group_by namespace and pod, and a bearer token."
+sources:
+  - {title: "Prometheus runbook: KubePodCrashLooping", url: "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepodcrashlooping/", note: The alert and the usual causes}
+  - {title: "Kubernetes: debug running pods", url: "https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/", note: "Previous logs, events and last state"}
+  - {title: "Kubernetes: Deployments", url: "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/", note: "Revisions, ReplicaSets, rollback and paused rollouts"}
+  - {title: "Robusta: built-in alert enrichment", url: "https://docs.robusta.dev/master/playbook-reference/builtin-alert-enrichment.html", note: "How teams do it today: logs and events attached to the alert"}
+  - {title: "Alertmanager configuration", url: "https://prometheus.io/docs/alerting/latest/configuration/", note: Webhook payload}

@@ -1,0 +1,60 @@
+title: Release notes from merged pull requests, checked and approved
+summary: When a version tag is pushed, collects the pull requests in that range, has Claude write user-facing sentences, checks them, saves a draft release and publishes it after a yes.
+effort: M
+tags: [releases, changelog, github, claude]
+problem: >
+  Release notes are written from memory on release day, or generated as a dump of commit titles that means nothing
+  to users. Reverted work is announced, breaking changes hide between chores, and a direct commit to the branch is
+  missed altogether.
+who: [Maintainers, Product engineering teams, Developer relations]
+bottlenecks:
+  - {before: Somebody reads the commit log and rewrites it by hand, after: A draft is ready minutes after the tag}
+  - {before: A feature that was reverted is still announced, after: The change and its revert cancel out}
+  - {before: A breaking change ships in a minor version unnoticed, after: The draft warns before anything is public}
+trigger: {type: webhook, detail: "GitHub push event for a tag like v1.4.0."}
+inputs:
+  - {name: commits, type: "array of {sha, message, parent}", source: GitHub compare API, required: true}
+  - {name: pulls, type: "merged pull requests whose merge commit is in the range", source: GitHub pulls API, required: true}
+  - {name: ai, type: "{entries, highlight} or {error}", source: Claude, required: true}
+  - {name: "tag and previousTag", type: text, source: Event and releases API, required: true}
+outputs:
+  - {name: body, type: markdown, destination: GitHub release}
+  - {name: warnings, type: array, destination: Approval message and log}
+  - {name: status, type: "draft or empty", destination: Routing}
+steps:
+  - {name: Tag pushed, kind: trigger, detail: Other refs are logged and ignored., make: GitHub webhook, zapier: GitHub trigger}
+  - {name: Find the range, kind: fetch, detail: "Previous published version, commits and merged pull requests.", make: GitHub API, zapier: Webhooks by Zapier}
+  - {name: Write sentences, kind: ai, detail: One sentence per pull request from its title and description., make: Anthropic Claude, zapier: Anthropic Claude}
+  - {name: Check and assemble, kind: logic, detail: "Categories, reverts, rejected text and warnings.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Save a draft, kind: action, detail: Nothing is public yet., make: GitHub, zapier: GitHub}
+  - {name: Approve, kind: human, detail: A maintainer reads the warnings and publishes or leaves the draft., make: Slack, zapier: Slack}
+  - {name: Publish and tell, kind: action, detail: The release goes public and the channel is told., make: "GitHub and Slack", zapier: "GitHub and Slack"}
+  - {name: Log, kind: store, detail: "Published, kept as draft, empty or ignored.", make: Google Sheets, zapier: Google Sheets}
+ai:
+  role: Writes one user-facing sentence per pull request and a short highlight.
+  guardrail: "Only numbers that were sent are used. Text over its limit or with links, mentions or line breaks is replaced by the title. A person approves before publishing."
+decision_rules:
+  - "Sections in order of precedence: breaking (a ! mark, label or BREAKING CHANGE), security, reverted, added, fixed, changed."
+  - "refactor, chore, ci, test, docs and build are counted but not listed. skip-changelog is left out."
+  - "A revert of a pull request from the same range removes both."
+  - "A summary must be at most 200 characters, the highlight 400, with no link, @ or line break."
+  - "Breaking changes need a major version, or a minor one below 1.0.0, else a warning."
+  - "Mainline commits with no matched pull request, and unread commits, are warnings."
+failure_modes:
+  - {what: Claude refuses or fails, handling: "Titles are used, and the approval message says so"}
+  - {what: The repository has no earlier release, handling: A message asks for the first notes by hand}
+  - {what: Rebase merging, handling: Only the last commit of a pull request matches; the others are listed as direct commits}
+  - {what: Very large ranges, handling: "250 commits and the 100 most recently updated closed pull requests are read, and gaps show as warnings"}
+idempotency: If any release, draft included, already exists for the tag, the run stops. Delete the draft to build it again.
+security: "Contributor text is data to the model, and its output is filtered for links and mentions. Public repositories only send public text; for private ones check your data policy before using Claude."
+limits: "Pre-release tags are not handled. It does not write CHANGELOG.md or choose the version number."
+metrics: [Time from tag to published notes, Share of drafts published unchanged, Warnings per release]
+setup:
+  - "Create a Google Sheet tab Releases (loggedAt, repo, tag, outcome, detail)."
+  - "Add a push webhook with the secret header, and connect GitHub (contents write), Anthropic, Slack and Google Sheets."
+  - "Publish the first release by hand, then push the next version tag."
+sources:
+  - {title: "GitHub Docs: Automatically generated release notes", url: "https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes", note: The built-in label-based list this improves on}
+  - {title: "Keep a Changelog", url: "https://keepachangelog.com/en/1.1.0/", note: "Write for people, group by kind of change, do not dump commit logs"}
+  - {title: "GitHub REST API: Commits and compare", url: "https://docs.github.com/en/rest/commits/commits", note: The 250 commit limit of a comparison}
+  - {title: "GitHub REST API: Releases", url: "https://docs.github.com/en/rest/releases/releases", note: Draft and publish fields}

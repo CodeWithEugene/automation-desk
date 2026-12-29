@@ -1,0 +1,152 @@
+nodes:
+  - name: Ticket changed
+    section: 1. Receive
+    type: webhook
+    params: {httpMethod: POST, path: vip-escalation, authentication: headerAuth, options: {}}
+    note: Zendesk trigger sends ticket_id
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, zendeskUrl: "https://example.zendesk.com", vipChannel: "#vip", leadChannel: "#support-leads", pagerService: PSERVICE1, pagerFrom: oncall@example.com, directorEmail: director@example.com, fallbackManager: cs-team@example.com, pileUp: 3, ackMinutes: {platinum: [15, 60, 240], gold: [30, 120, 480]}}
+  - name: Fetch ticket
+    type: httpRequest
+    params: &zendesk
+      url: "={{ $json.zendeskUrl }}/api/v2/tickets/{{ Number($('Ticket changed').first().json.body.ticket_id) }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+  - name: Fetch replies
+    type: httpRequest
+    params: {<<: *zendesk, url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Fetch ticket').first().json.ticket.id }}/comments?include=users"}
+  - name: Fetch organisation tickets
+    type: httpRequest
+    onError: continue
+    params: {<<: *zendesk, url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/organizations/{{ $('Fetch ticket').first().json.ticket.organization_id ?? 0 }}/tickets"}
+
+  - name: Read accounts
+    section: 2. Who is it
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Accounts}
+  - name: Read escalation log
+    type: googleSheets
+    always: true
+    executeOnce: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Escalations}
+  - name: Build input
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const t = $('Fetch ticket').first().json.ticket;
+      const talk = $('Fetch replies').first().json;
+      const role = new Map((talk.users ?? []).map((u) => [u.id, u.role]));
+      const account = $('Read accounts').all().map((i) => i.json).find((a) => t.organization_id && a.orgId === t.organization_id);
+      const others = $('Fetch organisation tickets').first().json.tickets ?? [];
+      return [{ json: {
+        now: new Date().toISOString(),
+        ticket: { id: t.id, subject: t.subject ?? '', description: String(t.description ?? '').slice(0, 2000), priority: t.priority, status: t.status, tags: t.tags },
+        account: account ? { name: account.name, tier: account.tier, manager: account.manager || null } : null,
+        comments: talk.comments.map((c) => ({ public: c.public, fromAgent: ['agent', 'admin'].includes(role.get(c.author_id)) })),
+        openCount: others.filter((o) => !['solved', 'closed'].includes(o.status)).length,
+        log: $('Read escalation log').all().map((i) => i.json).filter((l) => l.ticketId === t.id && l.outcome === 'escalated').map((l) => ({ severity: l.severity })),
+        settings: { pileUp: s.pileUp, ackMinutes: s.ackMinutes, fallbackManager: s.fallbackManager },
+      } }];
+
+  - {name: Grade the ticket, section: 3. Decide, type: logic}
+  - {name: "Escalate?", type: if, when: "$json.action === 'escalate'"}
+  - name: Record why not
+    type: googleSheets
+    after: "Escalate?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Escalations}
+      columns: {mappingMode: defineBelow, value: {ticketId: "={{ $('Build input').first().json.ticket.id }}", outcome: skipped, detail: "={{ $json.reason }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - name: Raise priority
+    section: 4. Escalate
+    type: httpRequest
+    after: "Escalate?:true"
+    params:
+      method: PUT
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Build input').first().json.ticket.id }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ticket: { priority: $json.priority } }) }}"
+  - {name: "Page now?", type: if, when: "$('Grade the ticket').first().json.page"}
+  - name: Page on-call
+    type: pagerDuty
+    after: "Page now?:true"
+    onError: continue
+    params: {authentication: apiToken, title: "={{ $('Grade the ticket').first().json.summary }}", serviceId: "={{ $('Settings').first().json.pagerService }}", email: "={{ $('Settings').first().json.pagerFrom }}", additionalFields: {incidentKey: "=zendesk-{{ $('Build input').first().json.ticket.id }}"}}
+  - name: Tell the VIP channel
+    type: slack
+    after: [Page on-call, "Page now?:false"]
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.vipChannel }}"}, text: "={{ $('Grade the ticket').first().json.summary }}{{ $json.error ? ' PagerDuty did not open a new incident; one may already be open. Check PagerDuty.' : '' }}"}
+  - name: Email account manager
+    type: gmail
+    params: {sendTo: "={{ $('Grade the ticket').first().json.accountManager }}", subject: "=VIP ticket {{ $('Build input').first().json.ticket.id }}", emailType: text, message: "={{ $('Grade the ticket').first().json.summary }}"}
+  - name: Log escalation
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Escalations}
+      columns: {mappingMode: defineBelow, value: {ticketId: "={{ $('Build input').first().json.ticket.id }}", severity: "={{ $('Grade the ticket').first().json.severity }}", outcome: escalated, detail: "={{ $('Grade the ticket').first().json.reason }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - name: Wait for first deadline
+    section: 5. Check for a reply
+    type: wait
+    params: {resume: specificTime, dateTime: "={{ $('Grade the ticket').first().json.ackBy }}"}
+  - name: Read replies again
+    type: httpRequest
+    params: {<<: *zendesk, url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Build input').first().json.ticket.id }}/comments?include=users"}
+  - name: "Answered in time?"
+    type: if
+    when: "$json.comments.some((c) => c.public && ($json.users ?? []).some((u) => u.id === c.author_id && u.role !== 'end-user'))"
+  - name: Log answered in time
+    type: googleSheets
+    after: "Answered in time?:true"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Escalations}
+      columns: {mappingMode: defineBelow, value: {ticketId: "={{ $('Build input').first().json.ticket.id }}", outcome: answered, at: "={{ $('Grade the ticket').first().json.ackBy }}"}, schema: []}
+  - name: Escalate to the lead
+    type: slack
+    after: "Answered in time?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "=:warning: No reply yet. {{ $('Grade the ticket').first().json.summary }} Take it over now."}
+
+  - name: Wait for second deadline
+    section: 6. Last step
+    type: wait
+    params: {resume: specificTime, dateTime: "={{ $('Grade the ticket').first().json.finalBy }}"}
+  - name: Read replies once more
+    type: httpRequest
+    params: {<<: *zendesk, url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Build input').first().json.ticket.id }}/comments?include=users"}
+  - name: "Answered after the lead?"
+    type: if
+    when: "$json.comments.some((c) => c.public && ($json.users ?? []).some((u) => u.id === c.author_id && u.role !== 'end-user'))"
+  - name: Log late answer
+    type: googleSheets
+    after: "Answered after the lead?:true"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Escalations}
+      columns: {mappingMode: defineBelow, value: {ticketId: "={{ $('Build input').first().json.ticket.id }}", outcome: answered late, at: "={{ $('Grade the ticket').first().json.finalBy }}"}, schema: []}
+  - name: Email the director
+    type: gmail
+    after: "Answered after the lead?:false"
+    params: {sendTo: "={{ $('Settings').first().json.directorEmail }}", subject: "=Unanswered VIP ticket {{ $('Build input').first().json.ticket.id }}", emailType: text, message: "={{ $('Grade the ticket').first().json.summary }}\n\nNobody has replied, including after the support lead was told."}
+  - name: Log missed target
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Escalations}
+      columns: {mappingMode: defineBelow, value: {ticketId: "={{ $('Build input').first().json.ticket.id }}", outcome: missed, at: "={{ $('Grade the ticket').first().json.finalBy }}"}, schema: []}

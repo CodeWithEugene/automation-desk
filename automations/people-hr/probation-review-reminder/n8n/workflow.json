@@ -1,0 +1,979 @@
+{
+  "name": "Probation review reminders with decision deadlines",
+  "nodes": [
+    {
+      "id": "5b2ab89f-5b80-5470-be53-5879dc9f7a1f",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Probation review reminders with decision deadlines\nWorks out each new starter's probation end and the last safe day to decide, chases the manager on a rising scale, and tells HR when a date is about to be missed or has passed.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with tabs Reviews (employeeId, stage, outcome, submittedAt, extendedTo, confirmedInWritingOn), Reminders (key, employeeId, stage, level, sentOn) and Partners (department, email).\n2. Point a review form at the Reviews tab, using plain dates (YYYY-MM-DD).\n3. Add a BambooHR API key, then connect Gmail, Google Calendar, Slack and Jira.\n4. Set probation length, notice days and the tracking start date in Settings to match your contracts.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 491
+      }
+    },
+    {
+      "id": "df7eadf6-0d99-519c-8f1f-e02ec81a544f",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 700,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "53ce11b7-71b7-5539-9b17-8dc26dcd4f21",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect records",
+        "width": 220,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "b4f259be-c837-5911-8fe9-e04c98ea71ac",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Work out deadlines",
+        "width": 700,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "99e03fe4-7609-59b9-96b1-971e643bf378",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1790,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Ask managers",
+        "width": 460,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "0f87f6ac-e5d9-586c-a725-7c7074db114a",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2330,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Escalate to HR",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "b6cc33d6-6269-5cbe-a258-b786ce8db9a0",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2870,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Remember what was sent",
+        "width": 460,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "a8fb0956-9e8e-562b-a150-0749b6209998",
+      "name": "Every weekday morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0c47a922-14ca-5611-b8c6-1b49c82295ee",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"bambooDomain\": \"example\",\n  \"calendarId\": \"hr-reviews@example.com\",\n  \"hrChannel\": \"#people-ops\",\n  \"hrLead\": \"hr-lead@example.com\",\n  \"reviewFormUrl\": \"https://forms.example.com/probation\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"trackHiresFrom\": \"2026-06-01\",\n  \"probationMonths\": 6,\n  \"noticeDays\": 14,\n  \"remindDays\": 21,\n  \"urgentDays\": 7,\n  \"midpointLeadDays\": 7,\n  \"absenceFlagDays\": 20,\n  \"repeatDays\": 7\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "2bbcee31-8b74-5239-9c80-45c5301faeb9",
+      "name": "Read the clock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { now: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "28f2f6ad-81ea-5b35-9b5a-21372bacbf43",
+      "name": "Read employees",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $('Settings').first().json.bambooDomain }}.bamboohr.com/api/v1/reports/custom",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "format",
+              "value": "json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: 'Probation', fields: ['displayName', 'department', 'hireDate', 'supervisorEmail', 'status', 'customProbationEndDate'] }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "BambooHR custom report",
+      "notesInFlow": true
+    },
+    {
+      "id": "12579559-21b1-5197-adc1-0f1f590e4aaa",
+      "name": "Read approved leave",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "url": "=https://{{ $('Settings').first().json.bambooDomain }}.bamboohr.com/api/v1/time_off/requests",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "start",
+              "value": "={{ $('Settings').first().json.trackHiresFrom }}"
+            },
+            {
+              "name": "end",
+              "value": "={{ $('Read the clock').first().json.now.slice(0, 10) }}"
+            },
+            {
+              "name": "status",
+              "value": "approved"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "53f7dc7e-4419-5a89-ac0d-199d8843d56a",
+      "name": "Read review forms",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reviews"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "1828f7aa-1b54-52ec-8513-35ab4eadf6b9",
+      "name": "Read reminder log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "57c39a65-f770-5bd2-9fb4-c4e5af20b65f",
+      "name": "Read HR partners",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        800
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Partners"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "5ab6a734-d909-5f01-b786-691883f8f059",
+      "name": "Wait for records",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1080,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "92bd183d-14de-569d-b913-70e7954c283b",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const settings = $('Settings').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst text = (v) => (v === undefined || v === null || v === '' ? null : v);\nconst employees = $('Read employees').first().json.employees.map((e) => ({ id: String(e.id), name: e.displayName, department: e.department || '',\n  hireDate: e.hireDate === '0000-00-00' ? null : text(e.hireDate), managerEmail: text(e.supervisorEmail), status: e.status, endDateOverride: text(e.customProbationEndDate) }));\nconst keys = ['trackHiresFrom', 'probationMonths', 'noticeDays', 'remindDays', 'urgentDays', 'midpointLeadDays', 'absenceFlagDays', 'repeatDays', 'hrLead', 'reviewFormUrl'];\nreturn [{ json: {\n  now: $('Read the clock').first().json.now, employees,\n  leave: all('Read approved leave').filter((x) => x.employeeId).map((x) => ({ employeeId: String(x.employeeId), start: x.start, end: x.end })),\n  reviews: all('Read review forms').filter((r) => r.employeeId).map((r) => ({ employeeId: String(r.employeeId), stage: r.stage, outcome: r.outcome, submittedAt: r.submittedAt, extendedTo: text(r.extendedTo), confirmedInWritingOn: text(r.confirmedInWritingOn) })),\n  reminders: all('Read reminder log').filter((r) => r.key).map((r) => ({ key: r.key, sentOn: r.sentOn })),\n  partners: all('Read HR partners').filter((p) => p.department).map((p) => ({ department: p.department, email: p.email })),\n  settings: Object.fromEntries(keys.map((k) => [k, settings[k]])),\n} }];"
+      }
+    },
+    {
+      "id": "114ab9e4-32a2-5a4a-9adb-cc5de8411dfb",
+      "name": "Review deadlines",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst day = (s) => Math.round(Date.parse(`${s.slice(0, 10)}T00:00:00Z`) / 864e5);\nconst iso = (d) => new Date(d * 864e5).toISOString().slice(0, 10);\n\n// Calendar months, clamped to the end of a short month: 31 August plus 6 months is 28 February.\nfunction addMonths(date, months) {\n  const [y, m, d] = date.split('-').map(Number);\n  const last = new Date(Date.UTC(y, m - 1 + months + 1, 0)).getUTCDate();\n  return Math.round(Date.UTC(y, m - 1 + months, Math.min(d, last)) / 864e5);\n}\n\nmodule.exports = function run({ now, employees, leave, reviews, reminders, partners, settings }) {\n  const today = day(now);\n  const lastSent = (key) => reminders.filter((r) => r.key === key).map((r) => r.sentOn).sort().at(-1);\n  const out = { today: iso(today), managerMails: [], bookings: [], escalations: [], tickets: [], hrText: null, absenceFlags: [], issues: [], logRows: [] };\n  const hrLines = [];\n  const log = (key, e, stage, level) => out.logRows.push({ key, employeeId: e.id, stage, level, sentOn: iso(today) });\n\n  for (const e of employees) {\n    if (e.status !== 'Active') continue;\n    if (!e.hireDate) { out.issues.push(`${e.name}: no hire date, so probation cannot be tracked`); continue; }\n    if (e.hireDate < settings.trackHiresFrom) continue;\n    const hire = day(e.hireDate);\n    const first = e.endDateOverride ? day(e.endDateOverride) : addMonths(e.hireDate, settings.probationMonths);\n    const mine = reviews.filter((r) => r.employeeId === e.id).sort((a, b) => (a.submittedAt < b.submittedAt ? -1 : a.submittedAt > b.submittedAt ? 1 : 0));\n    const finals = mine.filter((r) => r.stage === 'final');\n    if (finals.some((r) => r.outcome === 'pass')) continue;\n\n    // An extension counts only with a later date that was confirmed in writing before the old end date.\n    let end = first;\n    const notes = [];\n    for (const r of finals.filter((x) => x.outcome === 'extend')) {\n      if (r.extendedTo && day(r.extendedTo) > end && r.confirmedInWritingOn && day(r.confirmedInWritingOn) <= end) end = day(r.extendedTo);\n      else notes.push(` The extension recorded on ${r.submittedAt.slice(0, 10)} is not valid: it needs a later date, confirmed in writing by ${iso(end)}.`);\n    }\n\n    if (finals.some((r) => r.outcome === 'fail')) {\n      const key = `${e.id}|fail`;\n      if (!lastSent(key)) {\n        out.tickets.push({ employeeId: e.id, summary: `Probation not passed: ${e.name}`, description: `The manager recorded that ${e.name} has not passed probation (ends ${iso(end)}). HR runs the meeting, the notice and the letter. Nothing was sent to the employee.` });\n        log(key, e, 'final', 'fail');\n      }\n      continue;\n    }\n\n    const absent = leave.filter((l) => l.employeeId === e.id).reduce((n, l) => n + Math.max(0, Math.min(day(l.end), end) - Math.max(day(l.start), hire) + 1), 0);\n    if (absent > settings.absenceFlagDays) out.absenceFlags.push(e.id);\n\n    const deadline = end - settings.noticeDays;\n    const left = deadline - today;\n    const middle = hire + Math.floor((first - hire) / 2);\n    let stage = 'final';\n    let level = today > end ? 'lapsed' : left < 0 ? 'critical' : left <= settings.urgentDays ? 'urgent' : left <= settings.remindDays ? 'remind' : null;\n    if (!level) {\n      if (mine.some((r) => r.stage === 'midpoint') || today < middle - settings.midpointLeadDays || today > middle + 14) continue;\n      [stage, level] = ['midpoint', 'checkin'];\n    }\n\n    const key = `${e.id}|${stage}|${iso(end)}|${level}`;\n    const before = lastSent(key);\n    const repeats = level === 'critical' || level === 'lapsed';\n    if (before && !(repeats && today - day(before) >= settings.repeatDays)) continue;\n\n    const extra = (absent > settings.absenceFlagDays ? ` ${absent} days of approved leave fall inside the probation period; consider whether an extension is fair.` : '') + notes.join('');\n    const manager = e.managerEmail;\n    let sent = false;\n    if (level !== 'lapsed') {\n      if (!manager) out.issues.push(`${e.name}: no manager email, so the ${stage} reminder reached nobody`);\n      else {\n        const ask = stage === 'midpoint'\n          ? `Please hold a mid-probation check-in with ${e.name} around ${iso(middle)} and record it in the review form.`\n          : `${e.name}'s probation ends on ${iso(end)}. Record your decision (pass, extend or end) by ${iso(deadline)}; later than that leaves less than ${settings.noticeDays} days' notice. An extension must be confirmed to ${e.name} in writing before ${iso(end)}.`;\n        const late = level === 'critical' ? ' The decision date has passed and HR has been told.' : '';\n        out.managerMails.push({ employeeId: e.id, to: manager, subject: `Probation ${stage === 'midpoint' ? 'check-in' : 'decision'}: ${e.name} (${level})`, text: `${ask}${late}${extra}\\n\\nReview form: ${settings.reviewFormUrl}` });\n        sent = true;\n      }\n    }\n    if (level === 'remind' && manager) {\n      out.bookings.push({ employeeId: e.id, date: iso(Math.max(today + 1, deadline - 7)), attendee: manager, summary: `Probation review: ${e.name}`, description: `Decision due ${iso(deadline)}. Probation ends ${iso(end)}.` });\n    }\n    if (level === 'urgent' || repeats) {\n      const line = `${level.toUpperCase()}: ${e.name} (${e.department}), probation ends ${iso(end)}, decision due ${iso(deadline)}.${extra}`;\n      hrLines.push(line);\n      sent = true;\n      if (repeats) {\n        const partner = partners.find((p) => p.department === e.department);\n        out.escalations.push({ employeeId: e.id, to: partner ? partner.email : settings.hrLead, subject: `Probation ${level}: ${e.name}`, text: level === 'lapsed' ? `${line}\\n\\nThe end date has passed with no recorded outcome. Do not assume either a pass or a fail: check the contract and take advice.` : `${line}\\n\\nPlease reach the manager today.` });\n      }\n    }\n    const ticketKey = `${e.id}|ticket|${iso(end)}`;\n    if (level === 'lapsed' && !lastSent(ticketKey)) {\n      out.tickets.push({ employeeId: e.id, summary: `Probation end date passed with no outcome: ${e.name}`, description: `Probation ended ${iso(end)}. No pass, fail or valid extension is on record.${notes.join('')}` });\n      log(ticketKey, e, 'final', 'ticket');\n    }\n    if (sent) log(key, e, stage, level);\n  }\n  const lines = [...hrLines, ...out.issues];\n  if (lines.length) out.hrText = [`Probation reviews, ${iso(today)}`, ...lines.map((l) => `- ${l}`)].join('\\n');\n  return out;\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "549fa246-0132-58a1-8c42-726b20edf9e7",
+      "name": "One per manager mail",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "managerMails",
+        "options": {}
+      }
+    },
+    {
+      "id": "865a77fc-355e-55c7-8d66-a44a3e964e72",
+      "name": "Email manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2100,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "224330c7-4a52-5b72-aeb8-d1e7d4b3791a",
+      "name": "One per review slot",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "bookings",
+        "options": {}
+      }
+    },
+    {
+      "id": "114a9fa5-4d96-54fb-b8a2-f113f4c0c27d",
+      "name": "Book review slot",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        2100,
+        200
+      ],
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.calendarId }}"
+        },
+        "start": "={{ $json.date }}T09:00:00Z",
+        "end": "={{ $json.date }}T09:30:00Z",
+        "additionalFields": {
+          "summary": "={{ $json.summary }}",
+          "description": "={{ $json.description }}",
+          "attendees": "={{ $json.attendee }}",
+          "sendUpdates": "all"
+        }
+      },
+      "notes": "Puts the review in the diary",
+      "notesInFlow": true
+    },
+    {
+      "id": "f5a7049f-5622-5b98-90f8-35beb9e44aa3",
+      "name": "One per escalation",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "escalations",
+        "options": {}
+      }
+    },
+    {
+      "id": "3741c56e-fb8c-5738-8ddb-23ab2b0c4709",
+      "name": "Email HR partner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "ba8b8fbd-353a-5068-907f-d7ec65391de1",
+      "name": "One per HR ticket",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "tickets",
+        "options": {}
+      }
+    },
+    {
+      "id": "e6d72cb0-1f3b-52c8-8886-034273549636",
+      "name": "Open HR ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.summary }}",
+        "additionalFields": {
+          "description": "={{ $json.description }}"
+        }
+      }
+    },
+    {
+      "id": "18b6ce39-df3b-52e4-b328-98914715ac4c",
+      "name": "Anything for HR?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4d38e963-2c30-5809-84c4-f694209e079f",
+              "leftValue": "={{ Boolean($json.hrText) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ab149a04-1685-5800-8cd1-6c2a07235575",
+      "name": "Post HR digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2640,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.hrChannel }}"
+        },
+        "text": "={{ $json.hrText }}"
+      }
+    },
+    {
+      "id": "82d2796e-e628-50ca-b210-51ebd32825a2",
+      "name": "One per log row",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "logRows",
+        "options": {}
+      },
+      "notes": "Runs last, so a failed run repeats",
+      "notesInFlow": true
+    },
+    {
+      "id": "ec6a3fe6-d68d-55ea-9017-43c2c936f9e8",
+      "name": "Log reminders",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3180,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every weekday morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read the clock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the clock": {
+      "main": [
+        [
+          {
+            "node": "Read employees",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read approved leave",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read review forms",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read reminder log",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read HR partners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read employees": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read approved leave": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read review forms": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read reminder log": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read HR partners": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for records": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Review deadlines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review deadlines": {
+      "main": [
+        [
+          {
+            "node": "One per manager mail",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per review slot",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per escalation",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per HR ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything for HR?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per log row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per manager mail": {
+      "main": [
+        [
+          {
+            "node": "Email manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per review slot": {
+      "main": [
+        [
+          {
+            "node": "Book review slot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per escalation": {
+      "main": [
+        [
+          {
+            "node": "Email HR partner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per HR ticket": {
+      "main": [
+        [
+          {
+            "node": "Open HR ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything for HR?": {
+      "main": [
+        [
+          {
+            "node": "Post HR digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per log row": {
+      "main": [
+        [
+          {
+            "node": "Log reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read employees": [
+      {
+        "json": {
+          "title": "Probation",
+          "employees": [
+            {
+              "id": "101",
+              "displayName": "Amina Otieno",
+              "department": "Engineering",
+              "hireDate": "2026-07-15",
+              "supervisorEmail": "lead@example.com",
+              "status": "Active",
+              "customProbationEndDate": ""
+            },
+            {
+              "id": "102",
+              "displayName": "Brian Kiptoo",
+              "department": "Sales",
+              "hireDate": "2026-07-01",
+              "supervisorEmail": "sam@example.com",
+              "status": "Active",
+              "customProbationEndDate": ""
+            },
+            {
+              "id": "103",
+              "displayName": "Chipo Banda",
+              "department": "Engineering",
+              "hireDate": "2026-07-25",
+              "supervisorEmail": "lead@example.com",
+              "status": "Active",
+              "customProbationEndDate": ""
+            },
+            {
+              "id": "104",
+              "displayName": "Dev Patel",
+              "department": "Engineering",
+              "hireDate": "2026-10-01",
+              "supervisorEmail": "lead@example.com",
+              "status": "Active",
+              "customProbationEndDate": ""
+            },
+            {
+              "id": "105",
+              "displayName": "Esi Mensah",
+              "department": "Engineering",
+              "hireDate": "2026-06-01",
+              "supervisorEmail": "lead@example.com",
+              "status": "Active",
+              "customProbationEndDate": ""
+            },
+            {
+              "id": "106",
+              "displayName": "Farid Noor",
+              "department": "Engineering",
+              "hireDate": "2026-07-10",
+              "supervisorEmail": "lead@example.com",
+              "status": "Active",
+              "customProbationEndDate": ""
+            },
+            {
+              "id": "107",
+              "displayName": "Grace Wanjiru",
+              "department": "Engineering",
+              "hireDate": "2026-07-01",
+              "supervisorEmail": "lead@example.com",
+              "status": "Inactive",
+              "customProbationEndDate": ""
+            }
+          ]
+        }
+      }
+    ],
+    "Read approved leave": [
+      {
+        "json": {
+          "id": "9001",
+          "employeeId": "103",
+          "start": "2026-12-21",
+          "end": "2026-12-24",
+          "status": {
+            "status": "approved"
+          }
+        }
+      }
+    ],
+    "Read review forms": [
+      {
+        "json": {
+          "employeeId": 106,
+          "stage": "final",
+          "outcome": "pass",
+          "submittedAt": "2026-12-15",
+          "extendedTo": "",
+          "confirmedInWritingOn": ""
+        }
+      }
+    ],
+    "Read reminder log": [],
+    "Read HR partners": [
+      {
+        "json": {
+          "department": "Sales",
+          "email": "hr-sales@example.com"
+        }
+      }
+    ],
+    "Email manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Book review slot": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email HR partner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open HR ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post HR digest": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log reminders": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

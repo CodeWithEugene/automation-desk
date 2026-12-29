@@ -1,0 +1,59 @@
+title: Cron heartbeat monitor that notices silent failures
+summary: Jobs report start, success and failure; a sweep compares that with each job's cron schedule and finds runs that are missed, stuck, failed or finished far too fast.
+effort: M
+tags: [cron, heartbeat, monitoring, pagerduty, postgres]
+problem: >
+  Cron is silent. A backup that stopped running weeks ago looks exactly like one that runs fine, until someone needs it.
+  Simple "did it ping" monitors still miss a job that hangs, one that reports success after doing nothing,
+  and they bury the real problem under alerts from every job that depends on it.
+who: [Platform and operations teams, Data engineers, Anyone who owns scheduled jobs]
+bottlenecks:
+  - {before: A missed job is found when its output is needed, after: "The sweep reports it once the schedule plus grace time has passed"}
+  - {before: A hung job looks like a running job, after: "Each job has a time limit and an overrun is reported"}
+  - {before: A job that does nothing still exits 0, after: "A run far shorter than its usual duration is flagged"}
+  - {before: One broken job causes alerts from all that follow it, after: "Jobs waiting on a broken upstream job are marked blocked, without their own alert"}
+trigger: {type: webhook, detail: "Jobs post {event, job, runId} with event start, success or fail. A timer posts {event: sweep} every 5 minutes."}
+inputs:
+  - {name: jobs, type: "array of {job, schedule, graceMin, maxRunMin, since, pausedUntil, dependsOn, owner, channel, critical}", source: Jobs tab, required: true, notes: "Schedule is a five-field cron expression in UTC"}
+  - {name: pings, type: "array of {job, event, runId, at}", source: Postgres, required: true, notes: Last 35 days}
+  - {name: states, type: "array of {job, status, badSince, alertedAt, escalatedAt}", source: Postgres, required: false, notes: What has already been said}
+  - {name: scope, type: "job name or null", source: Request, required: true, notes: "A ping judges its own job; a sweep judges all"}
+outputs:
+  - {name: messages, type: array, destination: Slack}
+  - {name: pages and resolves, type: array, destination: PagerDuty}
+  - {name: escalations, type: array, destination: Gmail}
+  - {name: states, type: array, destination: Postgres, notes: Only jobs whose record changed}
+steps:
+  - {name: Receive a ping or sweep, kind: trigger, detail: "Checks the token and the fields.", make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Store the ping, kind: store, detail: "Saves it once and answers the job straight away.", make: Postgres, zapier: Postgres}
+  - {name: Load, kind: fetch, detail: "Reads the job register, recent pings and the alert states.", make: "Google Sheets, Postgres", zapier: "Google Sheets, Postgres"}
+  - {name: Judge each job, kind: logic, detail: "Evaluates the cron schedule, run times and dependencies.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell people, kind: action, detail: "Posts to the job's channel, pages for critical jobs, resolves on recovery and emails a lead after an hour.", make: "Slack, PagerDuty, Gmail", zapier: "Slack, PagerDuty, Gmail"}
+  - {name: Check in with an outside watcher, kind: action, detail: "After each sweep, so a dead monitor is noticed.", make: HTTP, zapier: Webhooks by Zapier}
+decision_rules:
+  - "A run is missed when the newest cron slot older than the grace time has no ping. A ping up to 1 minute early counts."
+  - "An unfinished run older than the job's limit is an overrun."
+  - "Suspicious: at least 5 earlier successful runs with a median of 5 minutes or more, and this run took under 20% of it. It never pages."
+  - "A job waiting on a missed, stuck or failed upstream job is blocked and not alerted."
+  - "Alert when a job turns bad or changes kind, remind after 240 minutes, email the lead after 60 minutes for critical jobs."
+  - "Only a finished successful run recovers a job."
+  - "Both day fields restricted means either may match, as in cron."
+failure_modes:
+  - {what: The monitor or its timer stops, handling: "Each sweep pings an outside dead man's switch, which alerts when the pings stop"}
+  - {what: A ping is delivered twice, handling: "The database keeps one row per job, run and event"}
+  - {what: A job sends no run ID, handling: The request is rejected with a 400 that says what is needed}
+  - {what: An alert fails to send after the state was saved, handling: "The next sweep does not repeat it until the reminder is due. Watch the workflow's error runs"}
+  - {what: Two runs of one job overlap, handling: "Each has its own run ID. Only the newest unfinished run is timed"}
+idempotency: Pings are unique on job, run and event. A state row is written only when something changes, so repeated sweeps stay quiet.
+security: The webhook needs a token, or anyone could fake a success. Job names are limited to safe characters. Messages contain job names and times only.
+limits: "Schedules are read as UTC with numbers, ranges, lists and steps; month and day names, @daily and time zones are not supported. Cron slots are searched 35 days back, so yearly jobs are not covered."
+metrics: [Missed runs found before anyone needed the output, Time from due time to alert, Alerts that needed no action]
+setup:
+  - "Create the tables: pings(job text, event text, run_id text, at timestamptz, UNIQUE(job, run_id, event)) and monitor_state(job text PRIMARY KEY, status text, bad_since timestamptz, alerted_at timestamptz, escalated_at timestamptz)."
+  - "Create a Jobs tab with the columns listed under inputs, one row per job."
+  - "In each job: run_id=$(date +%s)-$$, post start, run the command, then post success or fail with the same runId."
+  - "Start the sweep every 5 minutes: make a second n8n workflow with a Schedule Trigger and an HTTP Request that posts {\"event\": \"sweep\"} to the webhook with its auth header, or call it with curl from cron on another machine. Without it, missed jobs are noticed only when another job pings. Then create a check at an outside dead man's switch service for watcherUrl."
+sources:
+  - {title: "Healthchecks.io: measuring script run time", url: "https://healthchecks.io/docs/measuring_script_run_time/", note: "How hosted monitors pair start and success pings with run IDs"}
+  - {title: "crontab(5) manual page", url: "https://man7.org/linux/man-pages/man5/crontab.5.html", note: Field ranges and the either-day rule}
+  - {title: "PagerDuty: send an alert event", url: "https://docs.pagerduty.com/developer/send-alert-event", note: Trigger and resolve with a dedup key}

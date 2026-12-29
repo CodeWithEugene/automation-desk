@@ -1,0 +1,63 @@
+title: Shift swap matching with rest and overtime rules
+summary: When someone asks to give up a shift, finds colleagues who can legally and fairly take it, asks them in order, gets the manager's approval and moves the shift only if the roster has not changed.
+effort: L
+tags: [hr, scheduling, shifts, rota, slack, postgres]
+problem: >
+  Swaps are arranged in group chats. The first person to answer takes the shift, even if it leaves them eight hours
+  of rest or pushes them into overtime, and sometimes their certificate has lapsed. The manager hears about it late,
+  and the roster and the chat end up saying different things.
+who: [Ward and clinic managers, Retail and hospitality supervisors, Security and facilities rota owners]
+bottlenecks:
+  - {before: "A manager messages people one by one to find cover", after: "Qualified, rested and available colleagues are picked and asked in order"}
+  - {before: "Rest, weekly hours and certificates are checked from memory", after: "Every colleague is checked against the rules and the reason for leaving them out is kept"}
+  - {before: "The same willing person covers every time", after: "People who covered least in the last 30 days are asked first"}
+  - {before: "The roster is edited by hand after the fact", after: "The shift moves in one guarded update once the manager approves"}
+trigger: {type: webhook, detail: "POST {requestId, employeeId, shiftId} from a staff app or form, with a secret header."}
+inputs:
+  - {name: request, type: "{requestId, employeeId, shiftId}", source: Webhook, required: true}
+  - {name: shifts, type: "array of {id, employeeId, start, end, role, requires}", source: Postgres shifts, required: true, notes: "8 days back to 45 days ahead, UTC"}
+  - {name: staff, type: "array of {id, name, email, slackId, qualifications, maxWeeklyHours}", source: Postgres staff, required: true, notes: "qualifications is JSON [{code, expires}]"}
+  - {name: unavailable, type: "array of {employeeId, start, end}", source: Postgres unavailability, required: false, notes: "Leave and declared unavailability"}
+  - {name: pastSwaps, type: "array of {requestId, coverId, status, at}", source: Postgres swap_log, required: false}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Rest 11 h, overtime 40 h, 6 days in a row, 24 h notice, fairness 30 days"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: status, type: "offer, manager, reject or duplicate", destination: Routing}
+  - {name: candidates, type: "up to 2 with ask and approve texts", destination: "Slack direct message"}
+  - {name: excluded, type: "array of {name, why}", destination: Manager message}
+  - {name: "managerText, declinedText and rejectText", type: text, destination: "Slack and Gmail"}
+steps:
+  - {name: Receive request, kind: trigger, detail: "Checks the three fields.", make: Custom webhook, zapier: Webhooks by Zapier}
+  - {name: Read the roster, kind: fetch, detail: "Shifts, staff, unavailability and earlier swaps.", make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Match cover, kind: decision, detail: "Applies the rules to every colleague and ranks who is left.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask colleagues, kind: human, detail: "Asks the best match, then the next, each for up to 2 hours.", make: Slack, zapier: Slack}
+  - {name: Check again, kind: decision, detail: "Confirms the shift is still theirs before asking the manager.", make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Manager approval, kind: human, detail: "Shows who takes it and what it does to their week.", make: Slack, zapier: Slack}
+  - {name: Move the shift, kind: action, detail: "Updates the roster only if the owner is unchanged and the cover is free, then confirms to both.", make: "PostgreSQL, Gmail", zapier: "PostgreSQL, Gmail"}
+  - {name: Log the outcome, kind: store, detail: "Records approved, declined, escalated or rejected.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "A request already closed is ignored. An unknown person, unknown shift, someone else's shift or a started shift is rejected with the reason."
+  - "A shift starting in under 24 hours goes straight to the manager."
+  - "A colleague needs every required qualification, valid on the shift date."
+  - "No overlap with their shifts or unavailability, and at least 11 hours of rest before and after."
+  - "The week (Monday to Sunday, UTC) may not pass their maximum hours, and the run of days may not pass 6."
+  - "Order: not in overtime (over 40 hours), then fewest approved covers in 30 days, then fewest hours."
+  - "The two best are asked one after the other. No answer counts as no."
+  - "The shift moves only after the manager approves, and only if it is still the requester's and the cover is free."
+failure_modes:
+  - {what: "Nobody can cover or nobody accepts", handling: "The manager gets the request, who was left out and why"}
+  - {what: "The roster changes while people are answering", handling: "The guarded update changes nothing and the manager is told"}
+  - {what: "The webhook is delivered twice before the first run finishes", handling: "Both runs may ask colleagues. Only one update can succeed"}
+  - {what: "A colleague has no Slack ID", handling: "The message step fails and the run shows the error. Keep slack_id filled in"}
+idempotency: A request that reached approved, declined, escalated or rejected is ignored. The log holds one row per request, and the roster update cannot apply twice.
+security: "Protect the webhook with a secret header, and check in your app that employeeId is the signed-in person. Colleagues see only the requester's name and the shift."
+limits: "Times are compared in UTC, so set week boundaries and rest with your local rules in mind. It handles giving a shift away, not a two-way trade. Rest defaults follow the UK 11-hour daily rest; other places differ and weekly rest is not checked."
+metrics: [Time from request to answer, Share of requests covered without manager chasing, Overtime hours created by swaps, Covers per person]
+setup:
+  - "Create Postgres tables shifts (id, employee_id, starts_at, ends_at, role, requires text[]), staff (id, name, email, slack_id, qualifications jsonb, max_weekly_hours, active), unavailability (employee_id, starts_at, ends_at) and swap_log (request_id primary key, shift_id, status, cover_id, at)."
+  - "Connect Postgres, Slack and Gmail, and set the webhook's header secret."
+  - "Set the rest, hours and notice rules in Settings to match your contracts and law."
+  - "Send a test request for a shift next week."
+sources:
+  - {title: "GOV.UK: rest breaks at work", url: "https://www.gov.uk/rest-breaks-work", note: "11 hours of rest between working days"}
+  - {title: "Deputy developer docs: RosterSwap", url: "https://developer.deputy.com/docs/rosterswap-1", note: "How a scheduling product models a swap, with approval as its own state"}

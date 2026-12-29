@@ -195,6 +195,7 @@ New enterprise lead on Friday at 16:50 goes to the rep with the lowest weighted 
 4. Set office hours, utcOffsetMinutes (180 is Nairobi), channels and domains in Settings.
 5. Point the form at the webhook with the fields email, firstname, lastname, company, country, employees, interest, message, and a hidden field fax that people cannot see.
 6. Connect HubSpot (private app token), Google Sheets, Google Calendar and Slack.
+7. Give the HubSpot token the scopes crm.objects.contacts.read, crm.objects.contacts.write, crm.objects.companies.read and crm.objects.owners.read. HubSpot's documentation does not clearly say what tasks and notes need, so create one of each in a test run and add the scope that an error names.
 
 ### n8n
 
@@ -294,7 +295,7 @@ Run `python3 automations/_shared/tools/serve.py` and call `POST /run/inbound-lea
 
 **Security and privacy.** The form address is public, so add rate limiting or a CAPTCHA on the website. Form text is escaped before it goes to Slack, so a visitor cannot mention the whole channel. The log holds email addresses: limit who can open the sheet and delete old rows. The HubSpot token needs contacts, companies and owners scopes only.
 
-**Limits.** Office hours use one fixed offset from UTC for the whole team, so change it when daylight saving starts, and public holidays are not known. A lead is matched to an account by email domain only. The Python and Rust versions wait in the running process and only tell the manager about an overdue lead. One-click moving works in n8n.
+**Limits.** Office hours use one fixed offset from UTC for the whole team, so change it when daylight saving starts, and public holidays are not known. A lead is matched to an account by email domain only. The Python and Rust versions wait in the running process and only tell the manager about an overdue lead. One-click moving works in n8n. The HubSpot v3 paths used here become unsupported in September 2027, so move to the date-based versions before then.
 
 ## Measure it
 

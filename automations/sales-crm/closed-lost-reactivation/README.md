@@ -227,6 +227,7 @@ Claude reads the free-text loss notes and returns one reason from a fixed list, 
 3. Enter the sheet ID, channels and the sales manager's HubSpot owner ID in Settings.
 4. Connect HubSpot, Google Sheets, Slack and Claude.
 5. Ask whoever writes release notes to add a row to Releases with the words customers use for that feature.
+6. Check the internal names closed_lost_reason (deal), hs_num_open_deals (company) and hs_email_optout (contact) under Settings, Properties. HubSpot's documentation does not spell them out. With a wrong name, an opted-out contact or a company with an open deal is not recognised.
 
 ### n8n
 

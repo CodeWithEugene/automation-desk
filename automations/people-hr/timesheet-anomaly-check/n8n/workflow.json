@@ -1,0 +1,1421 @@
+{
+  "name": "Weekly timesheet anomaly check before payroll",
+  "nodes": [
+    {
+      "id": "9c98510c-fc88-5801-a87e-d2d481f10829",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Weekly timesheet anomaly check before payroll\nChecks last week's time entries for overlaps, very long days, missing breaks, unapproved overtime and gaps, asks the employee to fix them and lets payroll decide what to release.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with tabs Employees (userId, name, email, managerSlack, weeklyHours, exempt, mealRule), LeaveDays (userId, date), Overtime (userId, weekStart, hours) and Checks (weekStart, userId, severity, codes, hours).\n2. Create a Harvest personal access token and put the account ID and a contact User-Agent in Settings.\n3. Set channels and the payroll address, and connect Harvest, Google Sheets, Slack and Gmail.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 447
+      }
+    },
+    {
+      "id": "3662a8c9-af58-5c60-8420-cca3e55d09bb",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Read",
+        "width": 700,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "df4648e6-598b-58d8-9058-f569959d9353",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Gather",
+        "width": 700,
+        "height": 1290,
+        "color": 3
+      }
+    },
+    {
+      "id": "81bab9db-d338-5586-b7ff-508d1cac0a2e",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1490,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Check",
+        "width": 940,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "96f54af7-0f85-5898-b329-729e10e35487",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2510,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Ask employees",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "fb811579-9454-504a-ab4d-1e065999f00e",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3050,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Tell managers and HR",
+        "width": 460,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "40ea730e-d06a-5ded-bec2-e8f8e1f4e2c9",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3590,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Record",
+        "width": 460,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "eed38096-cd09-5a17-9c8d-e4a8bfa2b68f",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4130,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Payroll release",
+        "width": 700,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "17fcc30e-ec8b-521a-a5bb-0af2efc9cc1e",
+      "name": "Every Monday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "c04296ba-7b2a-52be-8a14-1ef00d283960",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"harvestAccountId\": \"100000\",\n  \"userAgent\": \"automation-desk (payroll@example.com)\",\n  \"country\": \"US\",\n  \"hrChannel\": \"#people-ops\",\n  \"payrollChannel\": \"#payroll\",\n  \"payrollEmail\": \"payroll@example.com\",\n  \"dailyMax\": 12,\n  \"weeklyLimit\": 40,\n  \"mealAfterHours\": 5,\n  \"mealMinutes\": 30,\n  \"lateDays\": 3\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "0eb971f3-629e-5e05-bbfa-f004280abfbd",
+      "name": "Choose week",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// The last complete Monday to Sunday week, and the week before it for comparison.\nconst now = new Date().toISOString();\nconst today = Date.parse(now.slice(0, 10));\nconst monday = today - ((new Date(today).getUTCDay() + 6) % 7) * 86400000;\nconst day = (offset) => new Date(monday + offset * 86400000).toISOString().slice(0, 10);\nreturn [{ json: { now, start: day(-7), end: day(-1), from: day(-14), year: day(-7).slice(0, 4) } }];"
+      }
+    },
+    {
+      "id": "69bf177c-fd4b-5cd9-9908-18d539d54fe8",
+      "name": "Read weekly log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "ca102316-f7bb-52bf-aa3b-943f2e053223",
+      "name": "Read employees",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Employees"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "ff16b4ec-7c71-5bb6-a99e-95dd0cf2fa38",
+      "name": "Read approved leave",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LeaveDays"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "af8a34b2-ebc0-584c-8ae8-022bebf2d7ff",
+      "name": "Read overtime approvals",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Overtime"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "9446c168-dcfc-53c7-b441-5d6e51e8a33c",
+      "name": "Fetch time entries",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        800
+      ],
+      "parameters": {
+        "url": "https://api.harvestapp.com/v2/time_entries",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "harvestApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "from",
+              "value": "={{ $json.from }}"
+            },
+            {
+              "name": "to",
+              "value": "={{ $json.end }}"
+            },
+            {
+              "name": "per_page",
+              "value": "2000"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Harvest-Account-Id",
+              "value": "={{ $('Settings').first().json.harvestAccountId }}"
+            },
+            {
+              "name": "User-Agent",
+              "value": "={{ $('Settings').first().json.userAgent }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "66122502-7a15-5cdb-9461-e8a0dd93daf3",
+      "name": "Fetch public holidays",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        1000
+      ],
+      "parameters": {
+        "url": "={{ 'https://date.nager.at/api/v3/PublicHolidays/' + $json.year + '/' + $('Settings').first().json.country }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "f0199c7a-df02-5f5c-bb9c-6a3a6ac84e16",
+      "name": "Wait for reads",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 6
+      }
+    },
+    {
+      "id": "3be75c87-0e34-5bc1-935d-825525b7d7e3",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Choose week').first().json;\nconst s = $('Settings').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst yes = (v) => v === true || String(v).toLowerCase() === 'yes';\nconst page = $('Fetch time entries').first().json;\nconst history = all('Read weekly log').filter((r) => r.userId).map((r) => ({ weekStart: r.weekStart, userId: String(r.userId), severity: r.severity }));\nreturn [{ json: { now: plan.now, week: { start: plan.start, end: plan.end }, done: history.some((h) => h.weekStart === plan.start), truncated: !!page.next_page,\n  employees: all('Read employees').filter((e) => e.userId).map((e) => ({ userId: String(e.userId), name: e.name, email: e.email, managerSlack: e.managerSlack, weeklyHours: Number(e.weeklyHours), exempt: yes(e.exempt), mealRule: yes(e.mealRule) })),\n  entries: page.time_entries.map((e) => ({ userId: String(e.user.id), date: e.spent_date, hours: e.hours, started: e.started_time ?? null, ended: e.ended_time ?? null, project: e.project?.name ?? '', notes: e.notes ?? '', running: e.is_running === true, createdAt: e.created_at })),\n  leave: all('Read approved leave').filter((l) => l.userId).map((l) => ({ userId: String(l.userId), date: l.date })),\n  overtime: all('Read overtime approvals').filter((o) => o.userId).map((o) => ({ userId: String(o.userId), weekStart: o.weekStart, hours: Number(o.hours) })),\n  holidays: all('Fetch public holidays').filter((h) => h.global && h.types.includes('Public')).map((h) => h.date),\n  history, settings: { dailyMax: s.dailyMax, weeklyLimit: s.weeklyLimit, mealAfterHours: s.mealAfterHours, mealMinutes: s.mealMinutes, lateDays: s.lateDays } } }];"
+      }
+    },
+    {
+      "id": "661ce9aa-eaf5-5ab5-b768-7bffa5580233",
+      "name": "Week already checked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "706393b2-5d2a-5421-9082-48b53aa3789d",
+              "leftValue": "={{ $json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4a0c03e6-f911-5a07-807c-cd9c40ad08ca",
+      "name": "Say it was checked",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.payrollChannel }}"
+        },
+        "text": "=The week of {{ $json.week.start }} was already checked. Remove its rows from the Checks tab to run it again."
+      }
+    },
+    {
+      "id": "d9b266a8-c728-5fb4-9bd6-5d0d56a7d867",
+      "name": "Find anomalies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;\nconst shift = (date, days) => new Date(Date.parse(date) + days * DAY).toISOString().slice(0, 10);\nconst WEIGHT = { high: 0, medium: 1, low: 2 };\n\n// Harvest sends \"9:00am\" or \"09:00\", depending on the account setting.\nfunction clock(text) {\n  const m = /^(\\d{1,2}):(\\d{2})\\s*(am|pm)?$/i.exec(String(text ?? '').trim());\n  if (!m) return null;\n  const hour = m[3] ? (Number(m[1]) % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0) : Number(m[1]);\n  return hour * 60 + Number(m[2]);\n}\n\n// Timed stretches of one day. Gaps shorter than a meal break do not interrupt a stretch.\nfunction stretches(spans, mealMinutes) {\n  const out = [];\n  for (const [from, to] of [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {\n    const last = out.at(-1);\n    if (last && from - last[1] < mealMinutes) last[1] = Math.max(last[1], to);\n    else out.push([from, to]);\n  }\n  return out;\n}\n\nfunction check(person, data, days) {\n  const { week, settings, holidays } = data;\n  const all = data.entries.filter((e) => e.userId === person.userId);\n  const mine = all.filter((e) => e.date >= week.start && e.date <= week.end);\n  const leave = data.leave.filter((l) => l.userId === person.userId).map((l) => l.date);\n  const findings = [];\n  const add = (severity, code, date, detail) => findings.push({ severity, code, date, detail });\n  let meal = 0;\n  for (const date of days) {\n    const today = mine.filter((e) => e.date === date);\n    const hours = round(today.reduce((s, e) => s + e.hours, 0));\n    const weekday = new Date(Date.parse(date)).getUTCDay();\n    const offDay = weekday === 0 || weekday === 6 || holidays.includes(date);\n    if (!today.length) {\n      if (!offDay && !leave.includes(date) && person.weeklyHours >= 35) add('medium', 'missing_day', date, 'no time logged on a working day');\n      continue;\n    }\n    if (today.some((e) => e.running)) add('high', 'running_timer', date, 'a timer is still running');\n    if (hours > settings.dailyMax) add('high', 'long_day', date, `${hours} hours in one day, above ${settings.dailyMax}`);\n    if (leave.includes(date)) add('medium', 'leave_conflict', date, `${hours} hours logged on a day of approved leave`);\n    else if (offDay) add('low', 'off_day_work', date, `${hours} hours on a weekend or holiday`);\n    const spans = today.map((e) => [clock(e.started), clock(e.ended)]).filter(([a, b]) => a !== null && b !== null && b > a).sort((a, b) => a[0] - b[0] || a[1] - b[1]);\n    let reach = 0;\n    if (spans.some(([from, to]) => { const hit = from < reach; reach = Math.max(reach, to); return hit; })) add('high', 'overlap', date, 'two entries cover the same time');\n    if (person.mealRule && stretches(spans, settings.mealMinutes).some(([a, b]) => b - a > settings.mealAfterHours * 60)) meal += 1;\n    const seen = today.map((e) => [e.project, e.notes, e.hours, e.started ?? ''].join('|'));\n    if (new Set(seen).size < seen.length) add('medium', 'duplicate', date, 'the same entry appears twice');\n  }\n  if (meal) add('medium', 'no_meal_break', '', `${meal} day(s) with more than ${settings.mealAfterHours} hours without a ${settings.mealMinutes} minute break`);\n  const hours = round(mine.reduce((s, e) => s + e.hours, 0));\n  const approved = data.overtime.filter((o) => o.userId === person.userId && o.weekStart === week.start).reduce((s, o) => s + o.hours, 0);\n  const overtime = person.exempt ? 0 : round(Math.max(0, hours - settings.weeklyLimit));\n  if (overtime > approved) add('high', 'unapproved_overtime', '', `${overtime} overtime hours, ${approved} approved`);\n  const signature = (rows, offset) => rows.map((e) => [shift(e.date, offset), e.project, e.hours, e.started ?? ''].join('|')).sort().join(';');\n  const previous = all.filter((e) => e.date < week.start);\n  if (mine.length >= 5 && signature(mine, 0) === signature(previous, 7)) add('low', 'copied_week', '', 'identical to the week before');\n  const late = mine.filter((e) => (Date.parse(e.createdAt.slice(0, 10)) - Date.parse(e.date)) / DAY > settings.lateDays).length;\n  if (late >= 3) add('low', 'late_entry', '', `${late} entries were added more than ${settings.lateDays} days after the work`);\n  findings.sort((a, b) => WEIGHT[a.severity] - WEIGHT[b.severity]);\n  return { hours, overtime, findings };\n}\n\nmodule.exports = function run(data) {\n  const { week, employees, history, settings } = data;\n  const days = Array.from({ length: 7 }, (_, i) => shift(week.start, i));\n  const base = { weekStart: week.start, weekEnd: week.end, people: [], asks: [], managerDigests: [], repeats: [], ready: [], held: [], logRows: [] };\n  if (data.truncated || !employees.length) {\n    const why = data.truncated ? 'Harvest returned more than one page of entries' : 'the employee list is empty';\n    return { ...base, status: 'blocked', summary: `Timesheet check for ${week.start} did not run: ${why}.`, repeatText: '', readyText: '' };\n  }\n  const line = (f) => `- ${f.date ? `${f.date}: ` : ''}${f.detail}`;\n  for (const person of employees) {\n    const { hours, overtime, findings } = check(person, data, days);\n    const worst = findings[0]?.severity;\n    const route = worst === 'high' ? 'review' : worst === 'medium' ? 'ask' : worst === 'low' ? 'note' : 'clean';\n    const p = { userId: person.userId, name: person.name, email: person.email, managerSlack: person.managerSlack, route, hours, overtime, findings };\n    base.people.push(p);\n    if (route === 'review' || route === 'ask') {\n      base.asks.push({ email: person.email, subject: `Please check your timesheet for ${week.start}`,\n        text: [`Hello ${person.name},`, '', `Please look at these points in your time for ${week.start} to ${week.end}:`, ...findings.filter((f) => f.severity !== 'low').map(line), '', 'Correct the entries, or reply to say why they are right. Nothing has been changed, and hours you worked will be paid.'].join('\\n') });\n    }\n    const past = history.filter((h) => h.userId === person.userId && h.severity === 'high' && h.weekStart < week.start && h.weekStart >= shift(week.start, -21));\n    if (route === 'review' && new Set(past.map((h) => h.weekStart)).size >= 2) base.repeats.push(person.name);\n    (route === 'review' ? base.held : base.ready).push(person.name);\n    base.logRows.push({ weekStart: week.start, userId: person.userId, severity: worst ?? 'none', codes: findings.map((f) => f.code).join(', '), hours });\n  }\n  for (const manager of [...new Set(base.people.map((p) => p.managerSlack))]) {\n    const team = base.people.filter((p) => p.managerSlack === manager && p.route !== 'clean');\n    if (team.length) base.managerDigests.push({ channel: manager, text: [`Timesheets for week of ${week.start}:`, ...team.map((p) => `${p.name}, ${p.hours} h (${p.route}): ${p.findings.map((f) => f.detail).join('; ')}`)].join('\\n') });\n  }\n  const status = base.people.some((p) => p.route !== 'clean') ? 'findings' : 'clean';\n  return { ...base, status,\n    summary: `Week of ${week.start}: ${base.ready.length} ready for payroll, ${base.held.length} to review (${settings.weeklyLimit} h overtime line).`,\n    repeatText: `Serious timesheet findings in at least 3 of the last 4 weeks: ${base.repeats.join(', ')}.`,\n    readyText: `Ready for payroll, week of ${week.start}: ${base.ready.join(', ') || 'nobody'}.\\nNeeds review first: ${base.held.join(', ') || 'nobody'}.\\nRelease the ready list to payroll?` };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "8d1d9e5a-5fe5-569f-ac73-c22d0efdbc48",
+      "name": "Could run?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2040,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "08564872-c396-5799-a3ae-c68164b476b5",
+              "leftValue": "={{ $json.status !== 'blocked' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6a2c6a9d-4580-5569-a24c-533ef8431024",
+      "name": "Report blocked check",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2280,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.payrollChannel }}"
+        },
+        "text": "=:warning: {{ $json.summary }}"
+      }
+    },
+    {
+      "id": "1dd2d1b0-094b-553a-868b-43a82115b364",
+      "name": "One email per person",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "asks",
+        "options": {}
+      }
+    },
+    {
+      "id": "d9c4305f-d676-5f47-ac92-d88574d8f5d3",
+      "name": "Ask to check entries",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "77c1e4cb-417d-5736-98e6-c88955884f9c",
+      "name": "One digest per manager",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "managerDigests",
+        "options": {}
+      }
+    },
+    {
+      "id": "9ea948ed-aee3-5ae8-98f5-01030422e865",
+      "name": "Send manager digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "11b3c287-0fb3-5a00-b742-11397bb487fe",
+      "name": "Repeated problems?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3120,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3a4f2ae4-c0ef-5a5d-8b9b-50aa3dc94242",
+              "leftValue": "={{ $json.repeats.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7ebadf1b-b193-5488-b719-871b599da445",
+      "name": "Tell HR about repeats",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3360,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.hrChannel }}"
+        },
+        "text": "={{ $json.repeatText }}"
+      }
+    },
+    {
+      "id": "850d6679-3def-5499-83f8-58cafe5dae85",
+      "name": "One row per person",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "logRows",
+        "options": {}
+      }
+    },
+    {
+      "id": "a4a8d6d0-6e02-57fa-b059-e2c8a290a618",
+      "name": "Append weekly log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "58c4b3a8-4a24-58b5-bbb5-2aa773bac1bd",
+      "name": "Ask payroll to release",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4200,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.payrollChannel }}"
+        },
+        "message": "={{ $json.readyText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 1,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "eab11268-d403-53ef-90a2-e34947dc4066",
+      "name": "Release approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2f0f7b4b-d451-5498-84e0-093198bac91c",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "29d3d2d2-6e53-55c5-a268-014317028a3b",
+      "name": "Email payroll list",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4680,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.payrollEmail }}",
+        "subject": "=Timesheets ready, week of {{ $('Find anomalies').first().json.weekStart }}",
+        "emailType": "text",
+        "message": "={{ $('Find anomalies').first().json.summary + '\\nReady: ' + ($('Find anomalies').first().json.ready.join(', ') || 'nobody') + '\\nHeld for review: ' + ($('Find anomalies').first().json.held.join(', ') || 'nobody') }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "0d18205f-70b2-5980-b46c-0fce38f4ff39",
+      "name": "Say payroll is not released",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4680,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.payrollChannel }}"
+        },
+        "text": "=The list for {{ $('Find anomalies').first().json.weekStart }} was not released. Run payroll checks by hand before the deadline."
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every Monday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Choose week",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose week": {
+      "main": [
+        [
+          {
+            "node": "Read weekly log",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read employees",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read approved leave",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read overtime approvals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch time entries",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch public holidays",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read weekly log": {
+      "main": [
+        [
+          {
+            "node": "Wait for reads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read employees": {
+      "main": [
+        [
+          {
+            "node": "Wait for reads",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read approved leave": {
+      "main": [
+        [
+          {
+            "node": "Wait for reads",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read overtime approvals": {
+      "main": [
+        [
+          {
+            "node": "Wait for reads",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Fetch time entries": {
+      "main": [
+        [
+          {
+            "node": "Wait for reads",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Fetch public holidays": {
+      "main": [
+        [
+          {
+            "node": "Wait for reads",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Wait for reads": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Week already checked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Week already checked?": {
+      "main": [
+        [
+          {
+            "node": "Say it was checked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find anomalies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find anomalies": {
+      "main": [
+        [
+          {
+            "node": "Could run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Could run?": {
+      "main": [
+        [
+          {
+            "node": "One email per person",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One digest per manager",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Repeated problems?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One row per person",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ask payroll to release",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report blocked check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One email per person": {
+      "main": [
+        [
+          {
+            "node": "Ask to check entries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One digest per manager": {
+      "main": [
+        [
+          {
+            "node": "Send manager digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Repeated problems?": {
+      "main": [
+        [
+          {
+            "node": "Tell HR about repeats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per person": {
+      "main": [
+        [
+          {
+            "node": "Append weekly log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask payroll to release": {
+      "main": [
+        [
+          {
+            "node": "Release approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release approved?": {
+      "main": [
+        [
+          {
+            "node": "Email payroll list",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say payroll is not released",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every Monday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read weekly log": [
+      {
+        "json": {
+          "weekStart": "2026-12-07",
+          "userId": "12",
+          "severity": "high"
+        }
+      },
+      {
+        "json": {
+          "weekStart": "2026-12-14",
+          "userId": "12",
+          "severity": "high"
+        }
+      }
+    ],
+    "Read employees": [
+      {
+        "json": {
+          "userId": "11",
+          "name": "Ana Silva",
+          "email": "ana@example.com",
+          "managerSlack": "@maria",
+          "weeklyHours": 40,
+          "exempt": "no",
+          "mealRule": "yes"
+        }
+      },
+      {
+        "json": {
+          "userId": "12",
+          "name": "Ben Hart",
+          "email": "ben@example.com",
+          "managerSlack": "@maria",
+          "weeklyHours": 40,
+          "exempt": "no",
+          "mealRule": "yes"
+        }
+      }
+    ],
+    "Read approved leave": [],
+    "Read overtime approvals": [],
+    "Fetch time entries": [
+      {
+        "json": {
+          "time_entries": [
+            {
+              "id": 1,
+              "spent_date": "2026-12-21",
+              "hours": 4,
+              "started_time": "9:00am",
+              "ended_time": "1:00pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-21T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 2,
+              "spent_date": "2026-12-21",
+              "hours": 4,
+              "started_time": "1:30pm",
+              "ended_time": "5:30pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-21T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 3,
+              "spent_date": "2026-12-22",
+              "hours": 4,
+              "started_time": "9:00am",
+              "ended_time": "1:00pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-22T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 4,
+              "spent_date": "2026-12-22",
+              "hours": 4,
+              "started_time": "1:30pm",
+              "ended_time": "5:30pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-22T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 5,
+              "spent_date": "2026-12-23",
+              "hours": 4,
+              "started_time": "9:00am",
+              "ended_time": "1:00pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-23T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 6,
+              "spent_date": "2026-12-23",
+              "hours": 4,
+              "started_time": "1:30pm",
+              "ended_time": "5:30pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-23T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 7,
+              "spent_date": "2026-12-24",
+              "hours": 4,
+              "started_time": "9:00am",
+              "ended_time": "1:00pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-24T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 8,
+              "spent_date": "2026-12-24",
+              "hours": 4,
+              "started_time": "1:30pm",
+              "ended_time": "5:30pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-24T18:00:00Z",
+              "user": {
+                "id": 11
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 9,
+              "spent_date": "2026-12-21",
+              "hours": 14,
+              "started_time": "07:00",
+              "ended_time": "21:00",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-21T18:00:00Z",
+              "user": {
+                "id": 12
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 10,
+              "spent_date": "2026-12-22",
+              "hours": 4,
+              "started_time": "9:00am",
+              "ended_time": "1:00pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-22T18:00:00Z",
+              "user": {
+                "id": 12
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 11,
+              "spent_date": "2026-12-22",
+              "hours": 4,
+              "started_time": "1:30pm",
+              "ended_time": "5:30pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-22T18:00:00Z",
+              "user": {
+                "id": 12
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 12,
+              "spent_date": "2026-12-23",
+              "hours": 4,
+              "started_time": "9:00am",
+              "ended_time": "1:00pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-23T18:00:00Z",
+              "user": {
+                "id": 12
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 13,
+              "spent_date": "2026-12-23",
+              "hours": 4,
+              "started_time": "1:30pm",
+              "ended_time": "5:30pm",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-23T18:00:00Z",
+              "user": {
+                "id": 12
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 14,
+              "spent_date": "2026-12-24",
+              "hours": 5,
+              "started_time": "07:00",
+              "ended_time": "12:00",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-24T18:00:00Z",
+              "user": {
+                "id": 12
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            },
+            {
+              "id": 15,
+              "spent_date": "2026-12-24",
+              "hours": 6,
+              "started_time": "13:00",
+              "ended_time": "19:00",
+              "notes": "",
+              "is_running": false,
+              "created_at": "2026-12-24T18:00:00Z",
+              "user": {
+                "id": 12
+              },
+              "project": {
+                "name": "Atlas"
+              }
+            }
+          ],
+          "next_page": null,
+          "total_pages": 1
+        }
+      }
+    ],
+    "Fetch public holidays": [
+      {
+        "json": {
+          "date": "2026-12-25",
+          "name": "Christmas Day",
+          "global": true,
+          "types": [
+            "Public"
+          ]
+        }
+      }
+    ],
+    "Say it was checked": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report blocked check": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to check entries": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Send manager digest": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell HR about repeats": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Append weekly log": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask payroll to release": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Email payroll list": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Say payroll is not released": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

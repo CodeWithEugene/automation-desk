@@ -1,0 +1,202 @@
+nodes:
+  - name: Every Monday
+    section: 1. Wake up
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 8 * * 1"}]}}
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      slackChannel: "#it-security"
+      exemptGroupId: GROUP_ID_EXEMPT
+      privilegedGroupId: GROUP_ID_PRIVILEGED
+      senderMailbox: it-helpdesk@example.com
+      memberDays: 90
+      guestDays: 60
+      newAccountDays: 30
+      graceDays: 14
+      deleteReviewDays: 90
+      restoreGraceDays: 60
+      maxDisablePct: 5
+      maxDisableFloor: 5
+      minSignInCoverage: 50
+      servicePrefixes: [svc-, sa-]
+  - name: Start the clock
+    type: code
+    code: |
+      return [{ json: { now: new Date().toISOString() } }];
+  - name: List users
+    section: 2. Read the directory and history
+    type: httpRequest
+    after: Start the clock
+    note: Needs AuditLog.Read.All
+    params:
+      url: "https://graph.microsoft.com/v1.0/users"
+      authentication: predefinedCredentialType
+      nodeCredentialType: microsoftOAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: "$select", value: "id,userPrincipalName,mail,accountEnabled,userType,onPremisesSyncEnabled,createdDateTime,signInActivity"}
+          - {name: "$top", value: "500"}
+      options: {}
+  - name: List exempt members
+    type: httpRequest
+    after: Start the clock
+    note: Break-glass and agreed exceptions
+    params:
+      url: "=https://graph.microsoft.com/v1.0/groups/{{ $('Settings').first().json.exemptGroupId }}/members"
+      authentication: predefinedCredentialType
+      nodeCredentialType: microsoftOAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: "$select", value: "id"}
+          - {name: "$top", value: "999"}
+      options: {}
+  - name: List privileged members
+    type: httpRequest
+    after: Start the clock
+    params:
+      url: "=https://graph.microsoft.com/v1.0/groups/{{ $('Settings').first().json.privilegedGroupId }}/members"
+      authentication: predefinedCredentialType
+      nodeCredentialType: microsoftOAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: "$select", value: "id"}
+          - {name: "$top", value: "999"}
+      options: {}
+  - name: Read history
+    type: googleSheets
+    after: Start the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: History}
+  - name: Read exemptions
+    type: googleSheets
+    after: Start the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Exemptions}
+  - name: Wait for everything
+    type: merge
+    after: [List users, List exempt members, List privileged members, Read history, Read exemptions]
+    params: {}
+  - name: Build input
+    section: 3. Decide
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const whole = (name) => {
+        const page = $(name).first().json;
+        if (!Array.isArray(page.value) || page['@odata.nextLink']) throw new Error(`${name}: missing or incomplete, add paging before trusting it`);
+        return page.value;
+      };
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);
+      return [{ json: {
+        now: $('Start the clock').first().json.now,
+        users: whole('List users').map((u) => ({ id: u.id, upn: u.userPrincipalName, mail: u.mail ?? '', enabled: u.accountEnabled === true, guest: u.userType === 'Guest', synced: u.onPremisesSyncEnabled === true, created: u.createdDateTime,
+          lastSuccess: u.signInActivity?.lastSuccessfulSignInDateTime ?? '', lastInteractive: u.signInActivity?.lastSignInDateTime ?? '', lastNonInteractive: u.signInActivity?.lastNonInteractiveSignInDateTime ?? '' })),
+        exemptIds: whole('List exempt members').map((m) => m.id),
+        privilegedIds: whole('List privileged members').map((m) => m.id),
+        exemptions: rows('Read exemptions', 'userPrincipalName').map((e) => ({ userPrincipalName: e.userPrincipalName, until: e.until })),
+        log: rows('Read history', 'userId').map((h) => ({ userId: h.userId, stage: h.stage, at: h.at })),
+        settings: { memberDays: s.memberDays, guestDays: s.guestDays, newAccountDays: s.newAccountDays, graceDays: s.graceDays, deleteReviewDays: s.deleteReviewDays, restoreGraceDays: s.restoreGraceDays, maxDisablePct: s.maxDisablePct, maxDisableFloor: s.maxDisableFloor, minSignInCoverage: s.minSignInCoverage, servicePrefixes: s.servicePrefixes },
+      } }];
+  - {name: Sort the accounts, type: logic}
+  - {name: "Data usable?", type: if, when: "$json.stop === ''"}
+  - name: Say why nothing happened
+    type: slack
+    after: "Data usable?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.stop }}"}
+  - {name: "One per warning", type: splitOut, after: "Data usable?:true", section: "4. Warn", params: {fieldToSplitOut: warn, options: {}}}
+  - name: Look up their manager
+    type: httpRequest
+    onError: continue
+    note: No manager is not an error
+    params:
+      url: "=https://graph.microsoft.com/v1.0/users/{{ $json.id }}/manager?$select=mail"
+      authentication: predefinedCredentialType
+      nodeCredentialType: microsoftOAuth2Api
+      options: {}
+  - name: Send the warning
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://graph.microsoft.com/v1.0/users/{{ $('Settings').first().json.senderMailbox }}/sendMail"
+      authentication: predefinedCredentialType
+      nodeCredentialType: microsoftOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ message: { subject: 'Your account will be disabled unless you sign in', body: { contentType: 'Text', content: $('One per warning').item.json.text }, toRecipients: [{ emailAddress: { address: $('One per warning').item.json.mail } }], ccRecipients: $json.mail ? [{ emailAddress: { address: $json.mail } }] : [] }, saveToSentItems: true }) }}"
+      options: {}
+  - name: Record warning
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: History}
+      columns: {mappingMode: defineBelow, value: {userId: "={{ $('One per warning').item.json.id }}", userPrincipalName: "={{ $('One per warning').item.json.userPrincipalName }}", stage: warned, at: "={{ $('Start the clock').first().json.now }}"}}
+  - {name: "Anything to disable?", type: if, after: "Data usable?:true", section: 5. Disable, when: "$json.disable.length > 0"}
+  - name: Ask to disable
+    type: slack
+    after: "Anything to disable?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.approvalText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Disable approved?", type: if, when: "$json.data.approved === true"}
+  - name: List approved accounts
+    type: code
+    after: "Disable approved?:true"
+    code: |
+      return $('Sort the accounts').first().json.disable.map((d) => ({ json: d }));
+  - name: Disable the account
+    type: httpRequest
+    note: Reversible; nothing is deleted
+    params:
+      method: PATCH
+      url: "=https://graph.microsoft.com/v1.0/users/{{ $json.id }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: microsoftOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ accountEnabled: false }) }}"
+      options: {}
+  - name: End their sessions
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://graph.microsoft.com/v1.0/users/{{ $('List approved accounts').item.json.id }}/revokeSignInSessions"
+      authentication: predefinedCredentialType
+      nodeCredentialType: microsoftOAuth2Api
+      options: {}
+  - name: Record disable
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: History}
+      columns: {mappingMode: defineBelow, value: {userId: "={{ $('List approved accounts').item.json.id }}", userPrincipalName: "={{ $('List approved accounts').item.json.userPrincipalName }}", stage: disabled, at: "={{ $('Start the clock').first().json.now }}"}}
+  - name: Note the refusal
+    type: slack
+    after: "Disable approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "Disable request declined. The accounts stay enabled and will be asked about again next week."}
+  - {name: "One per state change", type: splitOut, after: "Data usable?:true", section: "6. Remember and report", params: {fieldToSplitOut: records, options: {}}}
+  - name: Record state
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: History}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - {name: "Anything to tell IT?", type: if, after: "Data usable?:true", when: "$json.report !== ''"}
+  - name: Report to IT
+    type: slack
+    after: "Anything to tell IT?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.summary + '\\n' + $json.report }}"}

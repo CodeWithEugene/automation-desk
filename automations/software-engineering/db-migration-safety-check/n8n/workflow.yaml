@@ -1,0 +1,191 @@
+nodes:
+  - name: Pull request webhook
+    section: 1. Receive
+    type: webhook
+    params: {httpMethod: POST, path: migration-check, options: {}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, dbaChannel: "#database", migrationsPath: db/migrations/, smallRows: 10000}
+  - name: Read the event
+    type: code
+    code: |
+      const body = $('Pull request webhook').first().json.body;
+      const pr = body.pull_request ?? {};
+      return [{ json: {
+        relevant: ['opened', 'synchronize', 'reopened', 'ready_for_review'].includes(body.action) && !pr.draft && pr.state !== 'closed',
+        pr: { repo: body.repository?.full_name ?? '', number: pr.number ?? 0, sha: pr.head?.sha ?? '' },
+      } }];
+  - {name: "Worth checking?", type: if, when: "$json.relevant"}
+  - name: List changed files
+    section: 2. Find the migrations
+    type: httpRequest
+    after: "Worth checking?:true"
+    params:
+      url: "=https://api.github.com/repos/{{ $json.pr.repo }}/pulls/{{ $json.pr.number }}/files"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: per_page, value: "100"}]}
+  - name: Keep migration files
+    type: code
+    code: |
+      const dir = $('Settings').first().json.migrationsPath;
+      const migrations = $input.all().map((i) => i.json)
+        .filter((f) => String(f.filename).startsWith(dir) && f.filename.endsWith('.sql'))
+        .map((f) => ({ path: f.filename, status: f.status }));
+      return [{ json: { migrations } }];
+  - {name: "Any migrations?", type: if, when: "$json.migrations.length > 0"}
+  - name: Pass pull requests without migrations
+    type: httpRequest
+    after: "Any migrations?:false"
+    note: Lets the check be required
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Read the event').first().json.pr.repo }}/statuses/{{ $('Read the event').first().json.pr.sha }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: 'success', context: 'migration-safety', description: 'No migrations changed.' }) }}"
+
+  - name: One item per migration
+    section: 3. Read the evidence
+    type: splitOut
+    after: "Any migrations?:true"
+    params: {fieldToSplitOut: migrations, options: {}}
+  - name: Fetch migration
+    type: httpRequest
+    onError: continue
+    params:
+      url: "=https://api.github.com/repos/{{ $('Read the event').first().json.pr.repo }}/contents/{{ $json.path.split('/').map(encodeURIComponent).join('/') }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: ref, value: "={{ $('Read the event').first().json.pr.sha }}"}]}
+      sendHeaders: true
+      headerParameters: {parameters: [{name: accept, value: application/vnd.github.raw+json}]}
+  - name: Collect the SQL
+    type: code
+    code: |
+      const answers = $input.all().map((i) => i.json);
+      const files = $('One item per migration').all().map((item, i) => ({ path: item.json.path, status: item.json.status, sql: typeof answers[i].data === 'string' ? answers[i].data : null }));
+      // A removed file has nothing to read. Any other unreadable file stops the run.
+      const lost = files.find((f) => f.sql === null && f.status !== 'removed');
+      if (lost) throw new Error(`Could not read ${lost.path}`);
+      return [{ json: { files } }];
+  - name: Read table sizes
+    type: postgres
+    always: true
+    note: Production statistics, read-only role
+    params:
+      operation: executeQuery
+      query: "SELECT lower(CASE WHEN n.nspname = 'public' THEN c.relname ELSE n.nspname || '.' || c.relname END) AS name, c.reltuples::bigint AS rows FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') ORDER BY 1"
+  - name: Keep sizes
+    type: code
+    code: |
+      return [{ json: { tables: $input.all().map((i) => i.json).filter((t) => t.name) } }];
+  - name: Read index owners
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT lower(CASE WHEN schemaname = 'public' THEN indexname ELSE schemaname || '.' || indexname END) AS index, lower(CASE WHEN schemaname = 'public' THEN tablename ELSE schemaname || '.' || tablename END) AS table FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1"
+  - name: Keep indexes
+    type: code
+    code: |
+      return [{ json: { indexes: $input.all().map((i) => i.json).filter((t) => t.index) } }];
+  - name: Read earlier decisions
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+  - name: Build input
+    type: code
+    code: |
+      const { pr } = $('Read the event').first().json;
+      const { smallRows } = $('Settings').first().json;
+      const approved = $input.all().some((i) => i.json.sha === pr.sha && i.json.decision === 'approved');
+      return [{ json: { now: new Date().toISOString(), pr, settings: { smallRows }, files: $('Collect the SQL').first().json.files,
+        tables: $('Keep sizes').first().json.tables, indexes: $('Keep indexes').first().json.indexes, approved } }];
+
+  - {name: Lint the migrations, section: 4. Judge, type: logic}
+  - name: Set commit status
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $json.repo }}/statuses/{{ $json.sha }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: $json.state, context: 'migration-safety', description: $json.description }) }}"
+  - name: Anything to say?
+    type: if
+    after: Lint the migrations
+    when: "$json.comment !== ''"
+  - name: Comment findings
+    type: httpRequest
+    after: "Anything to say?:true"
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $json.repo }}/issues/{{ $json.number }}/comments"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: $json.comment }) }}"
+  - name: Log check
+    type: googleSheets
+    after: Lint the migrations
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", pr: "={{ $json.repo }}#{{ $json.number }}", sha: "={{ $json.sha }}", decision: "={{ $json.verdict }}", rules: "={{ $json.findings.map((f) => f.rule).join(', ') }}"}, schema: []}
+
+  - name: Blocked?
+    section: 5. Database review
+    type: if
+    after: Lint the migrations
+    when: "$json.verdict === 'blocked'"
+  - name: Ask a database reviewer
+    type: slack
+    after: "Blocked?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.dbaChannel }}"}
+      message: "={{ $json.repo }}#{{ $json.number }}\n{{ $json.comment }}\n\nAllow this migration to merge?"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Mark approved
+    type: httpRequest
+    after: "Approved?:true"
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Lint the migrations').first().json.repo }}/statuses/{{ $('Lint the migrations').first().json.sha }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: 'success', context: 'migration-safety', description: 'Approved by a database reviewer.' }) }}"
+  - name: Remember the approval
+    type: googleSheets
+    after: "Approved?:true"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", pr: "={{ $('Lint the migrations').first().json.repo }}#{{ $('Lint the migrations').first().json.number }}", sha: "={{ $('Lint the migrations').first().json.sha }}", decision: approved}, schema: []}
+  - name: Tell the author
+    type: httpRequest
+    after: "Approved?:false"
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Lint the migrations').first().json.repo }}/issues/{{ $('Lint the migrations').first().json.number }}/comments"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: 'The database review did not approve this migration. Please change it as described above and push again.' }) }}"

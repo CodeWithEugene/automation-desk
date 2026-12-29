@@ -1,0 +1,171 @@
+nodes:
+  - name: Monthly on the 3rd
+    section: 1. Read the rules
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: months, triggerAtDayOfMonth: 3, triggerAtHour: 6}]}}
+  - name: Settings
+    type: set
+    json: {shop: example-shop, sheetId: YOUR_SHEET_ID, slackChannel: "#finance", accountant: accountant@example.com, financeEmail: finance@example.com, jiraProjectId: "10000", jiraIssueTypeId: "10001", nearRatio: 0.8, minMonthsToProject: 3, staleRuleDays: 180}
+  - name: Set period
+    type: code
+    code: |
+      // From 1 January of last year to the end of last month.
+      const now = new Date().toISOString();
+      const until = new Date(Date.UTC(Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1, 0)).toISOString().slice(0, 10);
+      return [{ json: { now, since: `${Number(now.slice(0, 4)) - 1}-01-01`, until } }];
+  - name: Read state rules
+    type: googleSheets
+    always: true
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Rules}
+  - name: Read registrations
+    type: googleSheets
+    after: Set period
+    always: true
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Registrations}}
+  - name: Read other channels
+    type: googleSheets
+    section: 2. Collect sales
+    after: Set period
+    always: true
+    note: Marketplace and offline sales
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Other sales}}
+  - name: Read last status
+    type: googleSheets
+    after: Set period
+    always: true
+    note: So a state is raised once
+    params: {documentId: *sheet, sheetName: &status {__rl: true, mode: name, value: Status}}
+  - name: Wait for the tabs
+    type: merge
+    after: [Read state rules, Read registrations, Read other channels, Read last status]
+    params: {}
+  - name: One request only
+    type: code
+    note: So Shopify is queried once, not once per row
+    code: |
+      return [{ json: {} }];
+  - name: Query Shopify sales
+    type: httpRequest
+    retry: true
+    params:
+      method: POST
+      url: "=https://{{ $('Settings').first().json.shop }}.myshopify.com/admin/api/2026-10/graphql.json"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: >-
+        ={{ { query: 'query($q: String!) { shopifyqlQuery(query: $q) { tableData { columns { name } rows } parseErrors } }', variables: { q: "FROM sales SHOW gross_sales, net_sales, taxes, orders WHERE shipping_country = 'United States' GROUP BY month, shipping_region SINCE " + $('Set period').first().json.since + ' UNTIL ' + $('Set period').first().json.until + ' ORDER BY month LIMIT 5000' } } }}
+  - {name: "Query worked?", type: if, when: "($json.data?.shopifyqlQuery?.parseErrors ?? ['no answer']).length === 0"}
+  - name: Report broken query
+    type: slack
+    after: "Query worked?:false"
+    params:
+      select: channel
+      channelId: &channel {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      text: "=:warning: The sales tax check did not run. Shopify answered: {{ JSON.stringify($json.data?.shopifyqlQuery?.parseErrors ?? $json.errors ?? 'nothing') }}"
+  - name: Log failed run
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: &runs {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {runAt: "={{ $('Set period').first().json.now }}", result: query failed}, schema: []}
+
+  - name: Build input
+    section: 3. Judge every state
+    type: code
+    after: "Query worked?:true"
+    code: |
+      const { now } = $('Set period').first().json;
+      const rows = (name) => $(name).all().map((i) => i.json).filter((r) => r.state);
+      const number = (v) => Number(v) || 0;
+      const yes = (v) => v === true || String(v).toLowerCase() === 'true';
+      const rules = rows('Read state rules').map((r) => ({ state: r.state, salesThreshold: number(r.salesThreshold), salesOp: r.salesOp, txnThreshold: number(r.txnThreshold),
+        join: r.join, window: r.window, basis: r.basis, marketplaceCounts: yes(r.marketplaceCounts), checkedOn: r.checkedOn || null }));
+      const table = $('Query Shopify sales').first().json.data.shopifyqlQuery.tableData;
+      const sales = table.rows.filter((r) => r.shipping_region).map((r) => ({ state: r.shipping_region, month: r.month.slice(0, 7), gross: number(r.gross_sales), net: number(r.net_sales),
+        taxes: number(r.taxes), orders: number(r.orders), channel: 'shopify' }));
+      for (const r of rows('Read other channels')) {
+        sales.push({ state: r.state, month: String(r.month).slice(0, 7), gross: number(r.sales), net: number(r.sales), taxes: 0, orders: number(r.orders), channel: yes(r.marketplace) ? 'marketplace' : 'other' });
+      }
+      const latest = new Map(rows('Read last status').map((r) => [r.state, r.status]));
+      const s = $('Settings').first().json;
+      return [{ json: { now, rules, registrations: rows('Read registrations').map((r) => r.state), sales,
+        memory: [...latest].map(([state, status]) => ({ state, status })),
+        settings: { nearRatio: s.nearRatio, minMonthsToProject: s.minMonthsToProject, staleRuleDays: s.staleRuleDays } } }];
+  - {name: Check thresholds, type: logic}
+
+  - name: "Anything to raise?"
+    section: 4. Raise what is new
+    type: if
+    when: "$json.alerts.length > 0"
+  - name: One item per alert
+    type: splitOut
+    after: "Anything to raise?:true"
+    params: {fieldToSplitOut: alerts, options: {}}
+  - {name: Route alert, type: switch, route: "$json.route", outputs: 3, labels: [collecting, crossed, approaching]}
+  - name: Warn about tax collected
+    type: slack
+    after: "Route alert:0"
+    note: Money held for a state you are not registered in
+    params: {select: channel, channelId: *channel, text: "=:rotating_light: {{ $json.text }}"}
+  - name: Ticket the collected tax
+    type: jira
+    after: "Route alert:0"
+    params:
+      project: &project {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: &type {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Sales tax charged without registration: {{ $json.state }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - name: Ticket the registration
+    type: jira
+    after: "Route alert:1"
+    params:
+      project: *project
+      issueType: *type
+      summary: "=Review sales tax registration: {{ $json.state }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - name: Ask the accountant
+    type: gmail
+    after: "Route alert:1"
+    params: {sendTo: "={{ $('Settings').first().json.accountant }}", subject: "=Sales tax threshold crossed: {{ $json.state }}", emailType: text, message: "={{ $json.text }}.\n\nPlease confirm whether and from what date we must register and collect."}
+  - name: Heads-up in Slack
+    type: slack
+    after: "Route alert:2"
+    params: {select: channel, channelId: *channel, text: "={{ $json.text }}"}
+
+  - name: One row per state
+    section: 5. Remember and report
+    type: splitOut
+    after: Check thresholds
+    params: {fieldToSplitOut: states, options: {}}
+  - name: Save status
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *status
+      columns: {mappingMode: defineBelow, value: {runAt: "={{ $('Set period').first().json.now }}", state: "={{ $json.state }}", status: "={{ $json.status }}", window: "={{ $json.window }}", sales: "={{ $json.sales }}", orders: "={{ $json.orders }}", percent: "={{ $json.percent }}"}, schema: []}
+  - name: Email the monthly table
+    type: gmail
+    after: Check thresholds
+    params: {sendTo: "={{ $('Settings').first().json.financeEmail }}", subject: "=Sales tax thresholds, {{ $('Set period').first().json.now.slice(0, 10) }}", emailType: text, message: "={{ $json.digest }}"}
+  - name: "Rules out of date?"
+    type: if
+    after: Check thresholds
+    when: "$json.stale.length > 0"
+  - name: Ask to recheck rules
+    type: slack
+    after: "Rules out of date?:true"
+    params: {select: channel, channelId: *channel, text: "=Please recheck the sales tax rules for {{ $json.stale.join(', ') }}: they were last verified more than {{ $('Settings').first().json.staleRuleDays }} days ago, or never."}
+  - name: Log run
+    type: googleSheets
+    after: Check thresholds
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *runs
+      columns: {mappingMode: defineBelow, value: {runAt: "={{ $('Set period').first().json.now }}", result: "={{ $json.alerts.length + ' alert(s), ' + $json.states.length + ' state(s)' }}"}, schema: []}

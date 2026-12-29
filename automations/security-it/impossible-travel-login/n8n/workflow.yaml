@@ -1,0 +1,193 @@
+nodes:
+  - name: Every ten minutes
+    section: 1. Wake up
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: minutes, minutesInterval: 10}]}}
+  - name: Settings
+    type: set
+    json:
+      oktaUrl: https://example.okta.com
+      jiraProjectId: "10000"
+      jiraIssueTypeId: "10001"
+      securityChannel: "#security"
+      sheetId: YOUR_SHEET_ID
+      formUrl: https://forms.example.com/signin-check
+      lookbackMinutes: 20
+      minKm: 500
+      maxKmh: 900
+      containPoints: 3
+      askMinutes: 30
+      quietHours: 24
+      maxContain: 5
+      corporateAsns: [64500]
+      privileged: [root.admin@example.com]
+  - name: Start the clock
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const since = new Date(Date.parse(now) - $('Settings').first().json.lookbackMinutes * 60000).toISOString();
+      return [{ json: { now, since } }];
+  - name: Read last locations
+    section: 2. Read state and sign-ins
+    type: postgres
+    after: Start the clock
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT user_id AS \"userId\", lat, lon, country, city, at, devices, countries FROM signin_state WHERE at < $1 ORDER BY user_id"
+      options: {queryReplacement: "={{ [$json.now] }}"}
+  - name: Read open cases
+    type: postgres
+    after: Start the clock
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT case_id AS \"caseId\", user_id AS \"userId\", login, status, opened_at AS \"openedAt\", detail FROM travel_cases WHERE status = 'asked' OR opened_at > $1::timestamptz - interval '7 days' ORDER BY case_id"
+      options: {queryReplacement: "={{ [$json.now] }}"}
+  - name: Read answers
+    type: googleSheets
+    after: Start the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Answers}
+  - name: Read travel notices
+    type: googleSheets
+    after: Start the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Travel}
+  - name: Fetch sign-ins
+    type: httpRequest
+    after: Start the clock
+    note: Session starts only, oldest first
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/logs"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: filter, value: "=eventType eq \"user.session.start\""}
+          - {name: since, value: "={{ $json.since }}"}
+          - {name: sortOrder, value: ASCENDING}
+          - {name: limit, value: "1000"}
+      options: {response: {response: {fullResponse: true}}}
+  - name: Wait for everything
+    type: merge
+    after: [Read last locations, Read open cases, Read answers, Read travel notices, Fetch sign-ins]
+    params: {}
+  - name: Build input
+    section: 3. Decide
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);
+      const logs = $('Fetch sign-ins').first().json.body;
+      if (!Array.isArray(logs)) throw new Error('The sign-in log could not be read');
+      const iso = (t) => new Date(t).toISOString();
+      return [{ json: {
+        now: $('Start the clock').first().json.now,
+        events: logs.map((e) => {
+          const geo = e.client?.geographicalContext ?? {};
+          return { id: e.uuid, userId: e.actor.id, login: e.actor.alternateId, at: iso(e.published), result: e.outcome?.result ?? '',
+            country: geo.country ?? '', city: geo.city ?? '', lat: geo.geolocation?.lat ?? null, lon: geo.geolocation?.lon ?? null,
+            asn: e.securityContext?.asNumber ?? null, proxy: e.securityContext?.isProxy === true, device: e.debugContext?.debugData?.dtHash ?? '' };
+        }),
+        state: rows('Read last locations', 'userId').map((r) => ({ userId: r.userId, lat: r.lat, lon: r.lon, country: r.country, city: r.city, at: iso(r.at), devices: r.devices, countries: r.countries })),
+        cases: rows('Read open cases', 'caseId').map((c) => ({ caseId: c.caseId, userId: c.userId, login: c.login, status: c.status, openedAt: iso(c.openedAt), detail: c.detail })),
+        answers: rows('Read answers', 'caseId').map((a) => ({ caseId: a.caseId, email: a.email, answer: a.answer })),
+        travel: rows('Read travel notices', 'email').map((t) => ({ email: t.email, country: t.country, from: t.from, to: t.to })),
+        truncated: logs.length >= 1000,
+        settings: { minKm: s.minKm, maxKmh: s.maxKmh, containPoints: s.containPoints, askMinutes: s.askMinutes, quietHours: s.quietHours, maxContain: s.maxContain, corporateAsns: s.corporateAsns, privileged: s.privileged, formUrl: s.formUrl },
+      } }];
+  - {name: Find impossible travel, type: logic}
+  - {name: One per action, type: splitOut, after: Find impossible travel, section: "4. Act on each account", params: {fieldToSplitOut: actions, options: {}}}
+  - {name: Route by kind, type: switch, route: "['contain', 'ask', 'held', 'clear', 'note'].indexOf($json.kind)", outputs: 5}
+  - name: End their sessions
+    section: Contain
+    type: httpRequest
+    after: "Route by kind:0"
+    note: The person has to sign in again; nothing is deleted
+    params:
+      method: DELETE
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($json.userId) }}/sessions?oauthTokens=true"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      options: {}
+  - name: Open incident
+    type: jira
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Possible account takeover: {{ $('One per action').item.json.login }}"
+      additionalFields: {description: "={{ $('One per action').item.json.reason }}"}
+  - name: Tell security
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ $('One per action').item.json.text }}"}
+  - name: Record containment
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id"
+      options: {queryReplacement: "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, 'contained', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"}
+  - name: Find them on Slack
+    section: Ask the owner
+    type: httpRequest
+    after: "Route by kind:1"
+    params:
+      url: https://slack.com/api/users.lookupByEmail
+      authentication: predefinedCredentialType
+      nodeCredentialType: slackApi
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: email, value: "={{ $json.login }}"}
+      options: {}
+  - {name: "Found on Slack?", type: if, when: "$json.ok === true"}
+  - name: Ask them
+    type: slack
+    after: "Found on Slack?:true"
+    params: {select: user, user: {__rl: true, mode: id, value: "={{ $json.user.id }}"}, text: "={{ $('One per action').item.json.text }}"}
+  - name: Cannot ask them
+    type: slack
+    after: "Found on Slack?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "=Could not reach {{ $('One per action').item.json.login }} on Slack to confirm a sign-in: {{ $('One per action').item.json.reason }}"}
+  - name: Record question
+    type: postgres
+    after: [Ask them, Cannot ask them]
+    params:
+      operation: executeQuery
+      query: "INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id"
+      options: {queryReplacement: "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, 'asked', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"}
+  - name: Page security
+    section: Too many at once
+    type: slack
+    after: "Route by kind:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ $json.text }}"}
+  - name: Record held
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id"
+      options: {queryReplacement: "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, 'held', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"}
+  - name: Record quietly
+    type: postgres
+    after: ["Route by kind:3", "Route by kind:4"]
+    params:
+      operation: executeQuery
+      query: "INSERT INTO travel_cases (case_id, user_id, login, status, opened_at, detail) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (case_id) DO UPDATE SET status = $4 RETURNING case_id"
+      options: {queryReplacement: "={{ [$('One per action').item.json.caseId, $('One per action').item.json.userId, $('One per action').item.json.login, $('One per action').item.json.kind === 'clear' ? 'cleared' : 'noted', $('One per action').item.json.openedAt, JSON.stringify($('One per action').item.json.detail)] }}"}
+  - {name: One per location, type: splitOut, after: Find impossible travel, section: "5. Remember where people are", params: {fieldToSplitOut: state, options: {}}}
+  - name: Save location
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO signin_state (user_id, lat, lon, country, city, at, devices, countries) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (user_id) DO UPDATE SET lat = $2, lon = $3, country = $4, city = $5, at = $6, devices = $7, countries = $8 RETURNING user_id"
+      options: {queryReplacement: "={{ [$json.userId, $json.lat, $json.lon, $json.country, $json.city, $json.at, JSON.stringify($json.devices), JSON.stringify($json.countries)] }}"}
+  - {name: "Anything to report?", type: if, after: Find impossible travel, when: "$json.actions.length > 0 || $json.alert !== ''"}
+  - name: Post the run summary
+    type: slack
+    after: "Anything to report?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ $json.alert === '' ? $json.summary : $json.summary + '\\n' + $json.alert }}"}

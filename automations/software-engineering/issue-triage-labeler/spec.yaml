@@ -1,0 +1,59 @@
+title: New issue triage with duplicate and security checks
+summary: Classifies each new GitHub issue, checks the answer against the repository's labels and search results, keeps possible vulnerabilities private and asks for missing details.
+effort: M
+tags: [github, issues, triage, claude, open-source]
+problem: >
+  New issues sit unlabelled until a maintainer has an hour. Duplicates split the discussion, reports without a version
+  wait weeks for a question, and now and then somebody posts a vulnerability in public and it gets a "bug" label.
+who: [Open-source maintainers, Product engineering teams, Support engineers]
+bottlenecks:
+  - {before: A maintainer reads every issue to label it, after: Clear cases are labelled within a minute and unclear ones are listed for a person}
+  - {before: The reporter is asked for the version a week later, after: The question is posted at once}
+  - {before: A vulnerability sits in the public tracker, after: Nothing public is added and the security channel is told}
+trigger: {type: webhook, detail: "GitHub issues events. Only newly opened, unlabelled issues from people."}
+inputs:
+  - {name: issue, type: "{number, title, body, url, newAuthor}", source: GitHub webhook, required: true}
+  - {name: labels, type: array, source: GitHub labels API, required: true, notes: "Areas are labels named area:*"}
+  - {name: candidates, type: "array of {number, title}", source: GitHub search, required: false}
+  - {name: ai, type: "classification or {error}", source: Claude, required: true}
+outputs:
+  - {name: route, type: "security, spam, human, duplicate, needs_info or triaged", destination: Routing}
+  - {name: labels, type: array, destination: GitHub}
+  - {name: comment, type: text, destination: GitHub issue}
+  - {name: message, type: text, destination: Slack}
+steps:
+  - {name: Issue opened, kind: trigger, detail: "Edits, bots and labelled issues are logged and ignored.", make: GitHub webhook, zapier: GitHub trigger}
+  - {name: Gather context, kind: fetch, detail: Repository labels and up to ten similar issues., make: GitHub API, zapier: Webhooks by Zapier}
+  - {name: Classify, kind: ai, detail: "Type, area, priority with a quote, security, duplicate and missing details.", make: Anthropic Claude, zapier: Anthropic Claude}
+  - {name: Check the answer, kind: logic, detail: "Words for security and urgency, real labels, real issue numbers and title overlap.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route, kind: decision, detail: Six outcomes with a different response each., make: Router, zapier: Paths}
+  - {name: Label and reply, kind: action, detail: "Adds labels and comments, never closes.", make: GitHub, zapier: GitHub}
+  - {name: Tell people, kind: human, detail: "Security, urgent and unclear issues go to Slack.", make: Slack, zapier: Slack}
+  - {name: Log, kind: store, detail: "Route, labels and corrections for each issue.", make: Google Sheets, zapier: Google Sheets}
+ai:
+  role: Proposes type, area, priority, duplicate and whether details are missing.
+  guardrail: "Areas must exist as labels, duplicates must come from the search, p1 needs a quote that is in the issue, low confidence goes to a person, and only fixed template comments are posted."
+decision_rules:
+  - "Security words or a security flag: private alert only, nothing on the issue."
+  - "A new author, 3 or more links and under 300 characters: possible spam."
+  - "A failed answer, type other, or confidence under 0.7: a person triages."
+  - "A duplicate needs a searched issue number, and title overlap of 0.3 or confidence of 0.9."
+  - "Bugs without steps or version get one question, unless priority is p1."
+  - "p1 needs a real quote. Words such as crash or data loss raise p3 to p2."
+failure_modes:
+  - {what: Claude refuses or times out, handling: The issue gets needs-triage and the channel is told}
+  - {what: Search finds nothing, handling: No duplicate is claimed}
+  - {what: A label does not exist, handling: "GitHub creates it when added by someone with push access; create the labels first to keep colours and names"}
+  - {what: A vulnerability described without any of the words, handling: "Only the classifier can catch it. Publish a SECURITY.md with a private reporting route"}
+idempotency: Only unlabelled issues are handled, so a redelivered event after labelling does nothing. A security report gets no label and a redelivery alerts again.
+security: "Issue text is data to the model and cannot choose the comment text. The security channel must be private. Issue text is sent to Anthropic."
+limits: "Duplicate search matches words, so differently worded reports are missed. English word lists. It does not assign or close."
+metrics: [Time from opened to first label, Share sent to a person, Labels a maintainer changed afterwards]
+setup:
+  - "Create labels bug, feature, question, needs-info, needs-triage, possible-duplicate, possible-spam, priority:p1 to p3, and one area:NAME per area."
+  - "Add an issues webhook with the secret header. Connect GitHub, Anthropic, Slack and Google Sheets with a Triage tab (loggedAt, repo, issue, route, labels, notes)."
+  - "Run it on a week of old issues and compare before switching on."
+sources:
+  - {title: "github/issue-labeler", url: "https://github.com/github/issue-labeler", note: The common regular-expression labelling approach}
+  - {title: "GitHub REST API: Search", url: "https://docs.github.com/en/rest/search/search", note: "Issue search and its limit of 30 requests a minute"}
+  - {title: "GitHub Docs: Repository security advisories", url: "https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/about-repository-security-advisories", note: Where a real report should move}

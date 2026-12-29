@@ -1,0 +1,181 @@
+nodes:
+  - name: Lab report arrives
+    section: 1. Gather the context
+    type: webhook
+    params: {httpMethod: POST, path: water-quality-exceedance, authentication: headerAuth, options: {}}
+    note: "{reportId, pointId, sampledAt, receivedAt, results}"
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, onCallChannel: "#water-oncall", qualityChannel: "#water-quality", opsChannel: "#water-ops", onCallPhone: "+15550100009", smsFrom: "+15550100000", labEmail: lab@example.com, advisoryList: notices@example.com, urgentResampleHours: 24, resampleHours: 168, cleanToClose: 2, jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Read limits
+    type: googleSheets
+    after: Settings
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Limits}
+  - name: Read sampling points
+    type: googleSheets
+    after: Settings
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Points}}
+  - name: Read past results
+    type: googleSheets
+    after: Settings
+    always: true
+    params: {documentId: *sheet, sheetName: &results {__rl: true, mode: name, value: Results}}
+  - name: Read incidents
+    type: googleSheets
+    after: Settings
+    always: true
+    params: {documentId: *sheet, sheetName: &incidents {__rl: true, mode: name, value: Incidents}}
+  - name: Wait for the tabs
+    type: merge
+    after: [Read limits, Read sampling points, Read past results, Read incidents]
+    params: {}
+
+  - name: Build input
+    section: 2. Judge the report
+    type: code
+    code: |
+      const b = $('Lab report arrives').first().json.body;
+      const s = $('Settings').first().json;
+      const rows = (name) => $(name).all().map((i) => i.json);
+      const number = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
+      const limits = rows('Read limits').filter((l) => l.parameter).map((l) => ({ parameter: l.parameter, aliases: String(l.aliases ?? '').split(';').map((a) => a.trim()).filter(Boolean),
+        unit: l.unit, max: number(l.max), min: number(l.min), severity: l.severity, group: l.group || null, maxAgeHours: number(l.maxAgeHours) ?? 0 }));
+      const point = rows('Read sampling points').find((p) => p.pointId === b.pointId);
+      const past = rows('Read past results').filter((r) => r.reportId);
+      const latest = new Map();
+      for (const i of rows('Read incidents')) if (i.incidentId) latest.set(i.incidentId, i);
+      const incidents = [...latest.values()].filter((i) => i.pointId === b.pointId && i.status === 'open').map((i) => ({ incidentId: i.incidentId, parameter: i.parameter, openedAt: i.openedAt }));
+      return [{ json: { now: new Date().toISOString(),
+        report: { id: b.reportId, pointId: b.pointId, sampledAt: b.sampledAt, receivedAt: b.receivedAt, results: b.results.map((r) => ({ parameter: r.parameter, value: typeof r.value === 'number' ? r.value : null, unit: r.unit, below: r.below === true })) },
+        point: point ? { name: point.name, type: point.type, contactEmail: point.contactEmail } : null, limits,
+        history: past.filter((r) => r.pointId === b.pointId).map((r) => ({ parameter: r.parameter, status: r.status, sampledAt: r.sampledAt })), incidents,
+        settings: { processed: past.some((r) => r.reportId === b.reportId), urgentResampleHours: s.urgentResampleHours, resampleHours: s.resampleHours, cleanToClose: s.cleanToClose } } }];
+  - {name: Judge results, type: logic}
+  - {name: "New report?", type: if, when: "!$json.duplicate"}
+  - name: Note repeat delivery
+    type: slack
+    after: "New report?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: "={{ $json.summary }}"}
+
+  - name: One row per result
+    section: 3. Record and alert
+    type: splitOut
+    after: "New report?:true"
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Save results
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *results, columns: {mappingMode: autoMapInputData, value: {}}}
+  - {name: Route severity, type: switch, after: "New report?:true", route: "$json.route", outputs: 4, labels: [urgent, health, operational, clean]}
+  - name: Page on-call channel
+    type: slack
+    after: "Route severity:0"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.onCallChannel }}"}, text: "=:rotating_light: {{ $json.summary }}"}
+  - name: Text the on-call engineer
+    type: twilio
+    params: {from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $('Settings').first().json.onCallPhone }}", message: "={{ $('Judge results').first().json.summary }}"}
+  - name: Tell water quality
+    type: slack
+    after: "Route severity:1"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.qualityChannel }}"}, text: "={{ $json.summary }}"}
+  - name: Email the supply owner
+    type: gmail
+    after: "Route severity:1"
+    params: {sendTo: "={{ $('Build input').first().json.point?.contactEmail || $('Settings').first().json.labEmail }}", subject: "=Result above limit: {{ $('Build input').first().json.report.id }}", emailType: text, message: "={{ $('Judge results').first().json.summary }}"}
+  - name: Note for operations
+    type: slack
+    after: "Route severity:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: "={{ $json.summary }}"}
+
+  - name: One per new incident
+    section: 4. Follow up
+    type: splitOut
+    after: "New report?:true"
+    params: {fieldToSplitOut: toOpen, options: {}}
+  - name: Open incident
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *incidents
+      columns: {mappingMode: defineBelow, value: {incidentId: "={{ $json.incidentId }}", pointId: "={{ $json.pointId }}", parameter: "={{ $json.parameter }}", status: open, openedAt: "={{ $('Build input').first().json.report.sampledAt }}", detail: "={{ $json.detail }}"}, schema: []}
+  - name: Order a resample
+    type: jira
+    after: One per new incident
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Resample {{ $json.parameter }} at {{ $json.pointId }} by {{ $json.dueAt.slice(0, 16) }}Z"
+      additionalFields: {description: "={{ $json.detail }}"}
+  - name: "Questions for the lab?"
+    type: if
+    after: "New report?:true"
+    when: "$json.questions.length > 0"
+  - name: Ask the lab
+    type: gmail
+    after: "Questions for the lab?:true"
+    params: {sendTo: "={{ $('Settings').first().json.labEmail }}", subject: "=Questions on report {{ $('Build input').first().json.report.id }}", emailType: text, message: "=Please check:\n{{ $json.questions.join('\\n') }}"}
+
+  - name: "Advisory needed?"
+    section: 5. Public notice and closure
+    type: if
+    after: "New report?:true"
+    when: "$json.advisory !== null"
+  - name: Ask to publish notice
+    type: slack
+    after: "Advisory needed?:true"
+    note: Nothing goes public without a person
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.onCallChannel }}"}
+      message: "=Send this notice to {{ $('Settings').first().json.advisoryList }}?\n\n{{ $json.advisory }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Publish approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Send the notice
+    type: gmail
+    after: "Publish approved?:true"
+    params: {sendTo: "={{ $('Settings').first().json.advisoryList }}", subject: "=Water advisory", emailType: text, message: "={{ $('Judge results').first().json.advisory }}"}
+  - name: Record notice held
+    type: slack
+    after: "Publish approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.onCallChannel }}"}, text: "=The notice for report {{ $('Build input').first().json.report.id }} was not sent. Record why."}
+  - name: "Anything to close?"
+    type: if
+    after: "New report?:true"
+    when: "$json.toClose.length > 0"
+  - name: Ask to close
+    type: slack
+    after: "Anything to close?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.qualityChannel }}"}
+      message: "=Clean samples in a row. Close these incidents?\n{{ $json.toClose.map((c) => c.parameter + ' at ' + c.pointId).join('\\n') }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Close approved?", type: if, when: "$json.data?.approved === true"}
+  - name: List closures
+    type: code
+    after: "Close approved?:true"
+    code: |
+      return [{ json: { toClose: $('Judge results').first().json.toClose } }];
+  - name: One per closure
+    type: splitOut
+    params: {fieldToSplitOut: toClose, options: {}}
+  - name: Close incident
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *incidents
+      columns: {mappingMode: defineBelow, value: {incidentId: "={{ $json.incidentId }}", pointId: "={{ $json.pointId }}", parameter: "={{ $json.parameter }}", status: closed, detail: "={{ 'closed after report ' + $('Build input').first().json.report.id }}"}, schema: []}
+  - name: Log report
+    section: 6. Audit
+    type: googleSheets
+    after: "New report?:true"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: {__rl: true, mode: name, value: Reports}
+      columns: {mappingMode: defineBelow, value: {reportId: "={{ $('Build input').first().json.report.id }}", severity: "={{ $json.severity }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}

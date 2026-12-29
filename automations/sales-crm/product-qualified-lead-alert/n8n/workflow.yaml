@@ -1,0 +1,190 @@
+nodes:
+  - name: Weekday mornings
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 7 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json: {posthogHost: "https://us.posthog.com", posthogProject: "12345", sheetId: YOUR_SHEET_ID, salesChannel: "#pql", leadChannel: "#sales-leads", minScore: 50, hotScore: 70, minActive: 2, cooldownDays: 14, rescoreJump: 20, escalateDays: 3, staleHours: 24, maxPerRep: 5, reps: ["101", "102"], successOwner: "201", excluded: [gmail.com, outlook.com, yahoo.com, hotmail.com, icloud.com, proton.me, ourcompany.example.com]}
+
+  - name: Query product usage
+    section: 2. Product usage
+    type: httpRequest
+    retry: true
+    note: One row per email domain, 14 days
+    params:
+      method: POST
+      url: "={{ $json.posthogHost }}/api/projects/{{ $json.posthogProject }}/query/"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: |-
+        ={{ JSON.stringify({ name: 'pql accounts', query: { kind: 'HogQLQuery', query: "SELECT splitByChar('@', lower(person.properties.email))[2] AS domain, uniqIf(person_id, timestamp >= now() - INTERVAL 7 DAY) AS active7, uniqIf(person_id, timestamp < now() - INTERVAL 7 DAY) AS prev7, countIf(event = 'user invited' AND timestamp >= now() - INTERVAL 7 DAY) AS invites, countIf(event = 'integration connected') AS integrations, countIf(event = 'usage limit reached' AND timestamp >= now() - INTERVAL 7 DAY) AS limits, countIf(event = '$pageview' AND properties.$pathname LIKE '/pricing%' AND timestamp >= now() - INTERVAL 7 DAY) AS pricing, argMax(person.properties.email, timestamp) AS last_user, max(timestamp) AS last_seen FROM events WHERE timestamp >= now() - INTERVAL 14 DAY AND person.properties.email LIKE '%@%' GROUP BY domain ORDER BY active7 DESC, domain LIMIT 100" } }) }}
+  - name: Usage rows
+    type: code
+    code: |
+      const rows = $input.first().json.results ?? [];
+      const usage = rows.map(([domain, active7, prev7, invites, integrations, limits, pricing, lastUser, lastSeen]) => ({ domain, active7, prev7, invites, integrations, limits, pricing, lastUser, lastSeen }));
+      return [{ json: { usage, domains: usage.map((u) => u.domain), truncated: usage.length >= 100 } }];
+
+  - name: Search companies
+    section: 3. CRM context
+    type: httpRequest
+    retry: true
+    onError: continue
+    params:
+      method: POST
+      url: https://api.hubapi.com/crm/objects/2026-09/companies/search
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'domain', operator: 'IN', values: $json.domains }] }], properties: ['name', 'domain', 'lifecyclestage', 'hubspot_owner_id', 'numberofemployees'], limit: 200 }) }}"
+  - name: Company ids
+    type: code
+    code: |
+      return [{ json: { inputs: ($input.first().json.results ?? []).map((c) => ({ id: c.id })) } }];
+  - name: Link deals
+    type: httpRequest
+    retry: true
+    onError: continue
+    params: &post
+      method: POST
+      url: https://api.hubapi.com/crm/associations/2026-09/companies/deals/batch/read
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ inputs: $json.inputs }) }}"
+  - name: Deal ids
+    type: code
+    code: |
+      const ids = ($input.first().json.results ?? []).flatMap((r) => r.to.map((t) => String(t.toObjectId)));
+      return [{ json: { inputs: ids.slice(0, 100).map((id) => ({ id })) } }];
+  - name: Read deals
+    type: httpRequest
+    retry: true
+    onError: continue
+    params:
+      <<: *post
+      url: https://api.hubapi.com/crm/objects/2026-09/deals/batch/read
+      jsonBody: "={{ JSON.stringify({ properties: ['dealname', 'hs_is_closed', 'hubspot_owner_id'], inputs: $json.inputs }) }}"
+  - name: List owners
+    section: 4. History
+    type: httpRequest
+    params: {url: "https://api.hubapi.com/crm/owners/2026-09?limit=500", authentication: predefinedCredentialType, nodeCredentialType: hubspotAppToken}
+  - name: Read alert log
+    type: googleSheets
+    always: true
+    note: Cooldowns, rep load and open follow-ups
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Alerts}
+  - name: Earlier task ids
+    type: code
+    code: |
+      const ids = $input.all().map((i) => i.json).filter((r) => r.action === 'task' && r.taskId).map((r) => String(r.taskId));
+      return [{ json: { inputs: ids.slice(-100).map((id) => ({ id })) } }];
+  - name: Check earlier tasks
+    type: httpRequest
+    retry: true
+    onError: continue
+    params:
+      <<: *post
+      url: https://api.hubapi.com/crm/objects/2026-09/tasks/batch/read
+      jsonBody: "={{ JSON.stringify({ properties: ['hs_task_status'], inputs: $json.inputs }) }}"
+
+  - name: Build input
+    section: 5. Score
+    type: code
+    code: |
+      const settings = $('Settings').first().json;
+      const usage = $('Usage rows').first().json;
+      const results = (name) => $(name).first().json.results ?? [];
+      const companies = results('Search companies').map((c) => ({ id: c.id, name: c.properties.name ?? c.properties.domain, domain: String(c.properties.domain ?? '').toLowerCase(), stage: c.properties.lifecyclestage ?? '',
+        ownerId: c.properties.hubspot_owner_id || null, employees: Number(c.properties.numberofemployees || 0) }));
+      const owned = Object.fromEntries(results('Link deals').flatMap((r) => r.to.map((t) => [String(t.toObjectId), String(r.from.id)])));
+      const deals = results('Read deals').map((d) => ({ id: d.id, companyId: owned[d.id] ?? null, open: d.properties.hs_is_closed !== 'true', ownerId: d.properties.hubspot_owner_id || null, name: d.properties.dealname ?? d.id }));
+      const owners = results('List owners').map((o) => ({ id: String(o.id), name: `${o.firstName ?? ''} ${o.lastName ?? ''}`.trim() || o.email, active: o.archived !== true }));
+      const ledger = $('Read alert log').all().map((i) => i.json).filter((r) => r.domain).map((r) => ({ domain: r.domain, action: r.action, score: Number(r.score || 0), ownerId: r.ownerId ? String(r.ownerId) : null, taskId: r.taskId ? String(r.taskId) : null, at: r.at }));
+      const tasks = results('Check earlier tasks').map((t) => ({ id: t.id, status: t.properties.hs_task_status }));
+      const keys = ['minScore', 'hotScore', 'minActive', 'cooldownDays', 'rescoreJump', 'escalateDays', 'staleHours', 'maxPerRep', 'reps', 'successOwner', 'excluded'];
+      return [{ json: { now: new Date().toISOString(), truncated: usage.truncated, usage: usage.usage, companies, deals, owners, ledger, tasks, settings: Object.fromEntries(keys.map((k) => [k, settings[k]])) } }];
+  - {name: Score accounts, type: logic}
+
+  - {name: "Usage fresh?", section: 6. Follow up, type: if, when: "$json.status === 'ok'"}
+  - name: Report broken tracking
+    type: slack
+    after: "Usage fresh?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "=:warning: {{ $json.message }}"}
+  - name: Post summary
+    type: slack
+    after: "Usage fresh?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.salesChannel }}"}, text: "={{ $json.message }}"}
+  - name: One task per account
+    type: splitOut
+    after: "Usage fresh?:true"
+    params: {fieldToSplitOut: tasks, options: {}}
+  - name: Create follow-up task
+    type: httpRequest
+    note: Linked to the company
+    params:
+      <<: *post
+      url: https://api.hubapi.com/crm/objects/2026-09/tasks
+      jsonBody: "={{ JSON.stringify({ properties: { hs_timestamp: $json.dueAt, hs_task_subject: $json.subject, hs_task_body: $json.body, hubspot_owner_id: $json.ownerId, hs_task_status: 'NOT_STARTED', hs_task_priority: $json.priority }, associations: [{ to: { id: $json.companyId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 192 }] }] }) }}"
+  - name: Task log rows
+    type: code
+    code: |
+      const at = $('Build input').first().json.now;
+      const made = $input.all();
+      return $('One task per account').all().map((p, i) => ({ json: { domain: p.json.domain, action: 'task', score: p.json.score, ownerId: p.json.ownerId, taskId: String(made[i].json.id), at } }));
+  - name: Log tasks
+    type: googleSheets
+    params: &append
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Alerts}
+      columns: {mappingMode: autoMapInputData, value: {}}
+
+  - name: One note per open deal
+    section: 7. Deals and strangers
+    type: splitOut
+    after: "Usage fresh?:true"
+    params: {fieldToSplitOut: dealNotes, options: {}}
+  - name: Tell the deal owner
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.salesChannel }}"}, text: "={{ $json.text }}"}
+  - name: One note per unknown company
+    type: splitOut
+    after: "Usage fresh?:true"
+    params: {fieldToSplitOut: unknown, options: {}}
+  - name: Flag missing company
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.salesChannel }}"}, text: "={{ $json.text }}"}
+  - name: One row per note
+    type: splitOut
+    after: "Usage fresh?:true"
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Log notes
+    type: googleSheets
+    note: Starts the cooldown
+    params: *append
+
+  - name: One item per overdue task
+    section: 8. Escalate
+    type: splitOut
+    after: "Usage fresh?:true"
+    params: {fieldToSplitOut: escalations, options: {}}
+  - name: Tell the sales lead
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "={{ $json.text }}"}
+  - name: Escalation rows
+    type: code
+    code: |
+      const at = $('Build input').first().json.now;
+      return $('One item per overdue task').all().map((i) => ({ json: { domain: i.json.domain, action: 'escalated', score: i.json.score, ownerId: i.json.ownerId, taskId: i.json.taskId, at } }));
+  - name: Log escalations
+    type: googleSheets
+    note: Each task is escalated once
+    params: *append

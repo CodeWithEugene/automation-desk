@@ -1,0 +1,57 @@
+title: Risk gate for dependency update pull requests
+summary: Grades each update from Renovate or Dependabot using version change, release age, publisher, install scripts, known vulnerabilities and checks, then approves the safe ones, asks about the doubtful and blocks the dangerous.
+effort: M
+tags: [dependencies, supply-chain, security, github, npm]
+problem: >
+  Update bots open more pull requests than anyone reads. Teams either merge them blind, which lets a bad release
+  straight in, or let them pile up until a vulnerability forces a large upgrade. Green tests say the code still runs.
+  They do not say that the package was published an hour ago, by a new account, with a new install script.
+who: [Engineering teams using Renovate or Dependabot, Security engineers, Maintainers of Node.js services]
+bottlenecks:
+  - {before: Every update gets the same quick glance, after: Low risk updates are approved and attention goes to the few that differ}
+  - {before: A fresh malicious release is merged the same day, after: A release younger than three days waits for a person unless it fixes a vulnerability}
+  - {before: The reason for a merge is lost, after: The verdict and evidence are written on the pull request and logged per commit}
+trigger: {type: webhook, detail: "GitHub pull_request events (opened, synchronize) from the configured bots."}
+inputs:
+  - {name: packages, type: "array of {name, dev, fromSpec, toSpec, old, new, vulnsFrom, vulnsTo}", source: "package.json diff, npm registry and OSV", required: true}
+  - {name: checks, type: "array of {name, status, conclusion}", source: GitHub check runs, required: true}
+  - {name: policy, type: "map of package to hold or trusted", source: Google Sheet, required: false}
+  - {name: settings, type: "{minAgeDays}", source: Settings, required: true}
+outputs:
+  - {name: decision, type: "approve, review, block or wait", destination: Routing and commit status}
+  - {name: packages, type: "array with bump, grade and reasons", destination: Pull request comment}
+  - {name: security, type: boolean, destination: Comment}
+steps:
+  - {name: Bot pull request, kind: trigger, detail: Pull requests from people are ignored., make: GitHub webhook, zapier: GitHub trigger}
+  - {name: Read the diff, kind: fetch, detail: "Version lines in package.json, split into runtime and dev.", make: GitHub API, zapier: Webhooks by Zapier}
+  - {name: Gather evidence, kind: fetch, detail: "Registry record, OSV for both versions, check runs and the policy sheet.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Grade each package, kind: logic, detail: Worst package decides the whole pull request., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Set the status, kind: action, detail: "Commit status, label and comment.", make: GitHub, zapier: GitHub}
+  - {name: Approve or ask, kind: human, detail: "Low risk is approved, doubtful goes to a maintainer in Slack.", make: Slack, zapier: Slack}
+  - {name: Block, kind: decision, detail: Vulnerable targets alert the security channel., make: Router, zapier: Paths}
+  - {name: Log the commit, kind: store, detail: A commit is judged once unless checks were still running., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Block: the target has an OSV entry, is deprecated, adds an install script, is on the hold list, or a check failed."
+  - "Review: major (including a minor below 1.0.0), downgrade, new dependency, pre-release, unreadable version or missing registry record."
+  - "Review: a minor change to a runtime dependency, unless the package is marked trusted. Minor dev changes and patches may pass."
+  - "Review: published under 3 days ago (not for a security fix), a different npm publisher, or lost build provenance."
+  - "Wait: any check still running, or none reported."
+  - "Approval is a review only. Merging stays with branch protection and your auto-merge settings."
+failure_modes:
+  - {what: Lockfile-only or workspace change, handling: It is labelled deps:review and logged; nothing is approved}
+  - {what: The registry or OSV is unreachable, handling: "The run fails before any verdict and no status is set, so a required check stays pending"}
+  - {what: Checks finish after the event, handling: "The verdict is wait. Redeliver the webhook, or also send synchronize or check_suite events"}
+  - {what: A new commit after approval, handling: A new SHA is judged again. Turn on dismiss stale approvals in branch protection}
+idempotency: The log is keyed by commit SHA. A judged commit is skipped, except when the earlier verdict was wait.
+security: "Version strings and package names come from the pull request and are only URL-encoded into registry calls. Use a token limited to one repository with pull requests and statuses write."
+limits: "npm only, root package.json only. It reads declared ranges, not the resolved lockfile, so transitive changes are not checked. A compromised release that keeps its publisher and has no advisory yet can pass after the waiting period."
+metrics: [Days a security update stays open, Share of updates approved without a person, Updates later reverted]
+setup:
+  - "Create a Google Sheet with tabs Decisions (loggedAt, repo, prNumber, sha, outcome, detail) and Policy (package, rule)."
+  - "Add a webhook for pull request events with the secret header, and connect GitHub, Slack and Google Sheets."
+  - "Make dependency-risk-gate a required status check before turning on auto-merge."
+sources:
+  - {title: "Renovate: Minimum release age", url: "https://docs.renovatebot.com/key-concepts/minimum-release-age/", note: The waiting period practice}
+  - {title: "OSV API: query batch", url: "https://google.github.io/osv.dev/post-v1-querybatch/", note: Vulnerability lookup for many versions at once}
+  - {title: "npm registry API", url: "https://github.com/npm/registry/blob/main/docs/REGISTRY-API.md", note: "Package record with versions and publish times"}
+  - {title: "GitHub REST API: Commit statuses", url: "https://docs.github.com/en/rest/commits/statuses", note: The status used as a gate}

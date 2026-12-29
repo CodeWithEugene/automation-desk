@@ -1,0 +1,998 @@
+{
+  "name": "Match customer records across systems",
+  "nodes": [
+    {
+      "id": "422ccc66-a35d-525f-b8e2-1a23130f355d",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Match customer records across systems\nLinks each new source record to one customer, sends doubtful pairs to a data steward and never merges two people on a shared phone or surname alone.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables source_customers, customers, customer_links (record_id unique), match_reviews (review_id, record_id, customer_id, score, why, created_at default now(), decision, closed_at, outcome) and match_runs, and enable the unaccent extension.\n2. Set the Slack channel, lead address and Jira project in Settings, then connect Postgres, Slack, Gmail and Jira.\n3. Give stewards a way to set match_reviews.decision to approved or rejected, such as a small admin view.\n4. Run on a labelled sample first and check every automatic link before trusting the threshold.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 478
+      }
+    },
+    {
+      "id": "b19df73c-73a8-50fc-bd57-6bd33885a988",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 940,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "428f53e6-da72-5ad9-aade-3684651263b7",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Memory",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "33148c6c-b7b0-5469-91bd-953430acb500",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 220,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "81519d8c-9cab-5658-a4e4-27a54b4d78fe",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Write links",
+        "width": 700,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "1d46ca0a-e686-590a-a005-718c2323a86c",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3050,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Ask the stewards",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "e9742916-7bc9-57a8-be06-adc4fec1d4a2",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3590,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Follow up",
+        "width": 460,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "826139db-aeb8-53a8-adeb-e4f8e60f7eb7",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "840e34db-9ec2-57d1-9f7a-da1e4eb77b02",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"stewardChannel\": \"#data-stewards\",\n  \"leadEmail\": \"data-lead@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"batchSize\": 200,\n  \"autoScore\": 18,\n  \"reviewScore\": 9,\n  \"margin\": 4,\n  \"sharedAt\": 3,\n  \"remindDays\": 3\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "eb710840-d1c1-5dd1-b0ac-8213b15e059a",
+      "name": "Read new records",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.record_id AS id, s.source, unaccent(s.given_name) AS given, unaccent(s.family_name) AS family, s.email, s.phone, s.birth_date::text AS \"birthDate\", s.postcode FROM source_customers s WHERE NOT EXISTS (SELECT 1 FROM customer_links l WHERE l.record_id = s.record_id) AND NOT EXISTS (SELECT 1 FROM match_reviews r WHERE r.record_id = s.record_id AND r.closed_at IS NULL) ORDER BY s.record_id LIMIT $1::int",
+        "options": {
+          "queryReplacement": "={{ [$json.batchSize] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Records with no link and no open review",
+      "notesInFlow": true
+    },
+    {
+      "id": "298a2f2c-f3df-593f-b8a1-bb2c9293c595",
+      "name": "Find candidates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH n AS (SELECT lower(x->>'email') AS email, right(regexp_replace(coalesce(x->>'phone',''), '[^0-9]', '', 'g'), 9) AS phone, lower(x->>'postcode') AS postcode, lower(left(x->>'family', 1)) AS initial, x->>'birthDate' AS born FROM json_array_elements($1::json) x) SELECT c.customer_id AS id, unaccent(c.given_name) AS given, unaccent(c.family_name) AS family, c.email, c.phone, c.birth_date::text AS \"birthDate\", c.postcode FROM customers c WHERE EXISTS (SELECT 1 FROM n WHERE lower(c.email) = n.email OR (length(n.phone) = 9 AND right(regexp_replace(coalesce(c.phone,''), '[^0-9]', '', 'g'), 9) = n.phone) OR (lower(c.postcode) = n.postcode AND lower(left(unaccent(c.family_name), 1)) = n.initial) OR c.birth_date::text = n.born) ORDER BY c.customer_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($input.all().map((i) => i.json))] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Blocking. Only customers sharing an email, phone, or postcode and initial",
+      "notesInFlow": true
+    },
+    {
+      "id": "56c2509b-5674-5717-8663-b052517522e5",
+      "name": "Read rejected pairs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_id AS \"recordId\", customer_id AS \"masterId\" FROM match_reviews WHERE decision = 'rejected'",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "bc2a2e3e-56f2-5aeb-a0bd-bb50513733a7",
+      "name": "Read steward decisions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT review_id AS \"reviewId\", record_id AS \"recordId\", customer_id AS \"masterId\", score, decision = 'approved' AS approved FROM match_reviews WHERE closed_at IS NULL AND decision IS NOT NULL ORDER BY review_id",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "fac189ad-9a47-5a9c-9798-b93ddbdff32c",
+      "name": "Read open reviews",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT review_id AS \"reviewId\", record_id AS \"recordId\", to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"createdAt\" FROM match_reviews WHERE closed_at IS NULL AND decision IS NULL ORDER BY review_id",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "cc957bd7-9cb0-5198-b225-705996cee94a",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst all = (name) => $(name).all().map((i) => i.json).filter((r) => Object.keys(r).length);\nreturn [{ json: {\n  now: new Date().toISOString(),\n  records: all('Read new records'), candidates: all('Find candidates'), rejected: all('Read rejected pairs'),\n  decisions: all('Read steward decisions'), waiting: all('Read open reviews'),\n  settings: { autoScore: s.autoScore, reviewScore: s.reviewScore, margin: s.margin, sharedAt: s.sharedAt, remindDays: s.remindDays },\n} }];"
+      }
+    },
+    {
+      "id": "3922c1e8-5300-5b3f-8763-3f2a0e045d82",
+      "name": "Score and decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst clean = (s) => String(s ?? '').toLowerCase().replace(/[^\\p{L}\\p{N}]/gu, '');\nconst person = (p) => {\n  const digits = String(p.phone ?? '').replace(/[^0-9]/g, '');\n  return { id: p.id, given: clean(p.given), family: clean(p.family), email: String(p.email ?? '').trim().toLowerCase(),\n    phone: digits.length >= 9 ? digits.slice(-9) : '', birthDate: String(p.birthDate ?? ''), postcode: clean(p.postcode) };\n};\n\n// One typo: a single letter added, dropped, changed or swapped with its neighbour.\nfunction oneTypo(a, b) {\n  const [x, y] = [[...a], [...b]];\n  if (Math.min(x.length, y.length) < 4 || Math.abs(x.length - y.length) > 1) return false;\n  let i = 0;\n  while (i < x.length && x[i] === y[i]) i++;\n  const rest = (p, q) => x.slice(p).join('') === y.slice(q).join('');\n  return rest(i + 1, i + 1) || rest(i + 1, i) || rest(i, i + 1) || (x[i] === y[i + 1] && x[i + 1] === y[i] && rest(i + 2, i + 2));\n}\nconst initial = (a, b) => [...a].length === 1 && b.startsWith(a);\n// A mistyped date: day and month swapped, or one digit wrong.\nfunction nearDate(a, b) {\n  if (a.length !== 10 || b.length !== 10) return false;\n  if (a.slice(0, 4) === b.slice(0, 4) && a.slice(5, 7) === b.slice(8) && a.slice(8) === b.slice(5, 7)) return true;\n  return [...a].filter((c, i) => c !== b[i]).length === 1;\n}\n\n// Points are log2 likelihood ratios, rounded to whole numbers. Missing values count neither way.\nfunction score(a, b, shared) {\n  let points = 0;\n  const agree = [], differ = [];\n  const weigh = (field, same, close, yes, near, no) => {\n    if (!a[field] || !b[field] || shared.has(`${field}:${a[field]}`) || shared.has(`${field}:${b[field]}`)) return;\n    if (same) { points += yes; agree.push(field); } else if (close) { points += near; } else { points += no; differ.push(field); }\n  };\n  weigh('email', a.email === b.email, false, 10, 0, -2);\n  weigh('phone', a.phone === b.phone, false, 7, 0, -1);\n  weigh('family', a.family === b.family, oneTypo(a.family, b.family), 5, 3, -4);\n  weigh('given', a.given === b.given, oneTypo(a.given, b.given) || initial(a.given, b.given) || initial(b.given, a.given), 3, 2, -5);\n  weigh('birthDate', a.birthDate === b.birthDate, nearDate(a.birthDate, b.birthDate), 8, 3, -8);\n  weigh('postcode', a.postcode === b.postcode, false, 3, 0, -1);\n  return { points, agree, differ };\n}\n\n// Things that stop an automatic link whatever the score.\nfunction blockers({ agree, differ }) {\n  const out = [];\n  if (differ.includes('birthDate')) out.push('birth dates differ');\n  if (differ.includes('given')) out.push('first names differ');\n  if (!agree.some((f) => f === 'email' || f === 'phone' || f === 'birthDate')) out.push('no email, phone or birth date in common');\n  return out;\n}\n\nmodule.exports = function run({ now, records, candidates, rejected, decisions, waiting, settings }) {\n  const masters = candidates.map(person);\n  const seen = new Map();\n  for (const m of masters) for (const f of ['email', 'phone']) if (m[f]) seen.set(`${f}:${m[f]}`, (seen.get(`${f}:${m[f]}`) ?? 0) + 1);\n  const shared = new Set([...seen].filter(([, n]) => n >= settings.sharedAt).map(([k]) => k));\n  const no = new Set(rejected.map((r) => `${r.recordId}|${r.masterId}`));\n\n  const links = [], created = [], reviews = [], held = [], duplicates = [], closed = [], fresh = [];\n  const settled = new Set(waiting.map((w) => w.recordId));\n  for (const d of decisions) {\n    closed.push({ reviewId: d.reviewId, outcome: d.approved ? 'linked' : 'rejected' });\n    if (d.approved) { links.push({ recordId: d.recordId, masterId: d.masterId, score: d.score, method: 'steward' }); settled.add(d.recordId); }\n  }\n\n  for (const raw of records) {\n    if (settled.has(raw.id)) continue;\n    settled.add(raw.id);\n    const r = person(raw);\n    if (!r.family || !(r.email || r.phone || r.birthDate)) { held.push({ recordId: r.id, why: 'too little to match: needs a family name and an email, phone or birth date' }); continue; }\n    const ranked = masters.filter((m) => !no.has(`${r.id}|${m.id}`)).map((m) => ({ id: m.id, ...score(r, m, shared) }))\n      .sort((a, b) => b.points - a.points || (a.id < b.id ? -1 : 1));\n    const [best, next] = ranked;\n    if (best && best.points >= settings.reviewScore) {\n      const why = blockers(best);\n      if (next && next.points >= settings.reviewScore && best.points - next.points < settings.margin) why.push(`${next.id} scores almost as high (${next.points})`);\n      if (next && next.points >= settings.autoScore && best.points >= settings.autoScore) duplicates.push({ first: best.id, second: next.id, recordId: r.id });\n      if (best.points < settings.autoScore) why.unshift(`score ${best.points} is below ${settings.autoScore}`);\n      if (why.length) reviews.push({ recordId: r.id, masterId: best.id, score: best.points, why: why.join('; ') });\n      else links.push({ recordId: r.id, masterId: best.id, score: best.points, method: 'auto' });\n      continue;\n    }\n    const twin = fresh.find((o) => score(r, o, shared).points >= settings.reviewScore);\n    if (twin) { held.push({ recordId: r.id, why: `looks like ${twin.id}, which is being created in this run` }); continue; }\n    fresh.push(r);\n    created.push({ recordId: r.id, given: raw.given ?? '', family: raw.family ?? '', email: r.email, phone: raw.phone ?? '', birthDate: raw.birthDate ?? '', postcode: raw.postcode ?? '' });\n  }\n\n  const overdue = waiting.map((w) => ({ reviewId: w.reviewId, recordId: w.recordId, days: Math.floor((Date.parse(now) - Date.parse(w.createdAt)) / 86400000) }))\n    .filter((w) => w.days >= settings.remindDays);\n  const counts = { linked: links.length, created: created.length, review: reviews.length, held: held.length };\n  const lines = [...reviews.map((x) => `- review ${x.recordId} against ${x.masterId} (score ${x.score}): ${x.why}`),\n    ...held.map((x) => `- held ${x.recordId}: ${x.why}`), ...duplicates.map((x) => `- ${x.first} and ${x.second} may be the same customer`)];\n  const message = `Customer matching: ${counts.linked} linked, ${counts.created} new, ${counts.review} for review, ${counts.held} held.`;\n  return { links, created, reviews, held, duplicates, closed, overdue, counts, needsStewards: lines.length > 0, stewardText: [message, ...lines].join('\\n'), message };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "39a100cf-7cef-50fa-8649-c25e2650b2de",
+      "name": "One link each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "links",
+        "options": {}
+      }
+    },
+    {
+      "id": "a55aabd8-8c0b-53ba-aed4-0699b7b95a0b",
+      "name": "Write link",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO customer_links (record_id, customer_id, score, method) VALUES ($1, $2, $3::int, $4) ON CONFLICT (record_id) DO NOTHING RETURNING record_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.recordId, $json.masterId, $json.score, $json.method] }}"
+        }
+      }
+    },
+    {
+      "id": "79e2a339-099d-5338-8046-1f976a16af27",
+      "name": "One new customer each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "created",
+        "options": {}
+      }
+    },
+    {
+      "id": "531482e5-421c-58f7-94e0-67a9206fa0cf",
+      "name": "Create customer and link",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2580,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO customers (customer_id, given_name, family_name, email, phone, birth_date, postcode) VALUES ('C-' || $1, $2, $3, nullif($4, ''), nullif($5, ''), nullif($6, '')::date, nullif($7, '')) ON CONFLICT (customer_id) DO UPDATE SET customer_id = excluded.customer_id RETURNING customer_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.recordId, $json.given, $json.family, $json.email, $json.phone, $json.birthDate, $json.postcode] }}"
+        }
+      },
+      "notes": "Returns the customer even if a stopped run already made it, so the link is still written",
+      "notesInFlow": true
+    },
+    {
+      "id": "152b1ff3-6e1c-527b-b76a-464842177ca3",
+      "name": "Link new customer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2820,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO customer_links (record_id, customer_id, score, method) VALUES ($1, 'C-' || $1, 0, 'new') ON CONFLICT (record_id) DO NOTHING RETURNING record_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('One new customer each').item.json.recordId] }}"
+        }
+      }
+    },
+    {
+      "id": "29fce2a8-4fef-5209-a13f-52580fb49d07",
+      "name": "One closed decision each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "closed",
+        "options": {}
+      }
+    },
+    {
+      "id": "f8b4dc59-2b1e-521c-8897-9b365ff3552d",
+      "name": "Close applied review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2580,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE match_reviews SET closed_at = now(), outcome = $2 WHERE review_id = $1 RETURNING review_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.reviewId, $json.outcome] }}"
+        }
+      }
+    },
+    {
+      "id": "a6c650f7-30b2-5076-8e5d-356e6a9e864a",
+      "name": "One review each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "reviews",
+        "options": {}
+      }
+    },
+    {
+      "id": "7723b5d2-6d6d-506c-b680-3585b092ac01",
+      "name": "Queue for review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO match_reviews (record_id, customer_id, score, why) VALUES ($1, $2, $3::int, $4) RETURNING review_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.recordId, $json.masterId, $json.score, $json.why] }}"
+        }
+      }
+    },
+    {
+      "id": "56399a6e-228e-50bd-8258-a326f534f54d",
+      "name": "Anything for stewards?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3120,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "48772325-2c9c-56c4-b1d7-b2136c3fba44",
+              "leftValue": "={{ $json.needsStewards }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f706556f-3d75-583c-89fb-d3ac429195e4",
+      "name": "Tell stewards",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3360,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.stewardChannel }}"
+        },
+        "text": "={{ $json.stewardText }}"
+      },
+      "notes": "IDs only, no names or addresses",
+      "notesInFlow": true
+    },
+    {
+      "id": "a7f7f983-be83-54cd-833a-b9d75328ba7a",
+      "name": "One duplicate pair each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "duplicates",
+        "options": {}
+      }
+    },
+    {
+      "id": "e739c2f4-bccb-5483-8384-0d215b4879cf",
+      "name": "Open duplicate task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3360,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Possible duplicate customers {{ $json.first }} and {{ $json.second }}",
+        "additionalFields": {
+          "description": "=Source record {{ $json.recordId }} matches both above the automatic threshold. Merge them by hand if they are one person."
+        }
+      }
+    },
+    {
+      "id": "c7b6723f-253b-522b-b167-8e7fd5c3c981",
+      "name": "Reviews overdue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f4498916-2e1c-5f51-a121-0566f155ed17",
+              "leftValue": "={{ $json.overdue.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2440af6b-203d-5792-b45d-d587e7d57455",
+      "name": "Email data lead",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.leadEmail }}",
+        "subject": "={{ $json.overdue.length }} customer match review(s) are overdue",
+        "emailType": "text",
+        "message": "={{ $json.overdue.map((o) => o.recordId + ' has waited ' + o.days + ' days (review ' + o.reviewId + ')').join('\\n') }}"
+      }
+    },
+    {
+      "id": "39a7b976-4606-581b-a69f-334365e5ac49",
+      "name": "Log run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3660,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO match_runs (ran_at, linked, created, review, held) VALUES ($1::timestamptz, $2::int, $3::int, $4::int, $5::int) RETURNING ran_at) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.now, $json.counts.linked, $json.counts.created, $json.counts.review, $json.counts.held] }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read new records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read new records": {
+      "main": [
+        [
+          {
+            "node": "Find candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find candidates": {
+      "main": [
+        [
+          {
+            "node": "Read rejected pairs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read rejected pairs": {
+      "main": [
+        [
+          {
+            "node": "Read steward decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read steward decisions": {
+      "main": [
+        [
+          {
+            "node": "Read open reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open reviews": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Score and decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score and decide": {
+      "main": [
+        [
+          {
+            "node": "One link each",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One new customer each",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One closed decision each",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One review each",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything for stewards?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One duplicate pair each",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Reviews overdue?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One link each": {
+      "main": [
+        [
+          {
+            "node": "Write link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One new customer each": {
+      "main": [
+        [
+          {
+            "node": "Create customer and link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create customer and link": {
+      "main": [
+        [
+          {
+            "node": "Link new customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One closed decision each": {
+      "main": [
+        [
+          {
+            "node": "Close applied review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One review each": {
+      "main": [
+        [
+          {
+            "node": "Queue for review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything for stewards?": {
+      "main": [
+        [
+          {
+            "node": "Tell stewards",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One duplicate pair each": {
+      "main": [
+        [
+          {
+            "node": "Open duplicate task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reviews overdue?": {
+      "main": [
+        [
+          {
+            "node": "Email data lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read new records": [
+      {
+        "json": {
+          "id": "S-1",
+          "given": "Amina",
+          "family": "Otieno",
+          "email": "amina@example.com",
+          "phone": "+254 700 111 222",
+          "birthDate": "1990-04-07",
+          "postcode": "00100",
+          "source": "shop"
+        }
+      },
+      {
+        "json": {
+          "id": "S-2",
+          "given": "Kevin",
+          "family": "Mwangi",
+          "email": "",
+          "phone": "0711000333",
+          "birthDate": "",
+          "postcode": "00200",
+          "source": "shop"
+        }
+      },
+      {
+        "json": {
+          "id": "S-3",
+          "given": "Carol",
+          "family": "Njeri",
+          "email": "carol.n@example.com",
+          "phone": "",
+          "birthDate": "1985-02-11",
+          "postcode": "00300",
+          "source": "billing"
+        }
+      },
+      {
+        "json": {
+          "id": "S-4",
+          "given": "Grace",
+          "family": "Wambui",
+          "email": "grace@example.com",
+          "phone": "0722000444",
+          "birthDate": "1995-09-09",
+          "postcode": "00400",
+          "source": "support"
+        }
+      }
+    ],
+    "Find candidates": [
+      {
+        "json": {
+          "id": "C-1",
+          "given": "Amina",
+          "family": "Otieno",
+          "email": "amina@example.com",
+          "phone": "0700111222",
+          "birthDate": "1990-04-07",
+          "postcode": "00100"
+        }
+      },
+      {
+        "json": {
+          "id": "C-2",
+          "given": "Brian",
+          "family": "Mwangi",
+          "email": "",
+          "phone": "0711000333",
+          "birthDate": "",
+          "postcode": "00200"
+        }
+      },
+      {
+        "json": {
+          "id": "C-3",
+          "given": "Carol",
+          "family": "Njeri",
+          "email": "carol.n@example.com",
+          "phone": "",
+          "birthDate": "1985-02-11",
+          "postcode": "00300"
+        }
+      },
+      {
+        "json": {
+          "id": "C-4",
+          "given": "Carol",
+          "family": "Njeri",
+          "email": "carol.n@example.com",
+          "phone": "",
+          "birthDate": "1985-02-11",
+          "postcode": "00300"
+        }
+      }
+    ],
+    "Read rejected pairs": [
+      {
+        "json": {
+          "recordId": "S-99",
+          "masterId": "C-1"
+        }
+      }
+    ],
+    "Read steward decisions": [
+      {
+        "json": {
+          "reviewId": 7,
+          "recordId": "S-9",
+          "masterId": "C-2",
+          "score": 12,
+          "approved": true
+        }
+      }
+    ],
+    "Read open reviews": [
+      {
+        "json": {
+          "reviewId": 5,
+          "recordId": "S-8",
+          "createdAt": "2026-12-25T09:00:00Z"
+        }
+      }
+    ],
+    "Write link": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Create customer and link": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Link new customer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Close applied review": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Queue for review": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell stewards": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open duplicate task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email data lead": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

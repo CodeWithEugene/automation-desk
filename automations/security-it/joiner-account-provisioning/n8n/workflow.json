@@ -1,0 +1,1306 @@
+{
+  "name": "Joiner account provisioning",
+  "nodes": [
+    {
+      "id": "634e4304-33cc-5ed5-a0c7-815421722078",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Joiner account provisioning\nTurns the HR joiner list into staged Okta accounts with role groups, asks approval for privileged roles, and activates each account on its start day.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create tabs Joiners (employeeId, firstName, lastName, personalEmail, department, title, managerEmail, startDate, type, endDate), Roles (department, title, groups, privileged) and Provisioning (employeeId, login, status, reason, oktaId, at).\n2. Add a header credential named Authorization with the value SSWS and your Okta API token.\n3. Set oktaUrl and domain in Settings and connect Google Sheets, Slack, Gmail and Jira.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 432
+      }
+    },
+    {
+      "id": "fc7cf296-b688-5610-85c8-d22fb14cfe31",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Read the sources",
+        "width": 940,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "466bd1f2-e0ab-5f30-93ce-f54e55df6c6c",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Look for existing accounts",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "403cb54c-f092-5d28-a9bf-92d3a8868bca",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "4a9bbaad-e589-5416-89c7-b0975c2ec5b3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Create",
+        "width": 460,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "e0d54be5-d4f4-5323-b135-e462d7a87da0",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Privileged roles need approval",
+        "width": 940,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "e2bbf26b-57df-541b-a949-af1d9cada518",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4310,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Start day",
+        "width": 460,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "423a23a8-fd39-5db5-b20b-f67ffdca9747",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4850,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Blocked joiners",
+        "width": 220,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "acec59e9-56ae-599c-ac6e-89e11b2e9afb",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d4594128-5cf7-546d-9cfc-fd02bc16a0df",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"oktaUrl\": \"https://example.okta.com\",\n  \"domain\": \"example.com\",\n  \"leadDays\": 7,\n  \"itChannel\": \"#it-onboarding\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "5d75a06e-8a9b-5f25-932c-24fd849c69ab",
+      "name": "Read joiners",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Joiners"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "31c5492f-d78d-5dce-8e4b-5dfa97705064",
+      "name": "Read role matrix",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Roles"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "60f0208c-f909-5abf-a81e-9c57772be7f9",
+      "name": "Read provisioning log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Provisioning"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "501cc9dd-0b56-5802-9fdd-01178eb211b7",
+      "name": "Wait for the sheets",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "fb91c676-2297-5af1-9250-fdf22a0684ea",
+      "name": "Shortlist due joiners",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst settings = $('Settings').first().json;\nconst str = (v) => String(v ?? '').trim();\nconst joiners = $('Read joiners').all().map((i) => i.json).filter((j) => str(j.employeeId)).map((j) => Object.fromEntries(['employeeId', 'firstName', 'lastName', 'personalEmail', 'department', 'title', 'managerEmail', 'startDate', 'type', 'endDate'].map((k) => [k, str(j[k])])));\nconst log = $('Read provisioning log').all().map((i) => i.json).filter((r) => str(r.employeeId)).map((r) => ({ employeeId: str(r.employeeId), login: str(r.login), status: str(r.status), reason: str(r.reason) }));\nconst horizon = new Date(Date.parse(now.slice(0, 10)) + settings.leadDays * 86400000).toISOString().slice(0, 10);\nconst due = joiners.filter((j) => !log.some((r) => r.employeeId === j.employeeId && r.status === 'activated') && !(/^\\d{4}-\\d{2}-\\d{2}$/.test(j.startDate) && j.startDate > horizon));\n// One search finds old accounts, taken logins and the managers.\nconst clean = (v) => v.toLowerCase().replace(/[\"\\\\]/g, '');\nconst table = { a: 'àáâãäåāăą', c: 'çćč', d: 'đď', e: 'èéêëēėęě', g: 'ğ', i: 'ìíîïīįı', l: 'ł', n: 'ñńň', o: 'òóôõöøōő', r: 'ř', s: 'šśş', t: 'ťţ', u: 'ùúûüūůűų', y: 'ýÿ', z: 'žźż' };\nconst slug = (v) => [...v.toLowerCase()].map((ch) => Object.keys(table).find((k) => table[k].includes(ch)) ?? ({ ß: 'ss', æ: 'ae', œ: 'oe' })[ch] ?? ch).join('').replace(/[ '’.]/g, '');\nconst terms = due.flatMap((j) => [`profile.employeeNumber eq \"${clean(j.employeeId).toUpperCase()}\"`, `profile.login sw \"${clean(`${slug(j.firstName)}.${slug(j.lastName)}`)}\"`, `profile.login eq \"${clean(j.managerEmail)}\"`]);\nreturn [{ json: { now, due, log, search: [...new Set(terms)].join(' or ') } }];"
+      }
+    },
+    {
+      "id": "7912c63b-d769-527c-bd5a-400851b88b10",
+      "name": "Anyone due?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0ea42125-94b4-568f-9522-efe62144c4e1",
+              "leftValue": "={{ $json.due.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7192157f-1a74-58c6-8495-0898c3dee9c0",
+      "name": "Search Okta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/users",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "search",
+              "value": "={{ $json.search }}"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "2710ac1f-8b4c-5c9e-ab99-00c6da3bdd63",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Shortlist due joiners').first().json;\nconst settings = $('Settings').first().json;\nconst str = (v) => String(v ?? '').trim();\nreturn [{ json: {\n  now: s.now, joiners: s.due, log: s.log,\n  roles: $('Read role matrix').all().map((i) => i.json).filter((r) => str(r.department)).map((r) => ({ department: str(r.department), title: str(r.title), groups: str(r.groups), privileged: str(r.privileged).toLowerCase() === 'yes' })),\n  accounts: $input.all().map((i) => i.json).filter((u) => u.id).map((u) => ({ id: u.id, status: u.status, login: str(u.profile?.login).toLowerCase(), employeeNumber: str(u.profile?.employeeNumber) })),\n  settings: { oktaUrl: settings.oktaUrl, domain: settings.domain, leadDays: settings.leadDays },\n} }];"
+      }
+    },
+    {
+      "id": "281ab6de-f803-5806-9b9c-21162a27c3ca",
+      "name": "Plan each joiner",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst TABLE = { a: 'àáâãäåāăą', c: 'çćč', d: 'đď', e: 'èéêëēėęě', g: 'ğ', i: 'ìíîïīįı', l: 'ł', n: 'ñńň', o: 'òóôõöøōő', r: 'ř', s: 'šśş', t: 'ťţ', u: 'ùúûüūůűų', y: 'ýÿ', z: 'žźż' };\nconst slug = (v) => [...v.toLowerCase()].map((ch) => Object.keys(TABLE).find((k) => TABLE[k].includes(ch)) ?? ({ ß: 'ss', æ: 'ae', œ: 'oe' })[ch] ?? ch).join('').replace(/[ '’.]/g, '');\n\n// Days from today to the start date, or null when it is not a real date.\nfunction daysUntil(date, now) {\n  const t = /^\\d{4}-\\d{2}-\\d{2}$/.test(date) ? Date.parse(date) : NaN;\n  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== date) return null;\n  return Math.round((t - Date.parse(now.slice(0, 10))) / 86400000);\n}\n\nmodule.exports = function run({ now, joiners, roles, log, accounts, settings }) {\n  const plans = [], waiting = [];\n  let stillBlocked = 0;\n  const taken = new Set([...accounts.map((a) => a.login), ...log.map((r) => r.login).filter(Boolean)]);\n  const same = (a, b) => a.toLowerCase() === b.toLowerCase();\n\n  for (const j of joiners) {\n    const last = log.filter((r) => r.employeeId === j.employeeId).at(-1);\n    const days = daysUntil(j.startDate, now);\n    if (last?.status === 'activated' || (days !== null && days > settings.leadDays)) continue;\n    const name = `${j.firstName} ${j.lastName}`.trim();\n    const account = accounts.find((a) => same(a.employeeNumber, j.employeeId));\n    const block = (reason) => {\n      if (last?.status === 'blocked' && last.reason === reason) { stillBlocked += 1; return; }\n      plans.push({ action: 'block', employeeId: j.employeeId, login: account?.login ?? '', reason, subject: `Joiner blocked: ${name || j.employeeId}`,\n        text: `${name} (${j.employeeId}), starting ${j.startDate || 'unknown'}, cannot be provisioned: ${reason}. Fix the joiner record; the next run picks it up.` });\n    };\n\n    if (account) {\n      if (['DEPROVISIONED', 'SUSPENDED'].includes(account.status)) block('an old account exists for this employee id, so a person must decide about the rehire');\n      else if (account.status === 'STAGED' && days !== null && days <= 0) {\n        plans.push({ action: 'activate', employeeId: j.employeeId, login: account.login, manager: j.managerEmail, url: `${settings.oktaUrl}/api/v1/users/${account.id}/lifecycle/activate?sendEmail=true`,\n          subject: `${name} can sign in today`, text: `The account ${account.login} for ${name} is now active. The activation email went to their personal address.` });\n      } else if (account.status === 'STAGED') waiting.push(`${account.login} activates on ${j.startDate}`);\n      continue;\n    }\n    if (last?.status === 'declined') { waiting.push(`${name}: privileged access was declined`); continue; }\n\n    const missing = [['firstName', j.firstName], ['lastName', j.lastName], ['personalEmail', /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(j.personalEmail)], ['department', j.department], ['title', j.title], ['managerEmail', j.managerEmail]].filter(([, v]) => !v).map(([k]) => k);\n    if (missing.length) { block(`missing or invalid ${missing.join(', ')}`); continue; }\n    if (days === null) { block('the start date is not a date (use YYYY-MM-DD)'); continue; }\n    if (days < -14) { block('the start date passed more than 14 days ago'); continue; }\n    if (same(j.type, 'contractor') && daysUntil(j.endDate, now) === null) { block('a contractor needs an end date'); continue; }\n    const inDept = roles.filter((r) => same(r.department, j.department));\n    const role = inDept.find((r) => same(r.title, j.title)) ?? inDept.find((r) => r.title === '*');\n    if (!role) { block(`no role matrix row for ${j.department} / ${j.title}`); continue; }\n    if (!accounts.some((a) => same(a.login, j.managerEmail) && a.status === 'ACTIVE')) { block('the manager has no active account'); continue; }\n    const parts = [slug(j.firstName), slug(j.lastName)];\n    if (!parts.every((p) => /^[a-z0-9-]+$/.test(p))) { block('the name cannot be turned into a login automatically'); continue; }\n    const base = parts.join('.');\n    let login = `${base}@${settings.domain}`;\n    for (let n = 2; taken.has(login); n += 1) login = `${base}${n}@${settings.domain}`;\n    taken.add(login);\n\n    const live = days <= 0;\n    const groups = role.groups.split(';').map((g) => g.trim()).filter(Boolean);\n    const profile = { firstName: j.firstName, lastName: j.lastName, login, email: login, secondEmail: j.personalEmail, employeeNumber: j.employeeId, department: j.department, title: j.title, manager: j.managerEmail };\n    plans.push({ action: role.privileged ? 'approve' : 'create', employeeId: j.employeeId, login, manager: j.managerEmail, status: live ? 'activated' : 'staged',\n      url: `${settings.oktaUrl}/api/v1/users?activate=${live}`, body: { profile, groupIds: groups },\n      question: role.privileged ? `${name} starts ${j.startDate} as ${j.title} (${j.department}), a privileged role with ${groups.length} group(s). Create ${login}?` : '',\n      subject: `Account for ${name}`, text: `${login} was created for ${name} with ${groups.length} group(s). ${live ? 'It is active now.' : `It stays inactive until ${j.startDate}.`}` });\n  }\n  const count = (a) => plans.filter((p) => p.action === a).length;\n  const lines = plans.length || waiting.length || stillBlocked\n    ? [`Joiners: ${count('create')} to create, ${count('approve')} awaiting approval, ${count('activate')} to activate, ${count('block')} newly blocked, ${stillBlocked} still blocked.`, ...waiting.map((w) => `- ${w}`)] : [];\n  return { plans, summary: lines.join('\\n') };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "eec4b763-d545-5e9d-b7f9-179cba8e930d",
+      "name": "Anything to report?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "df1a1927-bf61-593b-9c3a-94eb1c8d9e98",
+              "leftValue": "={{ $json.summary !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "eea7b437-48db-5748-946f-464fc955e5a7",
+      "name": "Post morning summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.itChannel }}"
+        },
+        "text": "={{ $json.summary }}"
+      }
+    },
+    {
+      "id": "2748afe7-cbbe-572f-8939-0222d1a96377",
+      "name": "One item per joiner",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2280,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "plans",
+        "options": {}
+      }
+    },
+    {
+      "id": "fe7e8bc7-8122-5df3-a5b6-29d75f3865fd",
+      "name": "Route by action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2520,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['create', 'approve', 'activate', 'block'].indexOf($json.action) }}"
+      }
+    },
+    {
+      "id": "ec65216c-4c4d-522f-b8e4-ce29d0bf6cb6",
+      "name": "Create account",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "notes": "Staged until the start date",
+      "notesInFlow": true
+    },
+    {
+      "id": "9b8bfd0d-6375-56e3-9b42-4eed3f25ffb4",
+      "name": "Record account",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Provisioning"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "employeeId": "={{ $('One item per joiner').item.json.employeeId }}",
+            "login": "={{ $('One item per joiner').item.json.login }}",
+            "status": "={{ $('One item per joiner').item.json.status }}",
+            "oktaId": "={{ $json.id }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "5a2d75ab-fe24-530d-b838-9a6b23e5213a",
+      "name": "Tell manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3060,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('One item per joiner').item.json.manager }}",
+        "subject": "={{ $('One item per joiner').item.json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('One item per joiner').item.json.text }}"
+      }
+    },
+    {
+      "id": "892124da-051d-5056-a046-d87bca472f2e",
+      "name": "Ask IT to approve",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.itChannel }}"
+        },
+        "message": "={{ $json.question }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "649603ed-0c03-5385-8c71-f08d5b86e904",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9b67e533-acd9-5d8f-92fa-d8df2f04c75f",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9506f8bf-4d2b-5972-8816-bf2110beb944",
+      "name": "Create privileged account",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('One item per joiner').item.json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('One item per joiner').item.json.body) }}"
+      }
+    },
+    {
+      "id": "ea68cbb1-002c-5615-9b11-50fcd5396c43",
+      "name": "Record privileged account",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Provisioning"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "employeeId": "={{ $('One item per joiner').item.json.employeeId }}",
+            "login": "={{ $('One item per joiner').item.json.login }}",
+            "status": "={{ $('One item per joiner').item.json.status }}",
+            "oktaId": "={{ $json.id }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "3d3db673-37cf-5123-8af1-b9dc2483ff55",
+      "name": "Tell privileged manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('One item per joiner').item.json.manager }}",
+        "subject": "={{ $('One item per joiner').item.json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('One item per joiner').item.json.text }}"
+      }
+    },
+    {
+      "id": "bdef29ed-50cf-52f6-91a7-f90f0b21eb5e",
+      "name": "Record refusal",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Provisioning"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "employeeId": "={{ $('One item per joiner').item.json.employeeId }}",
+            "login": "={{ $('One item per joiner').item.json.login }}",
+            "status": "declined",
+            "reason": "Privileged access not approved",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "8e0695d5-0689-587e-ba29-b67162623553",
+      "name": "Activate account",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      }
+    },
+    {
+      "id": "9cd8cba1-9acb-5361-90c4-9b1c5a5e0036",
+      "name": "Record activation",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Provisioning"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "employeeId": "={{ $('One item per joiner').item.json.employeeId }}",
+            "login": "={{ $('One item per joiner').item.json.login }}",
+            "status": "activated",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "7b4de8c4-cbfe-5657-8e6f-eaa18bd7261b",
+      "name": "Tell manager it is live",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4620,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('One item per joiner').item.json.manager }}",
+        "subject": "={{ $('One item per joiner').item.json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('One item per joiner').item.json.text }}"
+      }
+    },
+    {
+      "id": "6341a3db-5a80-5be2-bb94-225caa47bd4d",
+      "name": "Open HR ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4920,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.subject }}",
+        "additionalFields": {
+          "description": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "ad3c5d36-ce60-5851-9e27-4325d07bb4fb",
+      "name": "Record block",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4920,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Provisioning"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "employeeId": "={{ $json.employeeId }}",
+            "login": "={{ $json.login }}",
+            "status": "blocked",
+            "reason": "={{ $json.reason }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Stops a second ticket for the same reason",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read joiners",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read role matrix",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read provisioning log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read joiners": {
+      "main": [
+        [
+          {
+            "node": "Wait for the sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read role matrix": {
+      "main": [
+        [
+          {
+            "node": "Wait for the sheets",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read provisioning log": {
+      "main": [
+        [
+          {
+            "node": "Wait for the sheets",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for the sheets": {
+      "main": [
+        [
+          {
+            "node": "Shortlist due joiners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shortlist due joiners": {
+      "main": [
+        [
+          {
+            "node": "Anyone due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anyone due?": {
+      "main": [
+        [
+          {
+            "node": "Search Okta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Okta": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Plan each joiner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan each joiner": {
+      "main": [
+        [
+          {
+            "node": "Anything to report?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per joiner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to report?": {
+      "main": [
+        [
+          {
+            "node": "Post morning summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per joiner": {
+      "main": [
+        [
+          {
+            "node": "Route by action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by action": {
+      "main": [
+        [
+          {
+            "node": "Create account",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask IT to approve",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Activate account",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open HR ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Record block",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create account": {
+      "main": [
+        [
+          {
+            "node": "Record account",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask IT to approve": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Create privileged account",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create privileged account": {
+      "main": [
+        [
+          {
+            "node": "Record privileged account",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell privileged manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Activate account": {
+      "main": [
+        [
+          {
+            "node": "Record activation",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell manager it is live",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read joiners": [
+      {
+        "json": {
+          "employeeId": "E101",
+          "firstName": "Zoë",
+          "lastName": "Okafor",
+          "personalEmail": "e101@example.net",
+          "department": "Engineering",
+          "title": "Engineer",
+          "managerEmail": "grace@example.com",
+          "startDate": "2026-01-12",
+          "type": "employee",
+          "endDate": ""
+        }
+      },
+      {
+        "json": {
+          "employeeId": "E102",
+          "firstName": "Ivan",
+          "lastName": "Petrov",
+          "personalEmail": "e102@example.net",
+          "department": "Engineering",
+          "title": "Platform Admin",
+          "managerEmail": "grace@example.com",
+          "startDate": "2026-01-12",
+          "type": "employee",
+          "endDate": ""
+        }
+      },
+      {
+        "json": {
+          "employeeId": "E103",
+          "firstName": "Mary",
+          "lastName": "Atieno",
+          "personalEmail": "e103@example.net",
+          "department": "Engineering",
+          "title": "Engineer",
+          "managerEmail": "grace@example.com",
+          "startDate": "2026-01-06",
+          "type": "employee",
+          "endDate": ""
+        }
+      },
+      {
+        "json": {
+          "employeeId": "E104",
+          "firstName": "Sam",
+          "lastName": "Lee",
+          "personalEmail": "e104@example.net",
+          "department": "Sales",
+          "title": "Rep",
+          "managerEmail": "grace@example.com",
+          "startDate": "2026-01-12",
+          "type": "employee",
+          "endDate": ""
+        }
+      }
+    ],
+    "Read role matrix": [
+      {
+        "json": {
+          "department": "Engineering",
+          "title": "*",
+          "groups": "00g-eng;00g-vpn",
+          "privileged": ""
+        }
+      },
+      {
+        "json": {
+          "department": "Engineering",
+          "title": "Platform Admin",
+          "groups": "00g-eng;00g-admin",
+          "privileged": "yes"
+        }
+      }
+    ],
+    "Read provisioning log": [
+      {
+        "json": {
+          "employeeId": "E103",
+          "login": "mary.atieno@example.com",
+          "status": "staged",
+          "reason": ""
+        }
+      }
+    ],
+    "Search Okta": [
+      {
+        "json": {
+          "id": "00u-mgr",
+          "status": "ACTIVE",
+          "profile": {
+            "login": "grace@example.com",
+            "employeeNumber": ""
+          }
+        }
+      },
+      {
+        "json": {
+          "id": "00u-old",
+          "status": "ACTIVE",
+          "profile": {
+            "login": "zoe.okafor@example.com",
+            "employeeNumber": "E050"
+          }
+        }
+      },
+      {
+        "json": {
+          "id": "00u-mary",
+          "status": "STAGED",
+          "profile": {
+            "login": "mary.atieno@example.com",
+            "employeeNumber": "E103"
+          }
+        }
+      }
+    ],
+    "Post morning summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Create account": [
+      {
+        "json": {
+          "id": "00u-new",
+          "status": "STAGED"
+        }
+      }
+    ],
+    "Record account": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask IT to approve": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Create privileged account": [
+      {
+        "json": {
+          "id": "00u-adm",
+          "status": "STAGED"
+        }
+      }
+    ],
+    "Record privileged account": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell privileged manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Activate account": [
+      {
+        "json": {
+          "activationToken": "EXAMPLE_TOKEN"
+        }
+      }
+    ],
+    "Record activation": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell manager it is live": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open HR ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record block": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

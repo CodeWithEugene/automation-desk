@@ -93,7 +93,7 @@ function assess(g, now, openPages, cfg) {
   const peaks = [state.peakFt, stage].filter((x) => x !== null);
   const peak = peaks.length ? Math.max(...peaks) : null;
   const severe = level >= 3 && (kind === 'new' || kind === 'raise');
-  const pageKey = level === 0 ? null : severe ? `flood-${g.id}-${openedAt}-${level}` : state.pageKey;
+  const pageKey = level === 0 ? null : severe ? `flood-${g.id}-${now}-${level}` : state.pageKey;
 
   let change = null;
   if (kind !== 'none') {

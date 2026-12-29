@@ -1,0 +1,871 @@
+{
+  "name": "Incremental API extract with a safe checkpoint",
+  "nodes": [
+    {
+      "id": "044ca7cb-b19f-576b-8481-a2f37509dab6",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Incremental API extract with a safe checkpoint\nCopies only changed Zendesk tickets and users into Postgres, and moves the saved cursor only after the rows are confirmed in the table.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create raw_records (stream, id, updated_at, deleted, payload, primary key stream and id), extract_state (stream primary key, cursor, watermark, failures, status, last_success_at), extract_quarantine and extract_runs.\n2. Set the Zendesk subdomain, start time, channel and Jira project in Settings, and connect Zendesk, Postgres, Slack and Jira.\n3. For another API, change the plan and input steps. The checkpoint rules stay the same.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 425
+      }
+    },
+    {
+      "id": "cfc3922c-5442-546e-ae20-c2992a976386",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Plan",
+        "width": 940,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "bff94f39-2ad7-5e89-a4ea-6dc74c9f356f",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Extract",
+        "width": 700,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "863ac247-7e8e-563f-b043-68822d2196dc",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Load",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "26fdd796-c2df-55da-9559-c13ffed683e3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2510,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Check and checkpoint",
+        "width": 1180,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "34047c04-0180-594f-89a9-5b272450715f",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Report",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "75b46aa9-a2ab-5728-9634-7593ae0238c7",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "db64de70-72c0-51b4-8d6d-fb396e895bee",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"subdomain\": \"example\",\n  \"streams\": [\n    \"tickets\",\n    \"users\"\n  ],\n  \"initialStartTime\": 1798761600,\n  \"lookbackMinutes\": 10,\n  \"pageSize\": 1000,\n  \"maxBadPct\": 5,\n  \"failAlert\": 3,\n  \"staleHours\": 6,\n  \"channel\": \"#data-pipelines\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "c8cbd555-50c4-5a09-b863-5f632ed9231b",
+      "name": "Read extract state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT stream, coalesce(cursor, '') AS cursor, coalesce(watermark, '') AS watermark, failures, coalesce(to_char(last_success_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS \"lastSuccessAt\" FROM extract_state",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "d6a7751c-79ee-50e2-a565-d8dad6613147",
+      "name": "Plan requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst saved = Object.fromEntries($input.all().filter((i) => i.json.stream).map((i) => [i.json.stream, i.json]));\nreturn s.streams.map((stream) => {\n  const state = saved[stream] ?? { cursor: '', watermark: '', failures: 0, lastSuccessAt: '' };\n  const from = state.watermark ? Math.floor(Date.parse(state.watermark) / 1000) - s.lookbackMinutes * 60 : s.initialStartTime;\n  return { json: {\n    stream, state: { cursor: state.cursor, watermark: state.watermark, failures: state.failures, lastSuccessAt: state.lastSuccessAt },\n    url: `https://${s.subdomain}.zendesk.com/api/v2/incremental/${stream}/cursor`,\n    param: state.cursor ? 'cursor' : 'start_time', value: state.cursor || String(from), pageSize: s.pageSize,\n  } };\n});"
+      },
+      "notes": "Cursor if saved, else watermark minus a lookback",
+      "notesInFlow": true
+    },
+    {
+      "id": "3d6dae60-b7da-52c4-9a19-90e040cabf6d",
+      "name": "Fetch page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "={{ $json.param }}",
+              "value": "={{ $json.value }}"
+            },
+            {
+              "name": "per_page",
+              "value": "={{ $json.pageSize }}"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 6000
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "One page per stream per run",
+      "notesInFlow": true
+    },
+    {
+      "id": "6e2c2eff-a689-5534-a2af-28b896d9cad4",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst plans = $('Plan requests').all().map((i) => i.json);\nconst replies = $('Fetch page').all().map((i) => i.json);\n// n8n and the kits word a failed request differently, so look for the status wherever it is.\nconst status = (e) => Number(e.status ?? e.httpCode ?? String(e.message ?? e).match(/\\b[45]\\d\\d\\b/)?.[0] ?? 0);\nconst pages = plans.map((plan, i) => {\n  const r = replies[i];\n  const list = r.error ? null : r[plan.stream];\n  return {\n    stream: plan.stream, state: plan.state,\n    httpStatus: r.error ? status(r.error) : null,\n    items: Array.isArray(list) ? list.map((x) => ({\n      id: x.id ?? null, updatedAt: x.updated_at ?? null,\n      deleted: plan.stream === 'tickets' ? x.status === 'deleted' : x.active === false, payload: x,\n    })) : null,\n    afterCursor: r.after_cursor ?? '', endOfStream: r.end_of_stream === true,\n  };\n});\nreturn [{ json: { now: new Date().toISOString(), settings: { maxBadPct: s.maxBadPct, failAlert: s.failAlert, staleHours: s.staleHours }, pages } }];"
+      }
+    },
+    {
+      "id": "f726466f-a157-502f-a855-3532964cf0dc",
+      "name": "Assess pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst STAMP = /^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$/;\n\nfunction assess(page, now, settings) {\n  const { stream, state } = page;\n  const out = { rows: [], rejects: [], alerts: [], ticket: null };\n  const next = { stream, cursor: state.cursor, watermark: state.watermark, failures: state.failures, succeeded: false, status: '' };\n  const fail = (status, why) => { next.status = status; next.failures = state.failures + 1; out.alerts.push(`${stream}: ${why}`); };\n  const ticket = (why) => { out.ticket = { stream, summary: `Extract of ${stream} needs attention`, detail: why }; };\n\n  if (page.httpStatus === 429) { next.status = 'throttled'; }\n  else if ((page.httpStatus === 400 || page.httpStatus === 422) && state.cursor) {\n    fail('rewind', `the saved cursor was refused (HTTP ${page.httpStatus}). The next run restarts from the watermark`);\n    next.cursor = '';\n  } else if (page.httpStatus === 401 || page.httpStatus === 403) {\n    fail('auth', `access refused (HTTP ${page.httpStatus}). Check the API token and its permissions`);\n    if (state.failures === 0) ticket(out.alerts.at(-1));\n  } else if (page.httpStatus !== null || !Array.isArray(page.items)) {\n    fail('failed', page.httpStatus !== null ? `the request failed (HTTP ${page.httpStatus})` : 'the response has no record list');\n  } else {\n    const latest = new Map(), bad = [];\n    for (const item of page.items) {\n      if (!Number.isInteger(item.id) || !STAMP.test(item.updatedAt ?? '')) { bad.push(item); continue; }\n      const held = latest.get(item.id);\n      if (!held || item.updatedAt >= held.updatedAt) latest.set(item.id, item);\n    }\n    if (bad.length * 100 > page.items.length * settings.maxBadPct) {\n      fail('held', `${bad.length} of ${page.items.length} records lack a whole-number id or a UTC updated_at. Nothing was loaded and the cursor stays`);\n      if (state.failures === 0) ticket(out.alerts.at(-1));\n    } else {\n      out.rows = [...latest.values()].map((r) => ({ stream, id: r.id, updatedAt: r.updatedAt, deleted: r.deleted, payload: r.payload }));\n      out.rejects = bad.map((r) => ({ stream, why: 'missing id or updated_at', payload: r.payload }));\n      if (bad.length) out.alerts.push(`${stream}: ${bad.length} record(s) quarantined`);\n      for (const r of out.rows) if (r.updatedAt > next.watermark) next.watermark = r.updatedAt;\n      if (!page.endOfStream && (!page.afterCursor || page.afterCursor === state.cursor)) {\n        fail('stalled', 'more data is reported but the cursor did not move');\n      } else {\n        next.cursor = page.afterCursor || state.cursor;\n        next.failures = 0;\n        next.succeeded = true;\n        next.status = !page.endOfStream ? 'catching_up' : out.rows.length ? 'loaded' : 'idle';\n      }\n    }\n  }\n  if (!out.ticket && next.failures === settings.failAlert && state.failures < settings.failAlert) ticket(`${stream} has failed ${next.failures} runs in a row`);\n  if (!next.succeeded && state.lastSuccessAt) {\n    const hours = Math.floor((Date.parse(now) - Date.parse(state.lastSuccessAt)) / 3600000);\n    if (hours >= settings.staleHours) out.alerts.push(`${stream}: no successful extract for ${hours} hours`);\n  }\n  return { ...out, next };\n}\n\nmodule.exports = function run({ now, settings, pages }) {\n  const parts = pages.map((p) => assess(p, now, settings));\n  const rows = parts.flatMap((p) => p.rows);\n  const rejects = parts.flatMap((p) => p.rejects);\n  const alerts = parts.flatMap((p) => p.alerts);\n  const states = parts.map((p) => p.next);\n  return {\n    rows, rejects, alerts, states,\n    keys: rows.map((r) => ({ stream: r.stream, id: r.id, updatedAt: r.updatedAt })),\n    tickets: parts.map((p) => p.ticket).filter(Boolean),\n    summary: states.map((s) => `${s.stream} ${s.status}`).join(', '),\n    loaded: rows.length, quarantined: rejects.length,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "9ee976f4-0613-5f4b-8896-2f62e008d793",
+      "name": "One bad record each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rejects",
+        "options": {}
+      }
+    },
+    {
+      "id": "7fe69a59-8bc4-5486-9a6e-f3f7cbc17038",
+      "name": "Quarantine record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO extract_quarantine (stream, why, payload) VALUES ($1, $2, $3::jsonb) RETURNING stream) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.stream, $json.why, JSON.stringify($json.payload)] }}"
+        }
+      }
+    },
+    {
+      "id": "869d5f7c-12fe-5839-a3a4-f33cbd815cc1",
+      "name": "Anything to load?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1800,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "65a0b9d1-ab26-5d78-866b-0d6b035b4e2e",
+              "leftValue": "={{ $json.loaded > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "93579c75-a463-5710-9c5f-40d67f925c86",
+      "name": "One row each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rows",
+        "options": {}
+      }
+    },
+    {
+      "id": "e2f74e5e-a0cf-5589-8c6f-996deec75dad",
+      "name": "Upsert row",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2280,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO raw_records (stream, id, updated_at, deleted, payload) VALUES ($1, $2::bigint, $3::timestamptz, $4::boolean, $5::jsonb) ON CONFLICT (stream, id) DO UPDATE SET updated_at = excluded.updated_at, deleted = excluded.deleted, payload = excluded.payload WHERE excluded.updated_at >= raw_records.updated_at RETURNING id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.stream, $json.id, $json.updatedAt, $json.deleted, JSON.stringify($json.payload)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "An older copy never overwrites a newer one",
+      "notesInFlow": true
+    },
+    {
+      "id": "7816dd10-3d9d-5ca9-a0a6-eb8874e121ce",
+      "name": "Rows written",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { keys: $('Assess pages').first().json.keys } }];"
+      }
+    },
+    {
+      "id": "0356d640-5d7d-512e-bc23-818766ab7d9b",
+      "name": "Verify load",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT e->>'stream' AS stream, count(r.id)::int AS present FROM json_array_elements($1::json) e LEFT JOIN raw_records r ON r.stream = e->>'stream' AND r.id = (e->>'id')::bigint AND r.updated_at >= (e->>'updatedAt')::timestamptz GROUP BY 1",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.keys)] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "8e4bea77-f84c-5322-a88d-d8da9a751d2a",
+      "name": "Confirm cursors",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Assess pages').first().json;\nconst present = Object.fromEntries($input.all().filter((i) => i.json.present !== undefined).map((i) => [i.json.stream, i.json.present]));\nconst missing = [];\nconst states = plan.states.filter((s) => {\n  const expected = plan.keys.filter((k) => k.stream === s.stream).length;\n  const found = present[s.stream] ?? 0;\n  if (found >= expected) return true;\n  missing.push(`${s.stream}: only ${found} of ${expected} rows are in the table. The cursor stays`);\n  return false;\n});\nconst alerts = [...plan.alerts, ...missing];\nreturn [{ json: { states, alerts, text: ['Extract needs a look:', ...alerts.map((a) => `- ${a}`)].join('\\n') } }];"
+      },
+      "notes": "A cursor moves only when its rows are in the table",
+      "notesInFlow": true
+    },
+    {
+      "id": "67bfe431-034a-5640-a736-b7c71df8dad6",
+      "name": "One state each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "states",
+        "options": {}
+      }
+    },
+    {
+      "id": "dc30d502-2c09-56b6-9fce-ad76294fd4a9",
+      "name": "Save cursor",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO extract_state (stream, cursor, watermark, failures, status, last_success_at) VALUES ($1, nullif($2, ''), nullif($3, ''), $4::int, $5, CASE WHEN $6::boolean THEN now() END) ON CONFLICT (stream) DO UPDATE SET cursor = excluded.cursor, watermark = excluded.watermark, failures = excluded.failures, status = excluded.status, last_success_at = coalesce(excluded.last_success_at, extract_state.last_success_at) RETURNING stream) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.stream, $json.cursor, $json.watermark, $json.failures, $json.status, $json.succeeded] }}"
+        }
+      }
+    },
+    {
+      "id": "a54eadbe-154e-5736-ab09-3bbc5d8a026b",
+      "name": "Anything to tell?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "68c5ed7e-9bb5-5308-8543-bfb686beb7f9",
+              "leftValue": "={{ $json.alerts.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "917f28ca-9050-5d79-8c92-ecca2aba96b2",
+      "name": "Tell the data team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "bc433ae5-cbd7-5490-abf7-d7ee72a8c0e8",
+      "name": "One ticket each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "tickets",
+        "options": {}
+      }
+    },
+    {
+      "id": "4462ca60-2972-5482-a72f-7a8a0f3d1559",
+      "name": "Open ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.summary }}",
+        "additionalFields": {
+          "description": "={{ $json.detail }}"
+        }
+      }
+    },
+    {
+      "id": "5b021752-b8f9-5776-8f80-c00da9133eae",
+      "name": "Log run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3840,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO extract_runs (ran_at, loaded, quarantined, summary) VALUES ($1::timestamptz, $2::int, $3::int, $4) RETURNING ran_at) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.now, $('Assess pages').first().json.loaded, $('Assess pages').first().json.quarantined, $('Assess pages').first().json.summary] }}"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read extract state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read extract state": {
+      "main": [
+        [
+          {
+            "node": "Plan requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan requests": {
+      "main": [
+        [
+          {
+            "node": "Fetch page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch page": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Assess pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assess pages": {
+      "main": [
+        [
+          {
+            "node": "One bad record each",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to load?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One ticket each",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One bad record each": {
+      "main": [
+        [
+          {
+            "node": "Quarantine record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to load?": {
+      "main": [
+        [
+          {
+            "node": "One row each",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Confirm cursors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row each": {
+      "main": [
+        [
+          {
+            "node": "Upsert row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert row": {
+      "main": [
+        [
+          {
+            "node": "Rows written",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows written": {
+      "main": [
+        [
+          {
+            "node": "Verify load",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify load": {
+      "main": [
+        [
+          {
+            "node": "Confirm cursors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm cursors": {
+      "main": [
+        [
+          {
+            "node": "One state each",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to tell?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One state each": {
+      "main": [
+        [
+          {
+            "node": "Save cursor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to tell?": {
+      "main": [
+        [
+          {
+            "node": "Tell the data team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One ticket each": {
+      "main": [
+        [
+          {
+            "node": "Open ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every 15 minutes": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read extract state": [
+      {
+        "json": {
+          "stream": "tickets",
+          "cursor": "c0",
+          "watermark": "2026-12-29T04:00:00Z",
+          "failures": 0,
+          "lastSuccessAt": "2026-12-29T04:45:00Z"
+        }
+      },
+      {
+        "json": {
+          "stream": "users",
+          "cursor": "u0",
+          "watermark": "2026-12-29T04:00:00Z",
+          "failures": 0,
+          "lastSuccessAt": "2026-12-29T04:45:00Z"
+        }
+      }
+    ],
+    "Fetch page": [
+      {
+        "json": {
+          "tickets": [
+            {
+              "id": 501,
+              "updated_at": "2026-12-29T04:50:00Z",
+              "status": "open",
+              "subject": "Login fails"
+            },
+            {
+              "id": 501,
+              "updated_at": "2026-12-29T04:55:00Z",
+              "status": "pending",
+              "subject": "Login fails"
+            },
+            {
+              "id": 502,
+              "updated_at": "2026-12-29T04:52:00Z",
+              "status": "deleted",
+              "subject": "Spam"
+            }
+          ],
+          "after_cursor": "c1",
+          "end_of_stream": true
+        }
+      },
+      {
+        "json": {
+          "users": [
+            {
+              "id": 9001,
+              "updated_at": "2026-12-29T04:30:00Z",
+              "active": true,
+              "name": "Amina Otieno",
+              "email": "amina@example.com"
+            }
+          ],
+          "after_cursor": "u1",
+          "end_of_stream": false
+        }
+      }
+    ],
+    "Quarantine record": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Upsert row": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Verify load": [
+      {
+        "json": {
+          "stream": "tickets",
+          "present": 2
+        }
+      },
+      {
+        "json": {
+          "stream": "users",
+          "present": 1
+        }
+      }
+    ],
+    "Save cursor": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell the data team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

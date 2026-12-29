@@ -160,7 +160,8 @@
         "operation": "executeQuery",
         "query": "SELECT to_char(until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"until\" FROM hygiene_runs ORDER BY until DESC LIMIT 1"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "fb571882-10e2-5160-9e0c-95c5ce8bd846",
@@ -267,7 +268,8 @@
           "mode": "name",
           "value": "Countries"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "8de6c21f-3995-564b-8a17-cdc9d5365d52",
@@ -285,7 +287,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "db018cab-b5e4-5aee-85b8-a903679d97c7",
@@ -514,7 +517,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO hygiene_fixes (kind, record_id, field, old_value, new_value, rule, changed_at)\nSELECT kind, id, field, \"from\", \"to\", rule, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, \"from\" text, \"to\" text, rule text) RETURNING record_id",
+        "query": "WITH done AS (INSERT INTO hygiene_fixes (kind, record_id, field, old_value, new_value, rule, changed_at)\nSELECT kind, id, field, \"from\", \"to\", rule, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, \"from\" text, \"to\" text, rule text) RETURNING record_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.fixes), $('Choose window').first().json.now] }}"
         }
@@ -691,7 +694,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO hygiene_issues (kind, record_id, field, issue)\nSELECT kind, id, field, issue FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text) ON CONFLICT DO NOTHING RETURNING record_id",
+        "query": "WITH done AS (INSERT INTO hygiene_issues (kind, record_id, field, issue)\nSELECT kind, id, field, issue FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text) ON CONFLICT DO NOTHING RETURNING record_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.newIssues)] }}"
         }
@@ -709,7 +712,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "DELETE FROM hygiene_issues AS h USING jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text)\nWHERE h.kind = r.kind AND h.record_id = r.id AND h.field = r.field AND h.issue = r.issue RETURNING h.record_id",
+        "query": "WITH done AS (DELETE FROM hygiene_issues AS h USING jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text)\nWHERE h.kind = r.kind AND h.record_id = r.id AND h.field = r.field AND h.issue = r.issue RETURNING h.record_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.solved)] }}"
         }
@@ -729,7 +732,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO hygiene_runs (until, records, fixes, held, conflicts) VALUES ($1::timestamptz, $2::int, $3::int, $4::boolean, $5::int) RETURNING until",
+        "query": "WITH done AS (INSERT INTO hygiene_runs (until, records, fixes, held, conflicts) VALUES ($1::timestamptz, $2::int, $3::int, $4::boolean, $5::int) RETURNING until) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.until, $json.records, $json.written, $json.held, $json.conflicts] }}"
         }

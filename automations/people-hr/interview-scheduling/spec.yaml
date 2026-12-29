@@ -1,0 +1,66 @@
+title: Panel interview scheduling with a calendar re-check
+summary: Picks interviewers by skill and load, finds times that work in every time zone, asks the recruiter, checks the calendars again and only then sends the invitation.
+effort: L
+tags: [recruiting, calendar, scheduling, google-calendar, load-balancing]
+problem: >
+  A panel interview needs several people with different skills and one candidate in another time zone. A coordinator compares
+  calendars by eye, asks the same willing interviewers again and again, and books a time that was taken while the message waited.
+who: [Recruiting coordinators, Recruiters, Hiring managers]
+bottlenecks:
+  - {before: Comparing several calendars by hand, after: "Free and busy times are read in one call and intersected with everyone's working hours"}
+  - {before: The same interviewers are always picked, after: "The least loaded qualified person is chosen, within daily and weekly caps"}
+  - {before: A slot is gone by the time someone says yes, after: "Calendars are read again after approval and the next free option is used"}
+  - {before: A retried request books a second meeting, after: "A booked stage is refused and the event id is fixed per application, stage and attempt"}
+trigger: {type: webhook, detail: "A recruiter or ATS stage change posts applicationId, jobId, stage and the candidate's name, email and UTC offset."}
+inputs:
+  - {name: request, type: object, source: Webhook, required: true, notes: utcOffsetMinutes is the candidate's offset from UTC}
+  - {name: stage, type: "{durationMinutes, skills} or null", source: Stages tab, required: true, notes: One seat per skill}
+  - {name: interviewers, type: array, source: Interviewers tab, required: true, notes: "Skills, UTC offset, working hours, daily and weekly caps"}
+  - {name: busy, type: object, source: Google Calendar freeBusy, required: true, notes: Busy periods by email}
+  - {name: booked, type: "array of {start, interviewers}", source: Bookings tab, required: false, notes: Counts toward caps}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Notice 24 h, 10 days ahead, 15 min buffer, 30 min steps, candidate hours 9 to 18"}
+outputs:
+  - {name: status, type: "proposed, no_slot or blocked", destination: Routing}
+  - {name: options, type: "array of {startUtc, endUtc, candidateTime, panel, load}", destination: Recruiter message, notes: "Up to three, on different days"}
+  - {name: warnings, type: array, destination: Recruiter message, notes: Calendars that could not be read}
+  - {name: message, type: text, destination: "Slack and Jira"}
+steps:
+  - {name: Receive the request, kind: trigger, detail: One application and one stage., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Read plan and log, kind: fetch, detail: "Skills needed, interviewers and earlier bookings. A booked stage stops here.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Read calendars, kind: fetch, detail: One freeBusy call for every qualified interviewer., make: Google Calendar, zapier: Google Calendar}
+  - {name: Plan the panel, kind: logic, detail: "Walks the next days in 30 minute steps, fills the hardest seat first and keeps the lightest panel of each day.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Recruiter approves, kind: human, detail: "Sees the options and panels in Slack.", make: Slack, zapier: Slack}
+  - {name: Check again, kind: decision, detail: Reads the calendars a second time and takes the first option still free., make: Google Calendar and Router, zapier: Google Calendar and Paths}
+  - {name: Book, kind: action, detail: "Creates the event with a Meet link and invitations, emails the candidate and tells the panel.", make: "Google Calendar, Gmail, Slack", zapier: "Google Calendar, Gmail, Slack"}
+  - {name: Hand back, kind: action, detail: "No time, no approval, a lost slot or a failed insert goes to a person.", make: "Slack, Jira, Gmail", zapier: "Slack, Jira, Gmail"}
+  - {name: Log, kind: store, detail: Booked and not booked attempts., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Each skill in the stage plan needs its own person. The seat with the fewest free people is filled first, with backtracking."
+  - "A time counts only on a weekday inside 9 to 18 for the candidate and inside each interviewer's working hours, on their own clock."
+  - "No busy time within 15 minutes before or after. At least 24 hours of notice, at most 10 days ahead."
+  - "An interviewer at the daily or weekly cap is not used. Among the free, fewer interviews that week wins, then email order."
+  - "Offer the lightest, then earliest, panel of each day, for up to three days."
+  - "A calendar with an error is left out and named. If a skill has nobody left, the request is blocked."
+  - "After approval an option must still be free and still 24 hours away."
+failure_modes:
+  - {what: A calendar is not shared with the account, handling: The person is left out and named in the message}
+  - {what: The slot is taken while the recruiter decides, handling: The next proposed option is booked. If none is free nothing is booked}
+  - {what: The insert fails or the event id already exists, handling: "The recruiter is told to check the calendar. Nothing is emailed to the candidate"}
+  - {what: The candidate declines the invitation, handling: "Not watched by this flow. Set the log row to cancelled, then send the request again"}
+idempotency: A stage with a booked row is refused. The event id is built from application, stage and the number of cancellations, so a repeated insert is rejected by Google.
+security: >-
+  The calendar account needs free and busy access to interviewers and write access to one calendar. Only busy times are read, not meeting titles.
+  Candidates cannot see the other guests. The webhook needs a secret header.
+limits: >-
+  Offsets are fixed numbers. A date range that crosses a daylight saving change can be an hour wrong, so update the offsets or keep the range short.
+  Public holidays and leave count only if they are in the calendar. Two requests run at the same moment can propose the same person; the second check
+  narrows that gap but does not close it. The freeBusy call takes at most 50 calendars.
+metrics: [Hours from request to booked interview, Interviews per interviewer per week, Share of bookings needing a second option, Share handed back to a person]
+setup:
+  - "Create a Google Sheet with tabs Stages (jobId, stage, durationMinutes, skills), Interviewers (email, name, skills, utcOffsetMinutes, startHour, endHour, dailyCap, weeklyCap) and Bookings (loggedAt, applicationId, stage, status, start, interviewers, eventId)."
+  - "Connect Google Sheets, Google Calendar, Slack, Gmail and Jira, and set the IDs and channel in Settings."
+  - "Post a test request with your own email as the candidate."
+sources:
+  - {title: "Google Calendar API: freebusy.query", url: "https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query", note: "Request, per-calendar errors and the 50 calendar limit"}
+  - {title: "Google Calendar API: events.insert", url: "https://developers.google.com/workspace/calendar/api/v3/reference/events/insert", note: "Client event ids, sendUpdates and conference creation"}
+  - {title: "Workable: scheduling multiple interviews", url: "https://resources.workable.com/tutorial/how-to-schedule-interviews-with-multiple-candidates", note: "Advises a daily cap per interviewer and small panels"}

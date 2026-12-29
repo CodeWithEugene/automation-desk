@@ -226,7 +226,7 @@ fn assess(g: &Gauge, now: &str, open_pages: &[OpenPage], cfg: &Limits) -> Found 
     let opened = if level == 0 { None } else if state.level == 0 { Some(now.to_string()) } else { state.opened_at.clone() };
     let peak = [state.peak_ft, stage].into_iter().flatten().reduce(f64::max);
     let severe = level >= 3 && (kind == "new" || kind == "raise");
-    let page_key = if level == 0 { None } else if severe { Some(format!("flood-{}-{}-{level}", g.id, opened.as_deref().unwrap_or(""))) } else { state.page_key.clone() };
+    let page_key = if level == 0 { None } else if severe { Some(format!("flood-{}-{now}-{level}", g.id)) } else { state.page_key.clone() };
     let worst = level.max(state.level);
 
     let change = (kind != "none").then(|| {

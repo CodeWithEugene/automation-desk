@@ -1,0 +1,1446 @@
+{
+  "name": "Lost or stolen device response",
+  "nodes": [
+    {
+      "id": "d9a398d8-792f-59bf-83df-5f8fe24e2978",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Lost or stolen device response\nTurns a lost device report into an exposure rating, approved lock and sign-out, a privacy review when the disk was not encrypted, and data removal only if the device stays missing.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Add Register (email, dataClass) and Found (serial, foundAt) tabs.\n2. Connect Microsoft Graph with DeviceManagementManagedDevices.PrivilegedOperations.All and read access to managed devices.\n3. Add an Okta header credential (SSWS token), Slack, Gmail and Jira.\n4. Run the form behind single sign-on and post to the webhook with a secret header.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 494
+      }
+    },
+    {
+      "id": "9040a5a6-e98e-5a74-b889-fef1116f03e0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Take the report",
+        "width": 1420,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "af6e00b6-af64-595a-b67d-b81875f21984",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Find the device and owner",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "27418074-aab1-5431-938e-7d3d19811c4c",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Assess",
+        "width": 940,
+        "height": 890,
+        "color": 4
+      }
+    },
+    {
+      "id": "6766291d-7e2e-5c4c-a32f-d01917040bbe",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Contain with approval",
+        "width": 940,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "7261d89d-136f-5d85-8f65-ca4042bc2c83",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4490,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Remove data if still missing",
+        "width": 2140,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "7756accd-5bd5-53a8-8975-ecc51225d8cc",
+      "name": "Loss report webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lost-device",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "8b4473aa-2893-5c4f-a38b-94c0c47ed5cf",
+      "notes": "From a form behind your single sign-on",
+      "notesInFlow": true
+    },
+    {
+      "id": "832a5863-3e28-521c-b4ae-8082b73deb49",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"oktaUrl\": \"https://example.okta.com\",\n  \"securityChannel\": \"#security\",\n  \"privacyChannel\": \"#privacy\",\n  \"holdHours\": 24,\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "025b64c8-bd17-528e-a196-97ff50d6e9cf",
+      "name": "Check report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = $('Loss report webhook').first().json.body ?? {};\nconst s = (v) => String(v ?? '').trim();\nconst report = { reporter: s(b.reporter).toLowerCase(), device: s(b.device), what: s(b.what).toLowerCase(), lastSeen: s(b.lastSeen), place: s(b.place).slice(0, 200) };\nconst ok = /^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(report.reporter) && ['lost', 'stolen'].includes(report.what) && !Number.isNaN(Date.parse(report.lastSeen));\nreturn [{ json: { now: new Date().toISOString(), ok, report } }];"
+      }
+    },
+    {
+      "id": "0a700640-b979-5538-9680-21fbf8204ff2",
+      "name": "Usable report?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "845ab888-28a7-5c39-91b4-12a67159852c",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1210ba43-a922-5afe-9f9a-c43bf68ec9d9",
+      "name": "Answer unusable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'send reporter, what (lost or stolen) and lastSeen' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "3839b8e8-d7b2-5f32-861e-b8a2a6ef68a3",
+      "name": "Flag bad report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": ":warning: A lost device report was incomplete and was not processed. Contact the sender directly."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "52ca1a24-cf3c-5c3e-8129-740a9722f578",
+      "name": "Answer received",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'received' } }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "3ec22939-89c5-5cd8-97b7-75a46b0ac005",
+      "name": "List managed devices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "url": "https://graph.microsoft.com/v1.0/deviceManagement/managedDevices",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "$filter",
+              "value": "=userPrincipalName eq '{{ $('Check report').first().json.report.reporter }}'"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "8a70799a-ec77-524a-b7c7-94f866915ae5",
+      "name": "Find Okta user",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ encodeURIComponent($('Check report').first().json.report.reporter) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "03f7e5b6-ae9e-5d98-9430-9c78f21e2c2f",
+      "name": "Read data register",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Register"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "e1eb9f5f-b6e1-5cdd-aca9-01195eef008e",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = $('Check report').first().json;\nconst graph = $('List managed devices').first().json;\nconst okta = $('Find Okta user').first().json;\nconst entry = $input.all().map((i) => i.json).find((r) => String(r.email ?? '').toLowerCase() === c.report.reporter);\nconst devices = (graph.value ?? []).map((d) => ({ id: d.id, name: d.deviceName ?? '', serial: d.serialNumber ?? '', os: d.operatingSystem ?? '', model: d.model ?? '', owner: d.managedDeviceOwnerType ?? 'unknown', encrypted: d.isEncrypted === true, compliance: d.complianceState ?? 'unknown', lastSync: d.lastSyncDateTime ?? '' }));\nreturn [{ json: { now: c.now, report: c.report, devices, mdmAnswered: !graph.error, oktaId: okta.id ?? null,\n  sensitive: !entry || String(entry.dataClass).toLowerCase() === 'restricted', settings: { holdHours: $('Settings').first().json.holdHours } } }];"
+      }
+    },
+    {
+      "id": "f4822cb5-0152-565c-8dcc-367213e5ae0d",
+      "name": "Assess the risk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst LOCKABLE = ['ios', 'android', 'macos'];\nconst GRAPH = 'https://graph.microsoft.com/v1.0/deviceManagement/managedDevices';\n\n// Serial first, then device name, then operating system or model. Exactly one match or nothing.\nfunction match(devices, hint) {\n  const h = hint.toLowerCase();\n  if (!h) return devices.length === 1 ? devices[0] : null;\n  for (const test of [(d) => d.serial.toLowerCase() === h, (d) => d.name.toLowerCase() === h, (d) => d.os.toLowerCase() === h || d.model.toLowerCase().includes(h)]) {\n    const hits = devices.filter(test);\n    if (hits.length) return hits.length === 1 ? hits[0] : null;\n  }\n  return null;\n}\n\nmodule.exports = function run({ now, report, devices, mdmAnswered, oktaId, sensitive, settings }) {\n  const device = match(devices, report.device);\n  const hours = Math.floor((Date.parse(now) - Date.parse(report.lastSeen)) / 3600000);\n  const stolen = report.what === 'stolen';\n  const why = [];\n  let exposure = 'low';\n  const raise = (level, reason) => { why.push(reason); if (level === 'high' || exposure === 'low') exposure = level; };\n\n  if (!device) raise('high', mdmAnswered ? 'the device could not be identified' : 'Intune did not answer');\n  else {\n    if (!device.encrypted) raise('high', 'the disk is not reported as encrypted');\n    if (stolen && sensitive) raise('high', 'stolen from someone who handles restricted data');\n    if (stolen) raise('medium', 'reported stolen');\n    if (sensitive) raise('medium', 'the owner handles restricted data');\n    if (device.compliance !== 'compliant') raise('medium', `compliance state is ${device.compliance}`);\n    if (hours >= 24) raise('medium', `missing for ${hours} hours`);\n  }\n\n  // Personal devices only ever lose company data.\n  const removal = !device || exposure === 'low' ? 'none' : device.owner === 'company' ? 'wipe' : 'retire';\n  const holdHours = device && (stolen || !device.encrypted) ? 0 : settings.holdHours;\n  const lockable = !!device && LOCKABLE.includes(device.os.toLowerCase());\n  const serial = device ? device.serial : '';\n  const label = device ? `${device.model || device.os} ${device.serial}` : 'unidentified device';\n  const title = `${report.what} ${label} (${report.reporter})`;\n  const listed = devices.map((d) => `${d.name} ${d.serial}`).join(', ') || 'none';\n  const caseText = [`:iphone: ${title}`, `Exposure ${exposure}: ${why.join('; ') || 'encrypted, compliant and recently seen'}`,\n    `Last seen ${report.lastSeen} at ${report.place || 'an unknown place'}`,\n    device ? `Owner type ${device.owner}, last sync ${device.lastSync || 'unknown'}` : `Enrolled devices for this person: ${listed}`].join('\\n');\n  const review = device ? !device.encrypted : sensitive;\n  const deadline = new Date(Date.parse(now) + 72 * 3600000).toISOString().slice(0, 16).replace('T', ' ');\n  const steps = [lockable ? 'lock the device' : '', oktaId ? 'sign the user out of all sessions' : ''].filter(Boolean).join(' and ');\n  return {\n    exposure, reasons: why, title, caseText, serial, removal, holdHours,\n    lockUrl: lockable ? `${GRAPH}/${device.id}/remoteLock` : '',\n    removeUrl: removal === 'none' ? '' : `${GRAPH}/${device.id}/${removal}`,\n    containQuestion: `${title}. Exposure ${exposure}. Approve containment: ${steps || 'nothing can be done automatically, act by hand'}?`,\n    removeQuestion: removal === 'none' ? '' : `${label} is still missing. ${removal === 'wipe' ? 'Wipe the whole device' : 'Retire it (removes company data only)'}? This cannot be undone.`,\n    reporterText: `We have your report about the ${report.what} device (${label}). Security will contact you. ${stolen ? 'Please report the theft to the police and send us the reference. ' : ''}You may be signed out of company applications. If you find the device, tell us before you use it.`,\n    privacyText: review ? `${title}: assess whether personal data is at risk. If this is a notifiable breach under GDPR, the authority should be told by ${deadline} UTC (72 hours from this report).` : '',\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "9136dd77-edeb-5735-a597-bf645bb7175e",
+      "name": "Post case",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ $json.caseText }}"
+      }
+    },
+    {
+      "id": "357832d5-35ec-571d-87ba-a0fa5ba58242",
+      "name": "Tell reporter",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Build input').first().json.report.reporter }}",
+        "subject": "Your lost device report",
+        "emailType": "text",
+        "message": "={{ $json.reporterText }}"
+      }
+    },
+    {
+      "id": "efc0e9df-1016-5bf0-987b-ce42bf025044",
+      "name": "Open incident",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.title }}",
+        "additionalFields": {
+          "description": "={{ $json.caseText }}"
+        }
+      }
+    },
+    {
+      "id": "c805dda3-62d8-59fc-9018-5efa800c3924",
+      "name": "Privacy review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        600
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a6bce8c9-9fd8-5771-b2d5-4ff489f8c835",
+              "leftValue": "={{ $json.privacyText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f1fb7c7d-5a0a-5dfd-8125-dbda188203f8",
+      "name": "Open privacy task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3000,
+        600
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Privacy assessment: {{ $json.title }}",
+        "additionalFields": {
+          "description": "={{ $json.privacyText }}"
+        }
+      }
+    },
+    {
+      "id": "2c4a7e8b-1d45-5735-a96a-50fd0c24e754",
+      "name": "Tell privacy lead",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3240,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.privacyChannel }}"
+        },
+        "text": "={{ $('Assess the risk').first().json.privacyText }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "f2f13953-b389-51c4-8518-363a4928cd29",
+      "name": "Ask to contain",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "message": "={{ $json.containQuestion }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 30,
+              "resumeUnit": "minutes"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "089a0138-a44d-51d7-9b96-f09bfdc50392",
+      "name": "Containment approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "54e22c2f-45fe-5fe1-926b-964fde36d70e",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7de5f4fc-5767-55b5-8b7f-9175866ae103",
+      "name": "Warn nothing contained",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "=:rotating_light: No decision or refused: nothing was locked or signed out for {{ $('Assess the risk').first().json.title }}."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "dec7e792-a51d-5e9e-a902-346b0a861287",
+      "name": "Lockable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4020,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9d2e2990-5e2f-5e91-b030-de4895eb2050",
+              "leftValue": "={{ $('Assess the risk').first().json.lockUrl !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2b4647b1-a056-5257-831e-05fc04f93713",
+      "name": "Lock device",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4260,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Assess the risk').first().json.lockUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "b3d6fba2-704c-5693-a8fa-f253c1184464",
+      "name": "Has Okta account?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4020,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d2cb29a7-0b9b-54fa-bbad-b4e925b7bb76",
+              "leftValue": "={{ $('Build input').first().json.oktaId !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "50f94e0b-c376-5279-ae05-7ee5f367fa73",
+      "name": "Revoke sessions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4260,
+        400
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $('Settings').first().json.oktaUrl }}/api/v1/users/{{ $('Build input').first().json.oktaId }}/sessions?oauthTokens=true",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "611583fd-8fe1-5561-bf50-83c0c1ba9e56",
+      "name": "Data removal advised?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "38de266a-afed-512f-82b5-65b256b8fe11",
+              "leftValue": "={{ $('Assess the risk').first().json.removal !== 'none' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "15a3dbe2-1caf-5dc7-8ef7-00db418a2c23",
+      "name": "Hold before removal",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "amount": "={{ $('Assess the risk').first().json.holdHours }}",
+        "unit": "hours"
+      },
+      "webhookId": "d07bd344-e2fd-5b9f-8d51-e402f574d045",
+      "notes": "0 hours for stolen or unencrypted",
+      "notesInFlow": true
+    },
+    {
+      "id": "74a7522e-d007-5cb2-a698-52235c454feb",
+      "name": "Read found list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Found"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "c094dbf8-fb8c-54f3-8331-363cb6e72c94",
+      "name": "Check if found",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const out = $('Assess the risk').first().json;\nconst since = Date.parse($('Build input').first().json.report.lastSeen);\nconst found = $input.all().some((i) => i.json.serial && String(i.json.serial).toUpperCase() === out.serial.toUpperCase() && Date.parse(i.json.foundAt) >= since);\nreturn [{ json: { found } }];"
+      }
+    },
+    {
+      "id": "7a0b4e8a-a8b4-5f92-8801-ab8cacdbf558",
+      "name": "Still missing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f72743fc-8e06-594f-9615-dcfefed0bc78",
+              "leftValue": "={{ !$json.found }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c33a86a0-311b-52b3-a07c-4f3c051a01d8",
+      "name": "Note device recovered",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ 'Device ' + $('Assess the risk').first().json.serial + ' is on the found list. No data was removed. Unlock it and check it.' }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "6d45485b-fd89-51f6-a053-020479df510b",
+      "name": "Ask to remove data",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5760,
+        200
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "message": "={{ $('Assess the risk').first().json.removeQuestion }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "495a1a89-0248-5c5c-b517-722554af198e",
+      "name": "Removal approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6000,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b42bf117-546f-5fc0-b7b6-825458a75d3d",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2ec41038-9995-57ce-b6fb-5d7d90ac3793",
+      "name": "Remove data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6240,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Assess the risk').first().json.removeUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api"
+      },
+      "executeOnce": true,
+      "notes": "Wipe for company devices, retire for personal",
+      "notesInFlow": true
+    },
+    {
+      "id": "de76ca00-218c-52f9-96fe-f4723fe4b9e7",
+      "name": "Confirm removal sent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6480,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ 'Intune accepted the ' + $('Assess the risk').first().json.removal + ' command for ' + $('Assess the risk').first().json.serial + '. It runs when the device next connects.' }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "b95f5d9a-3b2a-5946-a734-faaf4a6eaa03",
+      "name": "Note data kept",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6240,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ 'No data was removed from ' + $('Assess the risk').first().json.serial + '. The incident stays open.' }}"
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Loss report webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check report": {
+      "main": [
+        [
+          {
+            "node": "Usable report?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usable report?": {
+      "main": [
+        [
+          {
+            "node": "Answer received",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer unusable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer unusable": {
+      "main": [
+        [
+          {
+            "node": "Flag bad report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer received": {
+      "main": [
+        [
+          {
+            "node": "List managed devices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List managed devices": {
+      "main": [
+        [
+          {
+            "node": "Find Okta user",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Okta user": {
+      "main": [
+        [
+          {
+            "node": "Read data register",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read data register": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Assess the risk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assess the risk": {
+      "main": [
+        [
+          {
+            "node": "Post case",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell reporter",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open incident",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Privacy review?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ask to contain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Privacy review?": {
+      "main": [
+        [
+          {
+            "node": "Open privacy task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open privacy task": {
+      "main": [
+        [
+          {
+            "node": "Tell privacy lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to contain": {
+      "main": [
+        [
+          {
+            "node": "Containment approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Containment approved?": {
+      "main": [
+        [
+          {
+            "node": "Lockable?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Has Okta account?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Data removal advised?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warn nothing contained",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lockable?": {
+      "main": [
+        [
+          {
+            "node": "Lock device",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Okta account?": {
+      "main": [
+        [
+          {
+            "node": "Revoke sessions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data removal advised?": {
+      "main": [
+        [
+          {
+            "node": "Hold before removal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hold before removal": {
+      "main": [
+        [
+          {
+            "node": "Read found list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read found list": {
+      "main": [
+        [
+          {
+            "node": "Check if found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check if found": {
+      "main": [
+        [
+          {
+            "node": "Still missing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still missing?": {
+      "main": [
+        [
+          {
+            "node": "Ask to remove data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Note device recovered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to remove data": {
+      "main": [
+        [
+          {
+            "node": "Removal approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Removal approved?": {
+      "main": [
+        [
+          {
+            "node": "Remove data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Note data kept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove data": {
+      "main": [
+        [
+          {
+            "node": "Confirm removal sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Loss report webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "reporter": "amina@example.com",
+            "device": "F2LX1234",
+            "what": "stolen",
+            "lastSeen": "2026-01-06T03:00:00Z",
+            "place": "Central station"
+          }
+        }
+      }
+    ],
+    "Flag bad report": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "List managed devices": [
+      {
+        "json": {
+          "value": [
+            {
+              "id": "dev-1",
+              "deviceName": "amina-phone",
+              "serialNumber": "F2LX1234",
+              "operatingSystem": "iOS",
+              "model": "iPhone 15",
+              "managedDeviceOwnerType": "company",
+              "isEncrypted": true,
+              "complianceState": "compliant",
+              "lastSyncDateTime": "2026-01-06T02:00:00Z"
+            },
+            {
+              "id": "dev-2",
+              "deviceName": "amina-laptop",
+              "serialNumber": "C02ZZ9",
+              "operatingSystem": "Windows",
+              "model": "ThinkPad T14",
+              "managedDeviceOwnerType": "company",
+              "isEncrypted": true,
+              "complianceState": "compliant",
+              "lastSyncDateTime": "2026-01-06T02:00:00Z"
+            }
+          ]
+        }
+      }
+    ],
+    "Find Okta user": [
+      {
+        "json": {
+          "id": "00u-amina",
+          "status": "ACTIVE"
+        }
+      }
+    ],
+    "Read data register": [
+      {
+        "json": {
+          "email": "amina@example.com",
+          "dataClass": "restricted"
+        }
+      }
+    ],
+    "Post case": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell reporter": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open incident": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open privacy task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell privacy lead": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to contain": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Warn nothing contained": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Lock device": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Revoke sessions": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Hold before removal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read found list": [],
+    "Note device recovered": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to remove data": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Remove data": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Confirm removal sent": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note data kept": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

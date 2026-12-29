@@ -44,7 +44,7 @@ No filler: no chains of nodes that one node could do, no steps whose result is u
 
 - Solve one specific problem that somebody has. Handle the cases that make it hard: duplicates, missing data, retries, partial failure.
 - Use real endpoints and real field names, taken from the vendor's current documentation. Fixtures have the real response shape, cut to the fields used, with invented people and `example.com` addresses.
-- A person approves anything that is destructive, moves money, or affects someone's job, health or access. Draft or flag; do not act alone.
+- A person approves anything that is destructive, moves money, or affects someone's job, health or access. Draft or flag; do not act alone. An exception must be easy to undo, lose more by waiting, and be explained in the spec.
 - Cite at least two sources you have opened: how people solve this today, and the API or method used. Do not copy workflows or text. Give a number only with its source.
 - Write plainly. Short sentences, no hype, no invented savings.
 - Keep every file under 500 lines.
@@ -82,8 +82,10 @@ A list of `nodes`. Keep a section to about 5 nodes across, so that the picture s
 - A fixture that is a list becomes one item per entry. Action nodes without a fixture answer `{"ok": true}`.
 - Schemas for Claude need `additionalProperties: false` and `required` on every object. Number ranges and text lengths are not enforced, so check them in the logic.
 - GET requests are retried. Add `retry: true` to an `httpRequest` that only reads but uses POST, such as a search.
+- End every write with `RETURNING`. The build wraps it so that a write that touches no row, such as a repeated event, passes nothing on.
 - Postgres: pass values as an array, `options: {queryReplacement: "={{ [$json.id, $json.name] }}"}`. Cast timestamps to text and bigints to numbers in the SQL, so that all versions read the same types. The kits need psql 14 or later and do not accept a write inside a `WITH`.
 - For approval use Slack `sendAndWait`; its fixture is `{"data": {"approved": true}}`. No answer before a time limit is `{"data": {}}` and counts as no: test it with `$json.data?.approved === true`.
+- n8n repeats a node for every item it receives. A service node whose parameters use nothing from the item gets `executeOnce`, so it runs one time. If it must run per item, use `$json` in it.
 - `onError: continue` on a fetch passes `{error}` on instead of stopping the run. Pair it with `soft` in the kits, and handle the error in the logic.
 - In a code node use `$input`, not `$json`. A merge passes on every item it receives, so read what you need with `$('Node name')`.
 - `n8n/scenarios.json` is a list of `{name, pins: {"Node name": data}}` that replaces fixtures, so that every branch runs in some scenario. Python and Rust replay the scenarios too. The test fails if a node never runs or the versions differ in URLs, request bodies, sheet rows, messages or prompts.

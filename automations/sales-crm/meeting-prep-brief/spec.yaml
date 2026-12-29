@@ -1,0 +1,66 @@
+title: Pre-meeting brief with every suggestion traced to a source
+summary: Before each external meeting it gathers the CRM record, open deals and tickets, notes and recent email, flags risks, and sends the organiser a brief in which every suggestion cites the fact behind it.
+effort: M
+tags: [sales, meetings, hubspot, google-calendar, gmail, claude]
+problem: >
+  Before a call a representative opens the calendar, the CRM, the inbox and the support queue, and often skips it
+  when the day is full. The risk is in what gets missed: an open high-priority ticket, an unanswered email, a deal
+  whose close date has passed. AI summaries help only if the reader can trust them, and a model can state figures
+  that no record contains.
+who: [Account executives, Customer success managers, Sales managers]
+bottlenecks:
+  - {before: The representative searches four systems minutes before a call, after: "One Slack message arrives up to 24 hours ahead"}
+  - {before: An open ticket surfaces when the customer raises it, after: "High priority tickets and overdue deals mark the meeting at risk, alert the sales channel and open a task"}
+  - {before: A generated summary mixes facts and guesses, after: "A suggestion without a real source, or with a figure its sources do not contain, is removed"}
+  - {before: A moved meeting or a new guest leaves the old brief stale, after: "The change in time or guests produces an updated brief"}
+trigger: {type: schedule, detail: "Every 15 minutes. Each run briefs the soonest external meeting in the next 24 hours that has not been briefed in its current form."}
+inputs:
+  - {name: meeting, type: "{id, title, start, externals, domain, owner, updated}", source: Google Calendar, required: true}
+  - {name: company, type: "{id, name} or null", source: HubSpot company search by domain, required: false}
+  - {name: "deals, tickets, facts, emails", type: arrays, source: HubSpot search and Gmail, required: true, notes: Each fact has an id}
+  - {name: ai, type: "{points} or {error}", source: Claude, required: true, notes: Checked before use}
+  - {name: unknownAttendees, type: array, source: Comparison of guests with contacts, required: true}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: outcome, type: "ready, atrisk, plain or unknown", destination: Routing}
+  - {name: flags, type: array, destination: "Brief, manager alert and task", notes: "Computed by rules, not by the model"}
+  - {name: points, type: array, destination: Brief, notes: Only suggestions that passed the source check}
+  - {name: message, type: text, destination: "Slack and a HubSpot note"}
+steps:
+  - {name: Pick the meeting, kind: decision, detail: "Takes the soonest timed event with a guest outside your domains; skips cancelled, declined and already briefed ones. The account is the guests' most common work domain.", make: "Google Calendar, Google Sheets and Filter", zapier: "Google Calendar and Filter"}
+  - {name: Find the account, kind: fetch, detail: Looks up guests as contacts and the main guest domain as a company., make: HubSpot, zapier: HubSpot}
+  - {name: Collect the history, kind: fetch, detail: "Open deals, open tickets, the last three notes and the last five emails.", make: HTTP and Gmail, zapier: Webhooks and Gmail}
+  - {name: Draft suggestions, kind: ai, detail: Claude proposes talking points and questions and cites fact ids., make: HTTP to Claude, zapier: AI by Zapier}
+  - {name: Check the brief, kind: logic, detail: Computes risk flags and removes unsupported suggestions., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Deliver, kind: action, detail: "Sends a direct message, alerts the sales channel for at-risk meetings and creates tasks.", make: "Slack, HubSpot", zapier: "Slack, HubSpot"}
+  - {name: Record, kind: store, detail: Saves the brief on the company and logs the meeting., make: "HubSpot, Google Sheets", zapier: "HubSpot, Google Sheets"}
+decision_rules:
+  - "At risk means an open HIGH or URGENT ticket, or an open deal whose close date has passed."
+  - "Also flagged, without changing the grade: a deal of 50,000 or more, no email for over 30 days, their latest email unanswered, guests who are not contacts."
+  - A suggestion must cite existing facts, and every figure in it must appear in them. At most 3 per section.
+  - If no suggestion passes, the representative gets the facts alone.
+ai:
+  role: Proposes talking points, questions and risks from numbered facts
+  guardrail: It sees only the facts, emails are labelled as data, each point must cite facts that exist, figures are checked, and risk grading never uses the model
+failure_modes:
+  - {what: Claude refuses or fails, handling: The raw record is sent and says why}
+  - {what: The company is not in the CRM, handling: "The brief uses calendar and email, and a task asks someone to add the company"}
+  - {what: The representative has no Slack account under that email, handling: The brief goes to the sales channel}
+  - {what: "A HubSpot, Gmail or Calendar read fails", handling: "The run stops before logging, so the next run tries again"}
+  - {what: Many meetings start at once, handling: "One is briefed per run, soonest first. Shorten the interval if your team has more than four an hour"}
+idempotency: The log stores the event id with its start time and guest list. The same meeting is briefed again only when one of those changes. It is written last, so a failed send is repeated.
+security: "Email previews and CRM text go to Claude and to Slack. Read one mailbox and calendar per workflow, give the HubSpot token read access plus notes and tasks, and keep the sales channel private."
+limits: "Reads one person's calendar and mailbox. Sees email subjects and previews, not full bodies or attachments. A citation shows where a suggestion came from, not that it is a good one. Company matching by domain misses subsidiaries."
+metrics: [Share of external meetings briefed before they start, At-risk meetings per week, Suggestions removed by the source check, Representatives' rating of briefs]
+setup:
+  - "Create a Google Sheet tab Briefs with the columns eventId, fingerprint, outcome, owner, loggedAt."
+  - Connect Google Calendar, Gmail, HubSpot and Slack. The Slack app needs chat:write and users:read.email.
+  - Set your own email domains, the sales channel and the deal size in Settings.
+  - "Run with test events for a week and compare briefs with what representatives would have wanted."
+sources:
+  - {title: "HubSpot CRM search API", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm", note: "Search by association, the IN operator and rate limits"}
+  - {title: "HubSpot associations guide", url: "https://developers.hubspot.com/docs/guides/api/crm/associations/associations-v4", note: Association type ids for notes and tasks}
+  - {title: "Google Calendar events.list", url: "https://developers.google.com/workspace/calendar/api/v3/reference/events/list", note: Time window and single events}
+  - {title: "Google Calendar event resource", url: "https://developers.google.com/workspace/calendar/api/v3/reference/events", note: "Guest and status fields"}
+  - {title: "Gmail users.messages.get", url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get", note: Metadata format}
+  - {title: "n8n template: auto-generate meeting attendee research", url: "https://n8n.io/workflows/3796", note: "A common approach: research the attendee and email it, without CRM risk checks"}

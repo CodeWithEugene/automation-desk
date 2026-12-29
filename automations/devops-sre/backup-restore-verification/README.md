@@ -211,6 +211,7 @@ Data is complete, but the restore took longer than the target.
 5. For Measure copy, create a Postgres credential whose host, port, user and password are expressions: {{ $json.host }}, {{ $json.port }}, {{ $json.user }} and {{ $json.password }}. Enter the database name and turn SSL on.
 6. The Python and Rust versions read DIGITALOCEAN_TOKEN, DATABASE_URL and SOURCE_DATABASE_URL, and take the settings from environment variables.
 7. Run it once by hand. Compare the restore time with your recovery target, then set the waits and limits.
+8. After the first drill, open the test copy's trusted sources and check that only the runner address is listed. DigitalOcean accepts rules in the create request but does not say that they apply to a restore.
 
 ### n8n
 

@@ -1,0 +1,1684 @@
+{
+  "name": "Shift swap matching with rest and overtime rules",
+  "nodes": [
+    {
+      "id": "94659830-ab38-5987-818c-89f6e3a038ce",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Shift swap matching with rest and overtime rules\nWhen someone asks to give up a shift, finds colleagues who can legally and fairly take it, asks them in order, gets the manager's approval and moves the shift only if the roster has not changed.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create Postgres tables shifts (id, employee_id, starts_at, ends_at, role, requires text[]), staff (id, name, email, slack_id, qualifications jsonb, max_weekly_hours, active), unavailability (employee_id, starts_at, ends_at) and swap_log (request_id primary key, shift_id, status, cover_id, at).\n2. Connect Postgres, Slack and Gmail, and set the webhook's header secret.\n3. Set the rest, hours and notice rules in Settings to match your contracts and law.\n4. Send a test request for a shift next week.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 501
+      }
+    },
+    {
+      "id": "0a4c5f6d-4afb-535c-857b-3b33745ea335",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Request",
+        "width": 700,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "54259a5e-22e3-5866-a849-c3e5c6022811",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read the roster",
+        "width": 460,
+        "height": 890,
+        "color": 3
+      }
+    },
+    {
+      "id": "d90a3059-a9df-5e1f-b9fa-c07a498add14",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Match",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "f044e1bb-bffc-5f54-94e5-23c9322d336d",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Ask colleagues",
+        "width": 1420,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "f1436355-f13b-588a-95c5-52a10ef27e48",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Approve and move",
+        "width": 2140,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "41a7763b-b277-5b9c-992b-e9f7f115f15e",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. When it does not happen",
+        "width": 700,
+        "height": 890,
+        "color": 7
+      }
+    },
+    {
+      "id": "8f955da4-2ee0-5eb9-b0d6-9ecc24e83b03",
+      "name": "Swap request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shift-swap",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "webhookId": "dbc4b5d2-30ad-5c8f-8ffd-e5f6d00358fb",
+      "notes": "From the staff app or a form",
+      "notesInFlow": true
+    },
+    {
+      "id": "4c9e17c4-6501-55fb-bb05-35300cd4df4e",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"managerChannel\": \"#shift-managers\",\n  \"minRestHours\": 11,\n  \"overtimeHours\": 40,\n  \"maxConsecutiveDays\": 6,\n  \"minNoticeHours\": 24,\n  \"fairnessDays\": 30\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ef0f9faa-62ad-58bb-bc7c-93dd286e9b2b",
+      "name": "Check the request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const body = $('Swap request').first().json.body || {};\nconst request = Object.fromEntries(['requestId', 'employeeId', 'shiftId'].map((k) => [k, String(body[k] ?? '')]));\nif (Object.values(request).some((v) => !v)) throw new Error('The request needs requestId, employeeId and shiftId');\nreturn [{ json: { now: new Date().toISOString(), request } }];"
+      }
+    },
+    {
+      "id": "da5548b0-6b65-5375-8c79-4cd819968994",
+      "name": "Read roster",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, employee_id AS \"employeeId\", to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS start, to_char(ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"end\", role, requires FROM shifts WHERE starts_at BETWEEN $1::timestamptz - interval '8 days' AND $1::timestamptz + interval '45 days' ORDER BY starts_at, id",
+        "options": {
+          "queryReplacement": "={{ [$('Check the request').first().json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "3261e51f-9ff5-5cbb-941d-aed57f9c2e1e",
+      "name": "Read staff",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, name, email, slack_id AS \"slackId\", qualifications, max_weekly_hours::float AS \"maxWeeklyHours\" FROM staff WHERE active ORDER BY id",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "afdc113f-6787-53ff-8dc3-ebacf534239b",
+      "name": "Read unavailability",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        780,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT employee_id AS \"employeeId\", to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS start, to_char(ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"end\" FROM unavailability WHERE ends_at >= $1::timestamptz ORDER BY employee_id, starts_at",
+        "options": {
+          "queryReplacement": "={{ [$('Check the request').first().json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "938a224a-3a7d-5dc4-ae94-aedf0546bf8f",
+      "name": "Read swap log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        780,
+        600
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT request_id AS \"requestId\", cover_id AS \"coverId\", status, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS at FROM swap_log WHERE at >= $1::timestamptz - interval '90 days' OR request_id = $2 ORDER BY at, request_id",
+        "options": {
+          "queryReplacement": "={{ [$('Check the request').first().json.now, $('Check the request').first().json.request.requestId] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "d020f477-de2d-5960-8d76-c54bf4e03ddb",
+      "name": "Wait for the roster",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "069da40e-f553-5e61-8497-dfe77aa47c89",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Check the request').first().json;\nconst s = $('Settings').first().json;\nconst rows = (name, key) => $(name).all().map((i) => i.json).filter((r) => r[key]);\nreturn [{ json: { now: plan.now, request: plan.request,\n  shifts: rows('Read roster', 'id'), staff: rows('Read staff', 'id'), unavailable: rows('Read unavailability', 'employeeId'), pastSwaps: rows('Read swap log', 'requestId'),\n  settings: { minRestHours: s.minRestHours, overtimeHours: s.overtimeHours, maxConsecutiveDays: s.maxConsecutiveDays, minNoticeHours: s.minNoticeHours, fairnessDays: s.fairnessDays } } }];"
+      }
+    },
+    {
+      "id": "47a5c5c1-d1e5-5de4-8d91-4e023078bff6",
+      "name": "Match cover",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst HOUR = 36e5;\nconst ms = (t) => Date.parse(t);\nconst round = (n) => Math.round((n + Number.EPSILON) * 10) / 10;\nconst hours = (s) => (ms(s.end) - ms(s.start)) / HOUR;\nconst dayNumber = (t) => Math.floor(ms(t) / 864e5);\nconst weekOf = (t) => Math.floor((dayNumber(t) + 3) / 7); // weeks start on Monday; day 0 was a Thursday\nconst when = (s) => `${s.start.slice(0, 10)} from ${s.start.slice(11, 16)} to ${s.end.slice(11, 16)} UTC`;\n\n// Length of the run of worked days that would include the new shift.\nfunction runLength(days, day) {\n  let n = 1;\n  for (let d = day - 1; days.has(d); d -= 1) n += 1;\n  for (let d = day + 1; days.has(d); d += 1) n += 1;\n  return n;\n}\n\nfunction ruledOut(person, shift, own, unavailable, cfg) {\n  const missing = shift.requires.find((code) => !person.qualifications.some((q) => q.code === code && (!q.expires || q.expires >= shift.start.slice(0, 10))));\n  if (missing) return `no valid ${missing}`;\n  const [from, to] = [ms(shift.start), ms(shift.end)];\n  if (own.some((s) => ms(s.start) < to && ms(s.end) > from)) return 'already working then';\n  if (unavailable.some((u) => u.employeeId === person.id && ms(u.start) < to && ms(u.end) > from)) return 'marked unavailable';\n  const rest = cfg.minRestHours * HOUR;\n  if (own.some((s) => (ms(s.end) <= from && from - ms(s.end) < rest) || (ms(s.start) >= to && ms(s.start) - to < rest))) return `less than ${cfg.minRestHours} hours rest`;\n  if (runLength(new Set(own.map((s) => dayNumber(s.start))), dayNumber(shift.start)) > cfg.maxConsecutiveDays) return `more than ${cfg.maxConsecutiveDays} days in a row`;\n  return null;\n}\n\nmodule.exports = function run({ now, request, shifts, staff, unavailable, pastSwaps, settings }) {\n  const out = { status: 'offer', reason: null, requestId: request.requestId, shiftId: request.shiftId, requester: null, candidates: [], excluded: [], managerText: null, declinedText: null, rejectText: null };\n  const me = staff.find((p) => p.id === request.employeeId) || null;\n  out.requester = me ? { id: me.id, name: me.name, email: me.email } : null;\n  if (pastSwaps.some((p) => p.requestId === request.requestId && ['approved', 'declined', 'escalated', 'rejected'].includes(p.status))) return { ...out, status: 'duplicate' };\n\n  const shift = shifts.find((s) => s.id === request.shiftId);\n  const problem = !me ? 'we do not know that employee number' : !shift ? 'that shift is not on the roster' : shift.employeeId !== me.id ? 'that shift is not yours' : ms(shift.start) <= ms(now) ? 'that shift has already started' : null;\n  if (problem) return { ...out, status: 'reject', reason: problem, rejectText: `Your swap request ${request.requestId} for shift ${request.shiftId} could not be taken: ${problem}.` };\n\n  const head = `Shift swap ${request.requestId}: ${me.name} asked to give up the ${shift.role} shift on ${when(shift)}.`;\n  const toManager = (reason) => ({ ...out, status: 'manager', reason, managerText: `${head} ${reason}. ${out.excluded.map((x) => `${x.name}: ${x.why}`).join('; ')}`.trim() });\n  if (ms(shift.start) - ms(now) < settings.minNoticeHours * HOUR) return toManager(`It starts in under ${settings.minNoticeHours} hours, so it is not offered automatically`);\n\n  const eligible = [];\n  for (const p of staff) {\n    if (p.id === me.id) continue;\n    const own = shifts.filter((s) => s.employeeId === p.id);\n    const week = own.filter((s) => weekOf(s.start) === weekOf(shift.start)).reduce((n, s) => n + hours(s), 0) + hours(shift);\n    const why = ruledOut(p, shift, own, unavailable, settings) || (week > p.maxWeeklyHours ? `would pass ${p.maxWeeklyHours} hours in the week` : null);\n    if (why) { out.excluded.push({ id: p.id, name: p.name, why }); continue; }\n    const recentCovers = pastSwaps.filter((s) => s.status === 'approved' && s.coverId === p.id && ms(now) - ms(s.at) <= settings.fairnessDays * 864e5).length;\n    eligible.push({ id: p.id, name: p.name, email: p.email, slackId: p.slackId, weekHours: round(week), overtime: week > settings.overtimeHours, recentCovers });\n  }\n  // Nobody on overtime first, then whoever covered least lately, then whoever has the fewest hours.\n  eligible.sort((a, b) => a.overtime - b.overtime || a.recentCovers - b.recentCovers || a.weekHours - b.weekHours || (a.id < b.id ? -1 : 1));\n  if (!eligible.length) return toManager('Nobody can cover it within the rules');\n\n  out.candidates = eligible.slice(0, 2).map((c) => ({ ...c,\n    ask: `Can you take ${me.name}'s ${shift.role} shift on ${when(shift)}? It would bring your week to ${c.weekHours} hours${c.overtime ? ', which is overtime' : ''}.`,\n    approve: `${head} ${c.name} has agreed to cover. Their week becomes ${c.weekHours} hours${c.overtime ? ' (overtime)' : ''}. Move the shift?` }));\n  out.declinedText = `${head} ${out.candidates.map((c) => c.name).join(' and ')} did not accept. Please arrange cover.`;\n  return out;\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "46f80ee1-1c79-5b0e-8976-89ee349207b7",
+      "name": "Route the request",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['offer', 'manager', 'reject', 'duplicate'].indexOf($json.status) }}"
+      }
+    },
+    {
+      "id": "efedc979-7734-503b-8d71-2571d60e5497",
+      "name": "Ignore repeat",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "01de6734-ec7b-5e8c-b4da-834fc4b6ad2a",
+      "name": "Ask first colleague",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Match cover').first().json.candidates[0].slackId }}"
+        },
+        "message": "={{ $('Match cover').first().json.candidates[0].ask }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 2,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "2f0c1ef1-5d4f-5879-87ee-843793ce6649",
+      "name": "First said yes?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5020079c-ed22-56b7-a7ce-6af44e35b7b3",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8da0d9c7-e68a-5738-bcca-83c6580dd213",
+      "name": "Is there a second?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "844347dd-9bbd-52ca-91f7-9599b5fefcb2",
+              "leftValue": "={{ $('Match cover').first().json.candidates.length > 1 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "03c027ed-b6bb-556d-bc61-682833967355",
+      "name": "Ask second colleague",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Match cover').first().json.candidates[1].slackId }}"
+        },
+        "message": "={{ $('Match cover').first().json.candidates[1].ask }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 2,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "58d8dbed-1f60-508f-9a2b-6d7994aa187a",
+      "name": "Second said yes?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4bc68415-7a0c-5984-97a9-b2dea21a77bb",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4cf7d260-d8a9-5a5a-9c7f-f7f473b290c3",
+      "name": "Set the cover",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const candidates = $('Match cover').first().json.candidates;\n// The second colleague is only asked after the first one said no.\nconst first = $('Ask first colleague').first().json.data?.approved === true;\nreturn [{ json: candidates[first ? 0 : 1] }];"
+      }
+    },
+    {
+      "id": "aca32bca-8092-5c60-8618-444502be763a",
+      "name": "Check shift again",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT employee_id AS \"employeeId\" FROM shifts WHERE id = $1",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.request.shiftId] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "862a2065-b61b-5ee8-b1ac-1fe0ed20ae3c",
+      "name": "Still their shift?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1c69a7fb-0f3d-5c82-9f43-4664a1698212",
+              "leftValue": "={{ $json.employeeId === $('Match cover').first().json.requester.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6646e685-d0cc-5e09-b84f-c81dec825e4c",
+      "name": "Manager approves",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.managerChannel }}"
+        },
+        "message": "={{ $('Set the cover').first().json.approve }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 2,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "35992fcf-6cdf-5737-ade2-442280918159",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f208cb6a-3043-52c8-b482-af4dfa2a0f03",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "af317f76-46e5-57fd-9a96-29392fd7315f",
+      "name": "Move shift",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE shifts SET employee_id = $3 WHERE id = $1 AND employee_id = $2 AND NOT EXISTS (SELECT 1 FROM shifts o WHERE o.employee_id = $3 AND o.starts_at < shifts.ends_at AND o.ends_at > shifts.starts_at) RETURNING id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.request.shiftId, $('Match cover').first().json.requester.id, $('Set the cover').first().json.id] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "Moves only if nothing changed",
+      "notesInFlow": true
+    },
+    {
+      "id": "a1202962-b18a-5f09-a7bd-a95805e2a981",
+      "name": "Did it move?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "77aaf8ce-f782-53f0-a8c7-83fc1d6dcdce",
+              "leftValue": "={{ Boolean($json.id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "56ff2611-5795-573a-adb9-3babfd661525",
+      "name": "Confirm to requester",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Match cover').first().json.requester.email }}",
+        "subject": "=Swap request {{ $('Match cover').first().json.requestId }}",
+        "emailType": "text",
+        "message": "={{ $('Set the cover').first().json.name }} now has shift {{ $('Match cover').first().json.shiftId }}. You are no longer rostered for it."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "49f5ba3a-e1ad-5f56-8ca3-3092fdd5fdb3",
+      "name": "Confirm to cover",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Set the cover').first().json.email }}",
+        "subject": "=Shift added: {{ $('Match cover').first().json.shiftId }}",
+        "emailType": "text",
+        "message": "=Shift {{ $('Match cover').first().json.shiftId }} is now yours, in place of {{ $('Match cover').first().json.requester.name }}."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "1b4a7259-b5a0-5110-97aa-85d08b9fc4d3",
+      "name": "Log swap",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'approved', $('Set the cover').first().json.id, $('Build input').first().json.now] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "bb4ec900-fa85-5ab9-aa2e-fb855734800c",
+      "name": "Tell requester no",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Match cover').first().json.requester.email }}",
+        "subject": "=Swap request {{ $('Match cover').first().json.requestId }}",
+        "emailType": "text",
+        "message": "=Your manager did not approve the swap. You are still rostered for shift {{ $('Match cover').first().json.shiftId }}."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "ef7e1090-09c7-5ba9-b071-ae6395f2158c",
+      "name": "Log refusal",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'declined', $('Set the cover').first().json.id, $('Build input').first().json.now] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "f5f28a8b-25da-5c1a-8e0b-af435078eb17",
+      "name": "Write the escalation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6060,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const out = $('Match cover').first().json;\n// A named cover means the failure came after someone accepted.\nlet text = out.status === 'manager' ? out.managerText : out.declinedText;\nlet accepted = true;\ntry { $('Set the cover').first(); } catch (e) { accepted = false; }\nif (accepted) text = `Shift swap ${out.requestId}: the roster changed while we were asking. Nothing was moved.`;\nreturn [{ json: { text } }];"
+      }
+    },
+    {
+      "id": "b5e48e3b-4164-56f2-9399-74af6b355516",
+      "name": "Escalate to manager",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6300,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.managerChannel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "485005bb-64b8-513f-bb44-6a30d35ae446",
+      "name": "Log escalation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6540,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'escalated', '', $('Build input').first().json.now] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "1f364d71-b36a-563a-87d8-b3758bd1fdd8",
+      "name": "Do we know them?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6060,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1bd5a3dd-5fb6-5329-8447-f3bcb02f4236",
+              "leftValue": "={{ Boolean($json.requester) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8c44694d-bf4c-52a3-afef-22dfb18d02b7",
+      "name": "Explain rejection",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        6300,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.requester.email }}",
+        "subject": "=Swap request {{ $json.requestId }}",
+        "emailType": "text",
+        "message": "={{ $json.rejectText }}"
+      }
+    },
+    {
+      "id": "9919ebca-12ee-5bec-8db8-33b8aefcdd73",
+      "name": "Unknown requester",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6300,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.managerChannel }}"
+        },
+        "text": "={{ $json.rejectText }}"
+      }
+    },
+    {
+      "id": "38bb3b13-902a-5784-b620-3d29a4011162",
+      "name": "Log rejection",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6540,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO swap_log (request_id, shift_id, status, cover_id, at) VALUES ($1, $2, $3, NULLIF($4, ''), $5::timestamptz) ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, cover_id = EXCLUDED.cover_id, at = EXCLUDED.at RETURNING request_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.request.requestId, $('Build input').first().json.request.shiftId, 'rejected', '', $('Build input').first().json.now] }}"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Swap request": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check the request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the request": {
+      "main": [
+        [
+          {
+            "node": "Read roster",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read staff",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read unavailability",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read swap log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read roster": {
+      "main": [
+        [
+          {
+            "node": "Wait for the roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read staff": {
+      "main": [
+        [
+          {
+            "node": "Wait for the roster",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read unavailability": {
+      "main": [
+        [
+          {
+            "node": "Wait for the roster",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read swap log": {
+      "main": [
+        [
+          {
+            "node": "Wait for the roster",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for the roster": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Match cover",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match cover": {
+      "main": [
+        [
+          {
+            "node": "Route the request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route the request": {
+      "main": [
+        [
+          {
+            "node": "Ask first colleague",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write the escalation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Do we know them?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore repeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask first colleague": {
+      "main": [
+        [
+          {
+            "node": "First said yes?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First said yes?": {
+      "main": [
+        [
+          {
+            "node": "Set the cover",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is there a second?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is there a second?": {
+      "main": [
+        [
+          {
+            "node": "Ask second colleague",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write the escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask second colleague": {
+      "main": [
+        [
+          {
+            "node": "Second said yes?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Second said yes?": {
+      "main": [
+        [
+          {
+            "node": "Set the cover",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write the escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the cover": {
+      "main": [
+        [
+          {
+            "node": "Check shift again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check shift again": {
+      "main": [
+        [
+          {
+            "node": "Still their shift?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still their shift?": {
+      "main": [
+        [
+          {
+            "node": "Manager approves",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write the escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manager approves": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Move shift",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tell requester no",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move shift": {
+      "main": [
+        [
+          {
+            "node": "Did it move?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did it move?": {
+      "main": [
+        [
+          {
+            "node": "Confirm to requester",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write the escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm to requester": {
+      "main": [
+        [
+          {
+            "node": "Confirm to cover",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm to cover": {
+      "main": [
+        [
+          {
+            "node": "Log swap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell requester no": {
+      "main": [
+        [
+          {
+            "node": "Log refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the escalation": {
+      "main": [
+        [
+          {
+            "node": "Escalate to manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate to manager": {
+      "main": [
+        [
+          {
+            "node": "Log escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Do we know them?": {
+      "main": [
+        [
+          {
+            "node": "Explain rejection",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unknown requester",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Explain rejection": {
+      "main": [
+        [
+          {
+            "node": "Log rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unknown requester": {
+      "main": [
+        [
+          {
+            "node": "Log rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Swap request": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "requestId": "R-100",
+            "employeeId": "E1",
+            "shiftId": "S1"
+          }
+        }
+      }
+    ],
+    "Read roster": [
+      {
+        "json": {
+          "id": "S1",
+          "employeeId": "E1",
+          "start": "2026-12-31T08:00:00Z",
+          "end": "2026-12-31T16:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S2",
+          "employeeId": "E2",
+          "start": "2026-12-28T08:00:00Z",
+          "end": "2026-12-28T16:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S3",
+          "employeeId": "E2",
+          "start": "2026-12-29T08:00:00Z",
+          "end": "2026-12-29T16:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S4",
+          "employeeId": "E3",
+          "start": "2026-12-30T16:00:00Z",
+          "end": "2026-12-30T22:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S5",
+          "employeeId": "E5",
+          "start": "2026-12-28T06:00:00Z",
+          "end": "2026-12-28T18:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S6",
+          "employeeId": "E5",
+          "start": "2026-12-29T06:00:00Z",
+          "end": "2026-12-29T18:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S7",
+          "employeeId": "E5",
+          "start": "2026-12-30T06:00:00Z",
+          "end": "2026-12-30T18:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S8",
+          "employeeId": "E6",
+          "start": "2026-12-28T08:00:00Z",
+          "end": "2026-12-28T16:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": "S9",
+          "employeeId": "E6",
+          "start": "2027-01-02T08:00:00Z",
+          "end": "2027-01-02T16:00:00Z",
+          "role": "ward nurse",
+          "requires": [
+            "RN"
+          ]
+        }
+      }
+    ],
+    "Read staff": [
+      {
+        "json": {
+          "id": "E1",
+          "name": "Achieng Ouma",
+          "email": "achieng@example.com",
+          "slackId": "UE1",
+          "qualifications": [
+            {
+              "code": "RN",
+              "expires": "2027-06-30"
+            }
+          ],
+          "maxWeeklyHours": 48
+        }
+      },
+      {
+        "json": {
+          "id": "E2",
+          "name": "Baraka Ali",
+          "email": "baraka@example.com",
+          "slackId": "UE2",
+          "qualifications": [
+            {
+              "code": "RN",
+              "expires": "2027-06-30"
+            }
+          ],
+          "maxWeeklyHours": 48
+        }
+      },
+      {
+        "json": {
+          "id": "E3",
+          "name": "Cyrus Njeri",
+          "email": "cyrus@example.com",
+          "slackId": "UE3",
+          "qualifications": [
+            {
+              "code": "RN",
+              "expires": "2027-06-30"
+            }
+          ],
+          "maxWeeklyHours": 48
+        }
+      },
+      {
+        "json": {
+          "id": "E4",
+          "name": "Dalia Haddad",
+          "email": "dalia@example.com",
+          "slackId": "UE4",
+          "qualifications": [
+            {
+              "code": "RN",
+              "expires": "2026-12-30"
+            }
+          ],
+          "maxWeeklyHours": 48
+        }
+      },
+      {
+        "json": {
+          "id": "E5",
+          "name": "Emeka Obi",
+          "email": "emeka@example.com",
+          "slackId": "UE5",
+          "qualifications": [
+            {
+              "code": "RN",
+              "expires": "2027-06-30"
+            }
+          ],
+          "maxWeeklyHours": 48
+        }
+      },
+      {
+        "json": {
+          "id": "E6",
+          "name": "Farah Yusuf",
+          "email": "farah@example.com",
+          "slackId": "UE6",
+          "qualifications": [
+            {
+              "code": "RN",
+              "expires": "2027-06-30"
+            }
+          ],
+          "maxWeeklyHours": 48
+        }
+      },
+      {
+        "json": {
+          "id": "E7",
+          "name": "Gus Mbeki",
+          "email": "gus@example.com",
+          "slackId": "UE7",
+          "qualifications": [
+            {
+              "code": "RN",
+              "expires": "2027-06-30"
+            }
+          ],
+          "maxWeeklyHours": 48
+        }
+      }
+    ],
+    "Read unavailability": [
+      {
+        "json": {
+          "employeeId": "E7",
+          "start": "2026-12-31T00:00:00Z",
+          "end": "2027-01-01T00:00:00Z"
+        }
+      }
+    ],
+    "Read swap log": [
+      {
+        "json": {
+          "requestId": "R-090",
+          "coverId": "E6",
+          "status": "approved",
+          "at": "2026-12-15T10:00:00Z"
+        }
+      }
+    ],
+    "Ask first colleague": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Ask second colleague": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Check shift again": [
+      {
+        "json": {
+          "employeeId": "E1"
+        }
+      }
+    ],
+    "Manager approves": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Move shift": [
+      {
+        "json": {
+          "id": "S1"
+        }
+      }
+    ],
+    "Confirm to requester": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Confirm to cover": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log swap": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell requester no": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Escalate to manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log escalation": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Explain rejection": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Unknown requester": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log rejection": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

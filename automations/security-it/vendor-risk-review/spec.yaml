@@ -1,0 +1,56 @@
+title: Vendor security risk review
+summary: Each week tiers vendors by what they can touch, finds missing or stale evidence, checks public signals, and routes each due vendor to a request, a chase, a risk decision or a clean record.
+effort: M
+tags: [vendor-risk, third-party, compliance, procurement]
+problem: >
+  Vendor reviews live in a spreadsheet. SOC 2 reports expire without anyone noticing, small tools get the same
+  questionnaire as the payroll system, requests are sent and forgotten, and nobody records who accepted a risk.
+who: [Security and compliance teams, IT managers, Procurement]
+bottlenecks:
+  - {before: "Every vendor gets the same review", after: "A tier from data, access and criticality sets evidence and cadence"}
+  - {before: "Expired reports are found during an audit", after: "Report age and bridge letters are checked weekly"}
+  - {before: "Evidence requests go unanswered quietly", after: "A vendor silent for 30 days gets a chase task"}
+trigger: {type: schedule, detail: "Mondays at 07:00."}
+inputs:
+  - {name: vendors, type: array, source: Vendors tab, required: true, notes: "Domain, data class, access, criticality, assurance dates and questionnaire answers"}
+  - {name: log, type: array, source: Reviews tab, required: false, notes: Requests and decisions so far}
+  - {name: kev, type: array, source: CISA KEV, required: false, notes: Matched on the kevName column}
+outputs:
+  - {name: actions, type: array, destination: "Slack, Gmail, Jira and the Reviews tab", notes: "request, chase, accept or clear"}
+  - {name: summary, type: text, destination: Slack}
+steps:
+  - {name: Read register and log, kind: trigger, detail: Weekly., make: Google Sheets, zapier: Google Sheets}
+  - {name: Check from outside, kind: fetch, detail: "Exploited vulnerabilities, DMARC record and security.txt.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Assess, kind: logic, detail: "Tier, gaps, findings and next action.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Approve a request, kind: human, detail: The owner reads the email before it goes to a vendor., make: Slack, zapier: Slack}
+  - {name: Request evidence, kind: action, detail: Sends the list of missing items., make: Gmail, zapier: Gmail}
+  - {name: Chase, kind: action, detail: Opens a task for a silent vendor., make: Jira, zapier: Jira}
+  - {name: Accept high risk, kind: human, detail: "Security accepts for a year, or a remediation task opens.", make: Slack, zapier: Slack}
+  - {name: Log, kind: store, detail: Every request and decision with its reasons., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Tier 1: personal or restricted data with production or admin access, or a critical supplier. Tier 2: any one of sensitive data, deep access, high criticality. Tier 3: internal data or limited access. Tier 4: not reviewed."
+  - "Tiers 1 and 2 need an assurance report no older than 365 days, or a bridge letter dated within 90 days."
+  - "Personal data needs a DPA. All reviewed tiers need MFA and encryption. Tier 1 needs an incident notification procedure."
+  - "Each gap is 2 points; report exceptions 2; exploited vulnerabilities in 12 months 2; weak DMARC 1; no security.txt 1."
+  - "High from 4 points for tier 1 and 6 for others; medium from 2."
+  - "Tiers 1 and 2 are reviewed yearly, tier 3 every two years, and again when a new exploited vulnerability appears."
+  - "A silent vendor is chased once after 30 days. A held request is offered again."
+failure_modes:
+  - {what: The CISA list cannot be read, handling: The review goes on and every finding says the list was not checked}
+  - {what: A vendor site does not answer, handling: security.txt counts as missing and DMARC as unknown}
+  - {what: The register holds an internal or malformed domain, handling: The vendor is left out and never probed. Fix the domain}
+  - {what: "Evidence arrives", handling: "Update the register; the next run sees the gap closed and records the result"}
+idempotency: The review log decides what is due, so a second run in the same week only repeats actions that were not logged.
+security: "Only public DNS and security.txt are fetched from vendor domains. Nothing is emailed to a vendor without a person."
+limits: "The register answers are self-reported and report contents are not read. A KEV match means the vendor's products have had exploited flaws, not that your service was breached. Public signals are weak evidence."
+metrics: [Tier 1 vendors with current evidence, Days from request to evidence, Accepted high risks, Overdue reviews]
+setup:
+  - "Create a Vendors tab with vendor, domain, kevName, contact, owner, dataClass (public, internal, personal, restricted), access (none, limited, production, admin), criticality, assurance, periodEnd, bridgeTo, exceptions, dpa, mfa, encryption, incidentPlan."
+  - "Create a Reviews tab with vendor, status, tier, residual, detail, at."
+  - Keep dates as text in YYYY-MM-DD form.
+  - Connect Google Sheets, Slack, Gmail and Jira.
+sources:
+  - {title: "UpGuard: vendor tiering and inherent risk", url: "https://www.upguard.com/blog/vendor-tiering-mapping-to-inherent-risk", note: "How tiering and review cadence are commonly set"}
+  - {title: "NIST SP 800-161 Rev. 1", url: "https://csrc.nist.gov/pubs/sp/800/161/r1/upd1/final", note: Supply chain risk management guidance}
+  - {title: "CISA Known Exploited Vulnerabilities", url: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog", note: The catalogue matched by vendor name}
+  - {title: "RFC 9116: security.txt", url: "https://www.rfc-editor.org/rfc/rfc9116.html", note: Location and Contact field}

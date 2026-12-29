@@ -1,0 +1,66 @@
+title: Water quality exceedance response from lab results
+summary: When a lab report arrives, it checks every result against your limits, pages on-call for microbial or acute failures, opens incidents with resample deadlines, asks the lab about results it cannot trust, and sends a public notice or closes an incident only after a person agrees.
+effort: M
+tags: [water, drinking-water, lab-results, who-guidelines, compliance, alerts]
+problem: >
+  Lab results arrive as a file or an email. An E. coli detection can wait until someone opens it, units differ
+  between labs, a non-detect with a poor method passes as clean, and incidents close on a single good sample.
+who: [Small water utilities, Rural water schemes, Schools and clinics with their own supply, NGO water programmes]
+bottlenecks:
+  - {before: Someone reads each report when they have time, after: "A failing result pages on-call within the run"}
+  - {before: Units and detection limits are checked by eye, after: "Units are converted, and results that cannot clear a sample become questions"}
+  - {before: Resampling is remembered or forgotten, after: "Each new incident gets a ticket with a deadline"}
+  - {before: One good sample closes the matter, after: "Closure needs clean samples in a row and a person's approval"}
+trigger: {type: webhook, detail: "Your lab system or a parser posts {reportId, pointId, sampledAt, receivedAt, results}. receivedAt is when the lab began the analysis."}
+inputs:
+  - {name: report, type: "{id, pointId, sampledAt, receivedAt, results: [{parameter, value, unit, below}]}", source: Webhook, required: true}
+  - {name: point, type: "{name, type, contactEmail}", source: Points tab, required: false}
+  - {name: limits, type: "array of {parameter, aliases, unit, max, min, severity, group, maxAgeHours}", source: Limits tab, required: true}
+  - {name: history, type: array, source: Results tab, required: false}
+  - {name: incidents, type: array, source: Incidents tab, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+  - {name: now, type: text, source: Clock, required: true}
+outputs:
+  - {name: findings, type: "array of {parameter, status, severity, value, unit, text}", destination: Results tab}
+  - {name: toOpen, type: array, destination: "Incidents tab and Jira"}
+  - {name: questions, type: array, destination: Email to the lab}
+  - {name: advisory, type: text, destination: "Email list, after approval"}
+  - {name: toClose, type: array, destination: "Incidents tab, after approval"}
+steps:
+  - {name: Gather context, kind: fetch, detail: "Limits, sampling points, past results and incidents.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Judge results, kind: logic, detail: "Matches names, converts units and applies the limit, ratio, age and closure rules.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Alert, kind: action, detail: "Pages on-call, tells water quality or notes operations, by severity.", make: "Slack, Twilio, Gmail", zapier: "Slack, Twilio, Gmail"}
+  - {name: Follow up, kind: action, detail: "Opens incidents, orders resamples and asks the lab.", make: "Google Sheets, Jira", zapier: "Google Sheets, Jira"}
+  - {name: Approve notice and closure, kind: human, detail: A person approves anything public and any closure., make: Slack, zapier: Slack}
+  - {name: Audit, kind: store, detail: Logs each report., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - A report id already in the Results tab is not processed again.
+  - "Names are matched through aliases; ug/L and mg/L are converted; other unit mismatches, unknown names, missing or negative values and unregistered points become questions."
+  - A value above the maximum or below the minimum fails. A value on the limit passes.
+  - "A non-detect passes only if its detection limit is at or under the limit."
+  - A clean result analysed later than the parameter's holding time does not count. A failing one still fails.
+  - "Nitrate and nitrite also fail together when the sum of each value over its limit exceeds 1."
+  - A value more than 1,000 times its limit is flagged for a unit check.
+  - "Microbial and acute failures are urgent, then health, then operational."
+  - "An incident is opened once per point and parameter, with a resample due in 24 hours if urgent and 168 otherwise."
+  - An incident closes only after 2 clean samples in a row taken after it opened.
+  - A public notice is drafted only for urgent failures at a registered point that is not a raw source.
+failure_modes:
+  - {what: The lab sends the same report twice, handling: It is recognised by id and only noted}
+  - {what: Nobody answers an approval, handling: "No notice is sent and no incident is closed"}
+  - {what: A send fails part way, handling: "Results are already saved, so a redelivery is skipped. Check the run log and finish by hand"}
+  - {what: A parameter has no limit, handling: It is reported to the lab as a question}
+idempotency: The report id in the Results tab stops a redelivery. Open incidents are not duplicated.
+security: "Protect the webhook with a header secret. Contact emails and phone numbers stay in your sheet and Settings."
+limits: "It checks what the report contains and does not notice missed sampling. It does not know your national standard or reporting duties; put your own limits and holding times in the Limits tab. It does not average confirmation samples. The notice is a draft for your public health process. The command-line versions send the notice and closures only when rerun with --approve."
+metrics: [Hours from report to on-call page, Incidents resampled by the deadline, Share of results returned as questions]
+setup:
+  - "Create tabs Limits (parameter, aliases separated by semicolons, unit, max, min, severity, group, maxAgeHours), Points (pointId, name, type, contactEmail), Results, Incidents and Reports."
+  - "Starting limits from WHO: E. coli 0 CFU/100mL (microbial); nitrate 50 and nitrite 3 mg/L (acute, group Nitrate plus nitrite); arsenic 0.01, fluoride 1.5, lead 0.01 and manganese 0.08 mg/L (health); free chlorine min 0.2, max 5 mg/L (operational)."
+  - "Set maxAgeHours to your lab's holding times."
+  - Connect Google Sheets, Slack, Twilio, Gmail and Jira, and set the webhook header secret.
+sources:
+  - {title: "WHO guideline values summary tables", url: "https://cdn.who.int/media/docs/default-source/wash-documents/water-safety-and-quality/dwq-guidelines-4/gdwq_4ed_with_third-addenda_ann-3-chemical-summary-tables.pdf?sfvrsn=d834e6a9_5", note: Chemical limits}
+  - {title: "WHO chemical fact sheets", url: "https://cdn.who.int/media/docs/default-source/wash-documents/water-safety-and-quality/dwq-guidelines-4/gdwq_4ed_with_third-addenda_chemical-fact-sheets.pdf", note: "Nitrate plus nitrite ratio rule"}
+  - {title: "WHO microbial aspects chapter", url: "https://cdn.who.int/media/docs/default-source/wash-documents/water-safety-and-quality/dwq-guidelines-4/gdwq4-with-add1-chap7.pdf", note: "E. coli criterion and free chlorine residual"}
+  - {title: "Compliance rules in SAMSWater", url: "https://njbsoft.com/2019/10/29/compliance-rules-in-samswater/", note: "How utility software alerts and orders resamples"}

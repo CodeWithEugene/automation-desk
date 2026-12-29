@@ -202,7 +202,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO uptime_events (monitor_id, status, at, detail) VALUES ($1::int, $2, $3::timestamptz, $4) ON CONFLICT (monitor_id, at, status) DO NOTHING RETURNING id::int AS \"eventId\"",
+        "query": "WITH done AS (INSERT INTO uptime_events (monitor_id, status, at, detail) VALUES ($1::int, $2, $3::timestamptz, $4) ON CONFLICT (monitor_id, at, status) DO NOTHING RETURNING id::int AS \"eventId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.monitorId, $json.status, $json.at, $json.detail] }}"
         }
@@ -261,7 +261,8 @@
           "queryReplacement": "={{ [$('Read event').first().json.monitorId] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "d2ad7a7a-51d5-51f6-846e-e52d99efc350",
@@ -308,7 +309,8 @@
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.monitorId] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "83f96876-3ef0-5b16-a59a-ac5f80133206",
@@ -324,6 +326,7 @@
         "query": "SELECT monitor_id AS \"monitorId\", name, status, paged, to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS since\nFROM monitor_state WHERE status <> 'ok' ORDER BY monitor_id"
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "This monitor and every other one that is not fine",
       "notesInFlow": true
     },
@@ -471,7 +474,8 @@
       "onError": "continueRegularOutput",
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "9c652789-d1db-58ff-b49a-8caa4ed20ae4",
@@ -510,7 +514,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE uptime_events SET action = $2, reason = $3 WHERE id = $1::int RETURNING id",
+        "query": "WITH done AS (UPDATE uptime_events SET action = $2, reason = $3 WHERE id = $1::int RETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Save event').first().json.eventId, $json.next ? $json.next.status : $json.route, $json.reason] }}"
         }
@@ -619,12 +623,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO monitor_state AS m (monitor_id, name, status, paged, since) VALUES ($1::int, $2, $3, $4::boolean, $5::timestamptz)\nON CONFLICT (monitor_id) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status, paged = EXCLUDED.paged, since = EXCLUDED.since\nWHERE m.status <> EXCLUDED.status RETURNING monitor_id AS \"monitorId\"",
+        "query": "WITH done AS (INSERT INTO monitor_state AS m (monitor_id, name, status, paged, since) VALUES ($1::int, $2, $3, $4::boolean, $5::timestamptz)\nON CONFLICT (monitor_id) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status, paged = EXCLUDED.paged, since = EXCLUDED.since\nWHERE m.status <> EXCLUDED.status RETURNING monitor_id AS \"monitorId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.monitorId, $('Read event').first().json.name, $('Judge change').first().json.next.status, $('Judge change').first().json.next.paged, $('Judge change').first().json.next.since] }}"
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Only the run that changes the state gets a row back",
       "notesInFlow": true
     },
@@ -682,7 +687,8 @@
         "otherOptions": {
           "includeLinkToWorkflow": false
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "e7ce1c29-be50-5a14-a1c3-578f1cd2c064",
@@ -742,7 +748,8 @@
         "additionalFields": {
           "description": "={{ $('Judge change').first().json.ticket.description }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "a4dcd2b9-334c-5bd5-87cf-f07edc2fbf15",
@@ -804,12 +811,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE monitor_state SET paged = true WHERE monitor_id = $1::int AND status = 'down' AND since = $2::timestamptz AND NOT paged RETURNING monitor_id AS \"monitorId\"",
+        "query": "WITH done AS (UPDATE monitor_state SET paged = true WHERE monitor_id = $1::int AND status = 'down' AND since = $2::timestamptz AND NOT paged RETURNING monitor_id AS \"monitorId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.monitorId, $('Judge change').first().json.next.since] }}"
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Works only if the same outage is still open",
       "notesInFlow": true
     },
@@ -864,7 +872,8 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ event_action: 'trigger', dedup_key: 'uptime-' + $('Read event').first().json.monitorId, payload: { summary: $('Read event').first().json.name + ' is still down after ' + $('Settings').first().json.pageAfterMinutes + ' minutes', source: $('Read event').first().json.name, severity: 'error', timestamp: $('Judge change').first().json.next.since } }) }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "09b5c7ac-ff06-58e7-a5d4-b2fc735738ae",
@@ -886,7 +895,8 @@
         "otherOptions": {
           "includeLinkToWorkflow": false
         }
-      }
+      },
+      "executeOnce": true
     }
   ],
   "connections": {

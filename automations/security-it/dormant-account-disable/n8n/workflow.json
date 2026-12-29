@@ -1,0 +1,1268 @@
+{
+  "name": "Disable accounts that have stopped signing in, with warning and approval",
+  "nodes": [
+    {
+      "id": "77ba1202-6fe8-52d7-b9cd-5d376c902ab8",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Disable accounts that have stopped signing in, with warning and approval\nFinds idle Entra ID users each week, warns them and their manager, disables after a grace period once approved, and refuses to act when the data looks wrong.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Register an app with User.Read.All, AuditLog.Read.All, GroupMember.Read.All, User.EnableDisableAccount.All, User.RevokeSessions.All and Mail.Send. Reading sign-in activity needs Entra ID P1 or P2.\n2. Create the two groups and put break-glass accounts in the exempt one.\n3. Create a Google Sheet with tabs History (userId, userPrincipalName, stage, at) and Exemptions (userPrincipalName, until, reason).\n4. Run once with the Slack approval declined and check the warning list before letting warnings out.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 482
+      }
+    },
+    {
+      "id": "1f14571b-918c-58a3-af59-e730e9d6df96",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Wake up",
+        "width": 700,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "cbe9d0c8-d90d-572f-a503-c30f3262b3da",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read the directory and history",
+        "width": 460,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "658a035f-0c0c-5b11-97e6-977d56c41a41",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "b52b60ac-eb20-5a09-b5da-a9aa7246d819",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Warn",
+        "width": 940,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "7632ac92-f7dc-553e-9f70-ba0b9582ae4a",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Disable",
+        "width": 1660,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "e9f22e9c-000a-53f3-a201-9343e06de5f3",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5030,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Remember and report",
+        "width": 460,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "3d3ba792-81fb-57be-8ad4-a92c5a50daf8",
+      "name": "Every Monday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6769239e-da97-5c4d-8450-61450ee4d9e0",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#it-security\",\n  \"exemptGroupId\": \"GROUP_ID_EXEMPT\",\n  \"privilegedGroupId\": \"GROUP_ID_PRIVILEGED\",\n  \"senderMailbox\": \"it-helpdesk@example.com\",\n  \"memberDays\": 90,\n  \"guestDays\": 60,\n  \"newAccountDays\": 30,\n  \"graceDays\": 14,\n  \"deleteReviewDays\": 90,\n  \"restoreGraceDays\": 60,\n  \"maxDisablePct\": 5,\n  \"maxDisableFloor\": 5,\n  \"minSignInCoverage\": 50,\n  \"servicePrefixes\": [\n    \"svc-\",\n    \"sa-\"\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "63000ef9-dd02-566d-acdc-4ed9b42c78cd",
+      "name": "Start the clock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { now: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "1938a40f-dd8a-59b6-97ea-1df93d34f1d8",
+      "name": "List users",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "url": "https://graph.microsoft.com/v1.0/users",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "$select",
+              "value": "id,userPrincipalName,mail,accountEnabled,userType,onPremisesSyncEnabled,createdDateTime,signInActivity"
+            },
+            {
+              "name": "$top",
+              "value": "500"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "Needs AuditLog.Read.All",
+      "notesInFlow": true
+    },
+    {
+      "id": "0155e95b-616c-5467-a787-3be439b50c88",
+      "name": "List exempt members",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "url": "=https://graph.microsoft.com/v1.0/groups/{{ $('Settings').first().json.exemptGroupId }}/members",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "$select",
+              "value": "id"
+            },
+            {
+              "name": "$top",
+              "value": "999"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "Break-glass and agreed exceptions",
+      "notesInFlow": true
+    },
+    {
+      "id": "9be2e35f-839b-5e22-a4b1-dc8cde17a140",
+      "name": "List privileged members",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        400
+      ],
+      "parameters": {
+        "url": "=https://graph.microsoft.com/v1.0/groups/{{ $('Settings').first().json.privilegedGroupId }}/members",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "$select",
+              "value": "id"
+            },
+            {
+              "name": "$top",
+              "value": "999"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "b1b3825c-8ae0-5041-b288-b1b27034042d",
+      "name": "Read history",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "da356c87-564d-5818-a04e-e9e77de2aaba",
+      "name": "Read exemptions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        800
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Exemptions"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "80e0482b-bcfc-5420-be32-4bec7ace56c5",
+      "name": "Wait for everything",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "e31425d7-fdc8-52de-bbd5-a842f06d9a4e",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst whole = (name) => {\n  const page = $(name).first().json;\n  if (!Array.isArray(page.value) || page['@odata.nextLink']) throw new Error(`${name}: missing or incomplete, add paging before trusting it`);\n  return page.value;\n};\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);\nreturn [{ json: {\n  now: $('Start the clock').first().json.now,\n  users: whole('List users').map((u) => ({ id: u.id, upn: u.userPrincipalName, mail: u.mail ?? '', enabled: u.accountEnabled === true, guest: u.userType === 'Guest', synced: u.onPremisesSyncEnabled === true, created: u.createdDateTime,\n    lastSuccess: u.signInActivity?.lastSuccessfulSignInDateTime ?? '', lastInteractive: u.signInActivity?.lastSignInDateTime ?? '', lastNonInteractive: u.signInActivity?.lastNonInteractiveSignInDateTime ?? '' })),\n  exemptIds: whole('List exempt members').map((m) => m.id),\n  privilegedIds: whole('List privileged members').map((m) => m.id),\n  exemptions: rows('Read exemptions', 'userPrincipalName').map((e) => ({ userPrincipalName: e.userPrincipalName, until: e.until })),\n  log: rows('Read history', 'userId').map((h) => ({ userId: h.userId, stage: h.stage, at: h.at })),\n  settings: { memberDays: s.memberDays, guestDays: s.guestDays, newAccountDays: s.newAccountDays, graceDays: s.graceDays, deleteReviewDays: s.deleteReviewDays, restoreGraceDays: s.restoreGraceDays, maxDisablePct: s.maxDisablePct, maxDisableFloor: s.maxDisableFloor, minSignInCoverage: s.minSignInCoverage, servicePrefixes: s.servicePrefixes },\n} }];"
+      }
+    },
+    {
+      "id": "0ca6b58c-ac2e-5cfa-9e0c-4e84c9480997",
+      "name": "Sort the accounts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst lower = (s) => String(s ?? '').toLowerCase();\nconst DAY = 86400000;\nconst order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);\nconst days = (from, to) => Math.floor((Date.parse(to) - Date.parse(from)) / DAY);\nconst date = (t) => new Date(t).toISOString().slice(0, 10);\n\n// A successful sign-in if Graph has one, else any recorded attempt, else the day the account was made.\nfunction lastSeen(u) {\n  const attempts = [u.lastNonInteractive, u.lastInteractive].filter(Boolean).sort();\n  return u.lastSuccess || attempts.at(-1) || u.created;\n}\n\nmodule.exports = function run(data) {\n  const { now, users, exemptIds, privilegedIds, exemptions, log, settings } = data;\n  const out = { stop: '', warn: [], disable: [], records: [], report: '', approvalText: '', summary: '' };\n  const enabled = users.filter((u) => u.enabled);\n  const settled = enabled.filter((u) => days(u.created, now) >= settings.newAccountDays);\n  const covered = settled.filter((u) => u.lastSuccess || u.lastInteractive || u.lastNonInteractive).length;\n  // Missing sign-in data looks exactly like everybody being dormant.\n  if (!settled.length || covered * 100 < settled.length * settings.minSignInCoverage) {\n    const stop = `Sign-in data covers ${covered} of ${settled.length} accounts, under ${settings.minSignInCoverage}%. Nothing was changed. Check the licence and the AuditLog.Read.All permission.`;\n    return { ...out, stop, summary: stop };\n  }\n\n  const latest = new Map();\n  for (const entry of [...log].sort((a, b) => order(a.at, b.at))) latest.set(entry.userId, entry);\n  const notes = [];\n  const record = (u, stage) => out.records.push({ userId: u.id, userPrincipalName: u.upn, stage, at: now });\n  for (const u of [...users].sort((a, b) => order(a.upn, b.upn))) {\n    const last = latest.get(u.id);\n    const stage = last?.stage;\n    if (!u.enabled) {\n      if (stage === 'disabled' && days(last.at, now) >= settings.deleteReviewDays) {\n        record(u, 'flagged');\n        notes.push(`Review for deletion: ${u.upn}, disabled ${days(last.at, now)} days ago.`);\n      }\n      continue;\n    }\n    if (stage === 'disabled' || stage === 'flagged') {\n      record(u, 'restored');\n      notes.push(`Re-enabled by someone: ${u.upn}. Left alone for ${settings.restoreGraceDays} days.`);\n      continue;\n    }\n    if (stage === 'restored' && days(last.at, now) < settings.restoreGraceDays) continue;\n    const exempt = exemptIds.includes(u.id)\n      || exemptions.some((e) => lower(e.userPrincipalName) === lower(u.upn) && e.until >= date(now))\n      || settings.servicePrefixes.some((p) => lower(u.upn).startsWith(p));\n    if (exempt) continue;\n    const idle = days(lastSeen(u), now);\n    const limit = u.guest ? settings.guestDays : settings.memberDays;\n    if (idle < limit) {\n      if (stage === 'warned') record(u, 'active');\n      continue;\n    }\n    if (privilegedIds.includes(u.id)) notes.push(`Privileged and idle ${idle} days, not touched: ${u.upn}.`);\n    else if (u.synced) notes.push(`Idle ${idle} days but synced from on-premises, disable it there: ${u.upn}.`);\n    else if (stage !== 'warned') {\n      const disableOn = date(Date.parse(now) + settings.graceDays * DAY);\n      out.warn.push({ id: u.id, userPrincipalName: u.upn, mail: u.mail || u.upn, idle,\n        text: `The account ${u.upn} has not been used for ${idle} days. Sign in before ${disableOn} to keep it. After that it is disabled, not deleted, and IT can turn it back on.` });\n    } else if (days(last.at, now) >= settings.graceDays) out.disable.push({ id: u.id, userPrincipalName: u.upn, idle });\n  }\n\n  // A large batch is more likely a data fault than a sudden wave of dormancy.\n  const count = out.disable.length;\n  if (count > settings.maxDisableFloor && count * 100 > enabled.length * settings.maxDisablePct) {\n    notes.push(`Held: ${count} of ${enabled.length} enabled accounts would be disabled, over ${settings.maxDisablePct}%. None were. Check the data, then raise the limit for one run if it is right.`);\n    out.disable = [];\n  }\n  if (out.disable.length) {\n    out.approvalText = [`Disable ${out.disable.length} account(s) warned at least ${settings.graceDays} days ago and still unused?`, ...out.disable.map((d) => `- ${d.userPrincipalName} (idle ${d.idle} days)`)].join('\\n');\n  }\n  out.report = notes.join('\\n');\n  out.summary = `${enabled.length} enabled account(s): ${out.warn.length} to warn, ${out.disable.length} to disable, ${notes.length} note(s).`;\n  return out;\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "ae7b1e7f-0cc1-5c1f-a2ea-86b183450e78",
+      "name": "Data usable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0c0aa9fe-c0e0-5cd8-9966-88dc59f4ad4c",
+              "leftValue": "={{ $json.stop === '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "76465e0e-9087-504a-8e8a-abab345cbf9d",
+      "name": "Say why nothing happened",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.stop }}"
+      }
+    },
+    {
+      "id": "7ade9dfa-7b53-5854-8ad7-fcf378d45366",
+      "name": "One per warning",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "warn",
+        "options": {}
+      }
+    },
+    {
+      "id": "bfdea7ed-1863-5f0b-8d34-184cb7feec1e",
+      "name": "Look up their manager",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $json.id }}/manager?$select=mail",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOAuth2Api",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "No manager is not an error",
+      "notesInFlow": true
+    },
+    {
+      "id": "21cd713b-3b8b-5b39-9886-34de13837c2a",
+      "name": "Send the warning",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $('Settings').first().json.senderMailbox }}/sendMail",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: { subject: 'Your account will be disabled unless you sign in', body: { contentType: 'Text', content: $('One per warning').item.json.text }, toRecipients: [{ emailAddress: { address: $('One per warning').item.json.mail } }], ccRecipients: $json.mail ? [{ emailAddress: { address: $json.mail } }] : [] }, saveToSentItems: true }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f0e08de4-1cd7-5404-972a-4ae29dc97aaa",
+      "name": "Record warning",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "userId": "={{ $('One per warning').item.json.id }}",
+            "userPrincipalName": "={{ $('One per warning').item.json.userPrincipalName }}",
+            "stage": "warned",
+            "at": "={{ $('Start the clock').first().json.now }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "8f5a6f06-561f-5b71-99ee-f58317697e48",
+      "name": "Anything to disable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c00571d5-7e25-56f4-807c-f8ca843a61bc",
+              "leftValue": "={{ $json.disable.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "94e62f27-a96a-5985-9628-887a6cf7c6ec",
+      "name": "Ask to disable",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.approvalText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "c377ea8b-5ecb-5fb8-9695-b7e5ca938a83",
+      "name": "Disable approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "34cb6996-3c12-51d2-8409-224314c9483d",
+              "leftValue": "={{ $json.data.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b36b2783-c45f-5be9-b2d6-22a3bd701b2d",
+      "name": "List approved accounts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Sort the accounts').first().json.disable.map((d) => ({ json: d }));"
+      }
+    },
+    {
+      "id": "ced70c56-d6fa-560e-af2c-d6b433b7f917",
+      "name": "Disable the account",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $json.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ accountEnabled: false }) }}",
+        "options": {}
+      },
+      "notes": "Reversible; nothing is deleted",
+      "notesInFlow": true
+    },
+    {
+      "id": "b9212a1a-d1c5-591b-ab0a-638be988e2c3",
+      "name": "End their sessions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $('List approved accounts').item.json.id }}/revokeSignInSessions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "df4236f3-9f81-549c-90df-e73858bab8fa",
+      "name": "Record disable",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "userId": "={{ $('List approved accounts').item.json.id }}",
+            "userPrincipalName": "={{ $('List approved accounts').item.json.userPrincipalName }}",
+            "stage": "disabled",
+            "at": "={{ $('Start the clock').first().json.now }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "a6d0b586-2034-55ed-adaf-d0d152876a91",
+      "name": "Note the refusal",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "Disable request declined. The accounts stay enabled and will be asked about again next week."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "a10653e7-3cc5-5dfb-a8ec-8ab390e8911a",
+      "name": "One per state change",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "records",
+        "options": {}
+      }
+    },
+    {
+      "id": "181b4ba9-acb8-5041-9451-96df678d9c8c",
+      "name": "Record state",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "331bc54d-18c5-598a-845d-822f04b57875",
+      "name": "Anything to tell IT?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5100,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9b904780-f7f4-5578-b861-3cebac173df8",
+              "leftValue": "={{ $json.report !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2fd20912-4488-5fb8-b3b7-51a921035a97",
+      "name": "Report to IT",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5340,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.summary + '\\n' + $json.report }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Start the clock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start the clock": {
+      "main": [
+        [
+          {
+            "node": "List users",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List exempt members",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List privileged members",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read history",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read exemptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List users": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List exempt members": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "List privileged members": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read history": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read exemptions": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for everything": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Sort the accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sort the accounts": {
+      "main": [
+        [
+          {
+            "node": "Data usable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data usable?": {
+      "main": [
+        [
+          {
+            "node": "One per warning",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to disable?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per state change",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to tell IT?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say why nothing happened",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per warning": {
+      "main": [
+        [
+          {
+            "node": "Look up their manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up their manager": {
+      "main": [
+        [
+          {
+            "node": "Send the warning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send the warning": {
+      "main": [
+        [
+          {
+            "node": "Record warning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to disable?": {
+      "main": [
+        [
+          {
+            "node": "Ask to disable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to disable": {
+      "main": [
+        [
+          {
+            "node": "Disable approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disable approved?": {
+      "main": [
+        [
+          {
+            "node": "List approved accounts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Note the refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List approved accounts": {
+      "main": [
+        [
+          {
+            "node": "Disable the account",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disable the account": {
+      "main": [
+        [
+          {
+            "node": "End their sessions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "End their sessions": {
+      "main": [
+        [
+          {
+            "node": "Record disable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per state change": {
+      "main": [
+        [
+          {
+            "node": "Record state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to tell IT?": {
+      "main": [
+        [
+          {
+            "node": "Report to IT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every Monday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "List users": [
+      {
+        "json": {
+          "value": [
+            {
+              "id": "ama",
+              "userPrincipalName": "ama@example.com",
+              "mail": "ama@example.com",
+              "accountEnabled": true,
+              "userType": "Member",
+              "createdDateTime": "2024-10-19T08:00:00.000Z",
+              "signInActivity": {
+                "lastSuccessfulSignInDateTime": "2026-12-26T08:00:00.000Z"
+              }
+            },
+            {
+              "id": "kofi",
+              "userPrincipalName": "kofi@example.com",
+              "mail": "kofi@example.com",
+              "accountEnabled": true,
+              "userType": "Member",
+              "createdDateTime": "2024-10-19T08:00:00.000Z",
+              "signInActivity": {
+                "lastSuccessfulSignInDateTime": "2026-08-30T08:00:00.000Z"
+              }
+            },
+            {
+              "id": "esi",
+              "userPrincipalName": "esi@example.com",
+              "mail": "esi@example.com",
+              "accountEnabled": true,
+              "userType": "Member",
+              "createdDateTime": "2024-10-19T08:00:00.000Z",
+              "signInActivity": {
+                "lastSuccessfulSignInDateTime": "2026-09-19T08:00:00.000Z"
+              }
+            },
+            {
+              "id": "old",
+              "userPrincipalName": "old@example.com",
+              "mail": "old@example.com",
+              "accountEnabled": false,
+              "userType": "Member",
+              "createdDateTime": "2024-10-19T08:00:00.000Z",
+              "signInActivity": {
+                "lastSuccessfulSignInDateTime": "2026-06-11T08:00:00.000Z"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "List exempt members": [
+      {
+        "json": {
+          "value": []
+        }
+      }
+    ],
+    "List privileged members": [
+      {
+        "json": {
+          "value": []
+        }
+      }
+    ],
+    "Read history": [
+      {
+        "json": {
+          "userId": "esi",
+          "userPrincipalName": "esi@example.com",
+          "stage": "warned",
+          "at": "2026-12-14T08:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "userId": "old",
+          "userPrincipalName": "old@example.com",
+          "stage": "disabled",
+          "at": "2026-09-19T08:00:00.000Z"
+        }
+      }
+    ],
+    "Read exemptions": [],
+    "Say why nothing happened": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Look up their manager": [
+      {
+        "json": {
+          "mail": "lead@example.com"
+        }
+      }
+    ],
+    "Send the warning": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record warning": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to disable": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Disable the account": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "End their sessions": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record disable": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note the refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record state": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report to IT": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

@@ -223,6 +223,7 @@ A swapped digit, two missed callbacks and a forged one.
 4. Connect the Daraja consumer key and secret as Basic Auth, and QuickBooks Online as OAuth2 with the accounting scope.
 5. Put the paybill, the QuickBooks company address, the ID of your M-PESA bank account and the Slack channel in Settings. In Python and Rust, MATCH_RULES holds the rules as JSON.
 6. Print "Account number: your invoice number" on every invoice. It is the cheapest improvement you can make.
+7. Check the Pull Transactions query in the sandbox. This flow sends POST, but a public copy of Safaricom's page also says GET. Safaricom does not publish the page size there, so if more payments can arrive in 48 hours than one answer returns, set pageSize to that number and check the portal when warned.
 
 ### n8n
 
@@ -318,7 +319,7 @@ Run `python3 automations/_shared/tools/serve.py` and call `POST /run/mpesa-payme
 
 **Security and privacy.** The confirmation address cannot be authenticated, so a callback is treated as a hint and M-PESA's list as proof. Phone numbers are read from M-PESA for matching and are not stored. Payer names are stored, so set a retention period that fits the Data Protection Act.
 
-**Limits.** Reversals after booking are not detected. Two payments for one invoice within the same minute can run side by side, so limit the workflow to one execution at a time. In Python and Rust an open question has no time limit. A rerun with --approve or --reject handles every payment that was asked about, using the balances at that moment. One currency only.
+**Limits.** Reversals after booking are not detected. Two payments for one invoice within the same minute can run side by side, so limit the workflow to one execution at a time. In Python and Rust an open question has no time limit. A rerun with --approve or --reject handles every payment that was asked about, using the balances at that moment. One currency only. Only the first page of Pull Transactions is read (OffSetValue 0).
 
 ## Measure it
 

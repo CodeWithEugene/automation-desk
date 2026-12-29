@@ -1,0 +1,1427 @@
+{
+  "name": "Cluster new tickets into known issues",
+  "nodes": [
+    {
+      "id": "9788fb3c-6787-5df8-8a3a-abe1a82e7b3b",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Cluster new tickets into known issues\nEvery 15 minutes, matches fresh tickets to open problem tickets, spots new groups of the same complaint, and links them after a lead approves.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet tab named Clusters (kind, ids, size, at).\n2. Connect Zendesk and Slack and set the three channels.\n3. Watch the doubtful matches for a week and adjust strongMatch and weakMatch.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 429
+      }
+    },
+    {
+      "id": "aac0dd2d-02b2-5a62-9d96-a82d498b1b62",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Collect",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "26fe8a39-a0d7-5039-b390-1873778243a1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Decide",
+        "width": 220,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "41efe96f-99ca-5882-9713-250fcecc7508",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Link to known problems",
+        "width": 1660,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "44ea399b-2f8a-5b3c-89a8-400b5b8d1838",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Surges and doubtful matches",
+        "width": 700,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "4ecd7b12-96eb-5322-81e5-eaedb2cc504f",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Propose a new problem",
+        "width": 1180,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "8c5d23b9-6a72-53a1-b9f2-90dd6a595b95",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5510,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Open it",
+        "width": 940,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "f7e527b5-ba36-5c3f-9b21-8dc099a59703",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eb665b82-2d3a-5f2b-9d03-0ccecf2b0cf2",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"zendeskUrl\": \"https://example.zendesk.com\",\n  \"supportChannel\": \"#support\",\n  \"leadChannel\": \"#support-leads\",\n  \"oncallChannel\": \"#on-call\",\n  \"windowHours\": 6,\n  \"strongMatch\": 0.5,\n  \"weakMatch\": 0.3,\n  \"sameIssue\": 0.4,\n  \"minRequesters\": 4,\n  \"majorRequesters\": 10,\n  \"surgePerHour\": 5,\n  \"surgeQuietHours\": 4,\n  \"askAgainHours\": 24\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "b6211fd6-0477-5233-81fe-0188a1108f96",
+      "name": "Read open problems",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.zendeskUrl }}/api/v2/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "type:ticket ticket_type:problem status<solved"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "dc04ea9b-d3dd-5956-a7be-7a6bd16088b6",
+      "name": "Read recent tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=type:ticket status<solved created>{{ new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.windowHours * 3600000).toISOString().slice(0, 19) }}Z"
+            },
+            {
+              "name": "sort_by",
+              "value": "created_at"
+            },
+            {
+              "name": "sort_order",
+              "value": "desc"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "1cf9f19a-c1f7-5047-9365-a0b722583e88",
+      "name": "Read earlier questions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clusters"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "425489e8-768f-546d-bc99-a2a49181b868",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst slim = (t) => ({ id: t.id, subject: t.subject ?? '', description: String(t.description ?? '').slice(0, 2000) });\nreturn [{ json: {\n  now: new Date().toISOString(),\n  tickets: $('Read recent tickets').first().json.results.map((t) => ({ ...slim(t), requesterId: t.requester_id, createdAt: t.created_at, type: t.type ?? null, problemId: t.problem_id ?? null })),\n  problems: $('Read open problems').first().json.results.map(slim),\n  memory: $('Read earlier questions').all().map((i) => i.json).filter((m) => m.kind).map((m) => ({ kind: m.kind, ids: String(m.ids).split(' ').map(Number), size: m.size, at: m.at })),\n  settings: { windowHours: s.windowHours, strongMatch: s.strongMatch, weakMatch: s.weakMatch, sameIssue: s.sameIssue, minRequesters: s.minRequesters, majorRequesters: s.majorRequesters, surgePerHour: s.surgePerHour, surgeQuietHours: s.surgeQuietHours, askAgainHours: s.askAgainHours },\n} }];"
+      }
+    },
+    {
+      "id": "441faab7-e5ef-5b4d-96e6-4d6cfb0c905e",
+      "name": "Match and group",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst STOP = new Set('the and for that this with you your are was not but have has had from they them can cannot our out get got when what all any been just hello please thanks thank team help issue problem since today there their its will would could about after before into also still very some more'.split(' '));\nconst HOUR = 3_600_000;\n\nconst tokens = (t) => new Set(`${t.subject} ${t.description}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOP.has(w)));\n// Shared words as a share of the shorter text. Under 3 shared words is chance.\nfunction similarity(a, b) {\n  const shared = [...a].filter((w) => b.has(w)).length;\n  return shared < 3 ? 0 : shared / Math.min(a.size, b.size);\n}\n\nmodule.exports = function run({ now, tickets, problems, memory, settings }) {\n  const age = (t) => (Date.parse(now) - Date.parse(t)) / HOUR;\n  const within = (kind, hours) => memory.filter((m) => m.kind === kind && age(m.at) < hours);\n  const idsIn = (rows) => new Set(rows.flatMap((m) => m.ids));\n  const loose = tickets.filter((t) => t.type !== 'problem' && t.type !== 'incident' && !t.problemId && age(t.createdAt) <= settings.windowHours)\n    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id - b.id));\n  const known = problems.map((p) => ({ id: p.id, subject: p.subject, words: tokens(p) }));\n\n  const strong = [], weak = [], unknown = [];\n  for (const t of loose) {\n    const words = tokens(t);\n    let best = null;\n    for (const p of known) {\n      const score = similarity(words, p.words);\n      if (score > 0 && (!best || score > best.score)) best = { p, score };\n    }\n    if (best && best.score >= settings.strongMatch) strong.push({ t, p: best.p });\n    else if (best && best.score >= settings.weakMatch) weak.push({ t, p: best.p });\n    else unknown.push({ t, words });\n  }\n\n  const asked = idsIn(within('link', settings.askAgainHours));\n  const groups = known.map((p) => ({ p, list: strong.filter((m) => m.p.id === p.id).map((m) => m.t) }))\n    .map((g) => ({ ...g, fresh: g.list.filter((t) => !asked.has(t.id)) }))\n    .filter((g) => g.fresh.length).sort((a, b) => b.fresh.length - a.fresh.length || a.p.id - b.p.id);\n  // One question per run keeps each approval readable. The next run takes the next group.\n  const link = groups.length ? { problemId: groups[0].p.id, subject: groups[0].p.subject, ids: groups[0].fresh.map((t) => t.id) } : null;\n\n  const surged = idsIn(within('surge', settings.surgeQuietHours));\n  const surges = known.map((p) => ({ p, list: strong.filter((m) => m.p.id === p.id && age(m.t.createdAt) <= 1).map((m) => m.t) }))\n    .filter((g) => g.list.length >= settings.surgePerHour && !g.list.some((t) => surged.has(t.id)))\n    .map((g) => ({ problemId: g.p.id, ids: g.list.map((t) => t.id), text: `${g.list.length} new tickets in the last hour match known problem ${g.p.id} \"${g.p.subject}\".` }));\n\n  const suggested = idsIn(within('suggest', settings.askAgainHours));\n  const maybe = weak.filter((m) => !suggested.has(m.t.id));\n  const suggestions = maybe.length ? { ids: maybe.map((m) => m.t.id), text: `Possible matches, check by hand:\\n${maybe.map((m) => `- ticket ${m.t.id} \"${m.t.subject}\" may belong to problem ${m.p.id}`).join('\\n')}` } : null;\n\n  // Every ticket is compared with the first one of a group, so a group cannot drift from one topic to another.\n  const clusters = [];\n  for (const u of unknown) {\n    const home = clusters.find((c) => similarity(u.words, c.words) >= settings.sameIssue);\n    if (home) home.list.push(u.t);\n    else clusters.push({ words: u.words, list: [u.t] });\n  }\n  const declined = within('new', settings.askAgainHours);\n  const ready = clusters.map((c) => ({ ...c, people: new Set(c.list.map((t) => t.requesterId)).size }))\n    .filter((c) => c.people >= settings.minRequesters)\n    // A group that was already put to a person comes back only when it is half as big again.\n    .filter((c) => !declined.some((m) => c.list.some((t) => m.ids.includes(t.id)) && c.list.length < m.size * 1.5))\n    .sort((a, b) => b.people - a.people || a.list[0].id - b.list[0].id);\n  let cluster = null;\n  if (ready.length) {\n    const c = ready[0];\n    const counts = new Map();\n    for (const t of c.list) for (const w of tokens(t)) counts.set(w, (counts.get(w) ?? 0) + 1);\n    const top = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 5).map(([w]) => w);\n    const examples = c.list.slice(0, 5).map((t) => `- ${t.id}: ${t.subject}`).join('\\n');\n    cluster = {\n      ids: c.list.map((t) => t.id), size: c.list.length, people: c.people, major: c.people >= settings.majorRequesters,\n      subject: `${c.list.length} reports: ${c.list[0].subject}`,\n      body: `${c.people} customers reported this since ${c.list[0].createdAt}. Common words: ${top.join(', ')}.\\n${examples}`,\n    };\n  }\n  return { link, surges, suggestions, cluster, counts: { looked: loose.length, strong: strong.length, weak: weak.length, unknown: unknown.length } };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "b97aa49c-8b9f-5482-a65f-43ecffed1a6a",
+      "name": "Matches a known problem?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6f203f99-0b24-5355-9796-749cbfcab639",
+              "leftValue": "={{ Boolean($json.link) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bc14145a-de87-5da0-a723-b6e8a93c59fa",
+      "name": "Remember link question",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clusters"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "kind": "link",
+            "ids": "={{ $json.link.ids.join(' ') }}",
+            "size": "={{ $json.link.ids.length }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "2460e193-f6bd-5f20-8e31-9c456612a991",
+      "name": "Ask to link them",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "message": "=Link {{ $('Match and group').first().json.link.ids.length }} ticket(s) to problem {{ $('Match and group').first().json.link.problemId }} \"{{ $('Match and group').first().json.link.subject }}\"? Tickets: {{ $('Match and group').first().json.link.ids.join(', ') }}. Solving the problem later solves them too.",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "8f72b69e-43c5-5be2-bf90-994720ca4841",
+      "name": "Link approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6943970d-8521-5063-8c20-b8d27aff1088",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fe41b0fc-7a8f-5306-9fbf-8db9cee33fde",
+      "name": "Link to the problem",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/update_many?ids={{ $('Match and group').first().json.link.ids.join(',') }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { type: 'incident', problem_id: $('Match and group').first().json.link.problemId, additional_tags: ['known-issue'] } }) }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "9261d957-814d-50a9-aa20-c9b0a5b63d0b",
+      "name": "Confirm the link job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/job_statuses/{{ $json.job_status.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "75aeb382-8ee7-55ea-b176-f479bf95ebb7",
+      "name": "Report the link",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.supportChannel }}"
+        },
+        "text": "=Linking {{ $('Match and group').first().json.link.ids.length }} ticket(s) to problem {{ $('Match and group').first().json.link.problemId }}: job {{ $json.job_status.status }}."
+      }
+    },
+    {
+      "id": "7c7f9f7d-4d3d-5255-a69d-d9fa728eef79",
+      "name": "One per surge",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "surges",
+        "options": {}
+      }
+    },
+    {
+      "id": "02cf1a5f-9f6a-5ccd-b2bf-ec12f12cc9be",
+      "name": "Page the on-call channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.oncallChannel }}"
+        },
+        "text": "=:rotating_light: {{ $json.text }}"
+      }
+    },
+    {
+      "id": "94dad607-4ba3-5691-9297-cba266e92915",
+      "name": "Remember surge",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clusters"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "kind": "surge",
+            "ids": "={{ $('One per surge').item.json.ids.join(' ') }}",
+            "size": "={{ $('One per surge').item.json.ids.length }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "41bc529f-2903-587c-a8c1-ad1443ee8168",
+      "name": "Doubtful matches?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6078a93a-327a-5e52-8eb3-56e4f38bd59b",
+              "leftValue": "={{ Boolean($json.suggestions) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7cc42ef9-9cee-595f-8b7f-efd050f9747c",
+      "name": "List doubtful matches",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.supportChannel }}"
+        },
+        "text": "={{ $json.suggestions.text }}"
+      }
+    },
+    {
+      "id": "74013ebb-4e32-5f57-860a-bbf1827f6e01",
+      "name": "Remember suggestions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4020,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clusters"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "kind": "suggest",
+            "ids": "={{ $('Match and group').first().json.suggestions.ids.join(' ') }}",
+            "size": "={{ $('Match and group').first().json.suggestions.ids.length }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "a6141305-125f-5cf5-b3c8-ad41334a4f12",
+      "name": "New cluster?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ef006bd4-1c9d-5ed4-9402-39b6e5af5b61",
+              "leftValue": "={{ Boolean($json.cluster) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3275e515-8735-5c56-ac60-9054db6a021d",
+      "name": "Remember cluster question",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clusters"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "kind": "new",
+            "ids": "={{ $json.cluster.ids.join(' ') }}",
+            "size": "={{ $json.cluster.size }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "bc05556d-7cdd-5e3b-ac25-ffa1aa2e82c9",
+      "name": "Major outage?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "63bf80e1-e90d-5d63-a628-d337f674f25f",
+              "leftValue": "={{ $('Match and group').first().json.cluster.major }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b0b0bd54-3f4c-5388-a69e-bbcd3150698d",
+      "name": "Warn on-call now",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.oncallChannel }}"
+        },
+        "text": "=:rotating_light: Possible outage: {{ $('Match and group').first().json.cluster.subject }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "1bc9bc09-635a-5c8f-bc8d-2e7a39a9e7a5",
+      "name": "Ask to open a problem",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "message": "={{ $('Match and group').first().json.cluster.subject }}\n{{ $('Match and group').first().json.cluster.body }}\n\nOpen a problem ticket and link these?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "010147e3-c932-5fb3-b32f-584b72a2ac7a",
+      "name": "Problem approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "883b39e5-73d7-5869-89a4-a4fd03feec37",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ba0221a4-7dcf-5683-9519-53581df5f588",
+      "name": "Create problem ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { subject: $('Match and group').first().json.cluster.subject, type: 'problem', priority: $('Match and group').first().json.cluster.major ? 'urgent' : 'high', tags: ['known-issue'], comment: { public: false, body: $('Match and group').first().json.cluster.body } } }) }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "3cbdd310-4612-55d2-843d-cd07d4edd46b",
+      "name": "Link the cluster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/update_many?ids={{ $('Match and group').first().json.cluster.ids.join(',') }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { type: 'incident', problem_id: $json.ticket.id, additional_tags: ['known-issue'] } }) }}"
+      }
+    },
+    {
+      "id": "89c30b01-e34d-5e3f-a632-6aaf6f4826e6",
+      "name": "Tell the support team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.supportChannel }}"
+        },
+        "text": "=Known issue opened as problem {{ $('Create problem ticket').first().json.ticket.id }}: {{ $('Match and group').first().json.cluster.subject }}. Link new reports to it."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "d9100465-35b4-5f1a-8d28-a008dfec6dd5",
+      "name": "Note the refusal",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5820,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "text": "=Not opened: {{ $('Match and group').first().json.cluster.subject }}. This group is asked about again only if it grows by half."
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read open problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open problems": {
+      "main": [
+        [
+          {
+            "node": "Read recent tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recent tickets": {
+      "main": [
+        [
+          {
+            "node": "Read earlier questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier questions": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Match and group",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match and group": {
+      "main": [
+        [
+          {
+            "node": "Matches a known problem?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One per surge",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Doubtful matches?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New cluster?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Matches a known problem?": {
+      "main": [
+        [
+          {
+            "node": "Remember link question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember link question": {
+      "main": [
+        [
+          {
+            "node": "Ask to link them",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to link them": {
+      "main": [
+        [
+          {
+            "node": "Link approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link approved?": {
+      "main": [
+        [
+          {
+            "node": "Link to the problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link to the problem": {
+      "main": [
+        [
+          {
+            "node": "Confirm the link job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the link job": {
+      "main": [
+        [
+          {
+            "node": "Report the link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per surge": {
+      "main": [
+        [
+          {
+            "node": "Page the on-call channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page the on-call channel": {
+      "main": [
+        [
+          {
+            "node": "Remember surge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Doubtful matches?": {
+      "main": [
+        [
+          {
+            "node": "List doubtful matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List doubtful matches": {
+      "main": [
+        [
+          {
+            "node": "Remember suggestions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New cluster?": {
+      "main": [
+        [
+          {
+            "node": "Remember cluster question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember cluster question": {
+      "main": [
+        [
+          {
+            "node": "Major outage?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Major outage?": {
+      "main": [
+        [
+          {
+            "node": "Warn on-call now",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask to open a problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warn on-call now": {
+      "main": [
+        [
+          {
+            "node": "Ask to open a problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to open a problem": {
+      "main": [
+        [
+          {
+            "node": "Problem approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Problem approved?": {
+      "main": [
+        [
+          {
+            "node": "Create problem ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Note the refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create problem ticket": {
+      "main": [
+        [
+          {
+            "node": "Link the cluster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link the cluster": {
+      "main": [
+        [
+          {
+            "node": "Tell the support team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every 15 minutes": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read open problems": [
+      {
+        "json": {
+          "results": [
+            {
+              "id": 50,
+              "subject": "Invoice PDF download fails",
+              "description": "error"
+            },
+            {
+              "id": 52,
+              "subject": "Shipping label printer",
+              "description": "alpha bravo charlie delta echo foxtrot golf"
+            }
+          ]
+        }
+      }
+    ],
+    "Read recent tickets": [
+      {
+        "json": {
+          "results": [
+            {
+              "id": 1,
+              "subject": "Invoice PDF download",
+              "description": "broken on laptop",
+              "requester_id": 1001,
+              "created_at": "2026-12-29T11:39:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 2,
+              "subject": "Invoice PDF download",
+              "description": "broken on laptop",
+              "requester_id": 1002,
+              "created_at": "2026-12-29T11:38:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 3,
+              "subject": "Invoice PDF download",
+              "description": "broken on laptop",
+              "requester_id": 1003,
+              "created_at": "2026-12-29T11:37:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 4,
+              "subject": "Invoice PDF download",
+              "description": "broken on laptop",
+              "requester_id": 1004,
+              "created_at": "2026-12-29T11:36:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 5,
+              "subject": "Invoice PDF download",
+              "description": "broken on laptop",
+              "requester_id": 1005,
+              "created_at": "2026-12-29T11:35:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 6,
+              "subject": "Shipping label printer",
+              "description": "kilo lima mike november oscar papa quebec",
+              "requester_id": 1006,
+              "created_at": "2026-12-29T11:30:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 14,
+              "subject": "Login page shows blank screen",
+              "description": "browser spinner",
+              "requester_id": 1014,
+              "created_at": "2026-12-29T08:54:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 13,
+              "subject": "Login page shows blank screen",
+              "description": "browser spinner",
+              "requester_id": 1013,
+              "created_at": "2026-12-29T08:53:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 12,
+              "subject": "Login page shows blank screen",
+              "description": "browser spinner",
+              "requester_id": 1012,
+              "created_at": "2026-12-29T08:52:00Z",
+              "type": null,
+              "problem_id": null
+            },
+            {
+              "id": 11,
+              "subject": "Login page shows blank screen",
+              "description": "browser spinner",
+              "requester_id": 1011,
+              "created_at": "2026-12-29T08:51:00Z",
+              "type": null,
+              "problem_id": null
+            }
+          ],
+          "count": 10
+        }
+      }
+    ],
+    "Read earlier questions": [],
+    "Remember link question": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to link them": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Link to the problem": [
+      {
+        "json": {
+          "job_status": {
+            "id": "job1",
+            "status": "queued"
+          }
+        }
+      }
+    ],
+    "Confirm the link job": [
+      {
+        "json": {
+          "job_status": {
+            "id": "job1",
+            "status": "completed"
+          }
+        }
+      }
+    ],
+    "Report the link": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page the on-call channel": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remember surge": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "List doubtful matches": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remember suggestions": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remember cluster question": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Warn on-call now": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to open a problem": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Create problem ticket": [
+      {
+        "json": {
+          "ticket": {
+            "id": 9001
+          }
+        }
+      }
+    ],
+    "Link the cluster": [
+      {
+        "json": {
+          "job_status": {
+            "id": "job2",
+            "status": "queued"
+          }
+        }
+      }
+    ],
+    "Tell the support team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note the refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

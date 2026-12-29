@@ -1,0 +1,69 @@
+title: Stale feature flag cleanup
+summary: "Each week, sorts temporary LaunchDarkly flags into those to remove from code, those safe to archive and those to look into, opens issues and archives only after approval."
+effort: M
+tags: [feature-flags, launchdarkly, technical-debt, github]
+problem: >
+  Temporary flags outlive their release. The dead branch stays in the code, readers cannot tell which path runs, and someone later
+  flips a forgotten flag. Archiving from the dashboard alone is risky, because an archived flag disappears for any code still asking for it.
+who: [Engineering leads, Platform teams, Release managers]
+bottlenecks:
+  - {before: Someone audits the flag list by hand once in a while, after: Every flag is judged weekly against status and code references}
+  - {before: Nobody owns the removal, after: An issue goes to the maintainer with the files affected}
+  - {before: A flag is archived while code still reads it, after: "Archiving needs no references, no recent requests, an approval and a fresh status check"}
+trigger: {type: schedule, detail: Mondays at 07:00.}
+inputs:
+  - {name: flags, type: array, source: LaunchDarkly flags, required: true, notes: "Key, temporary, tags, created, maintainer, production on and last change"}
+  - {name: statuses, type: "array of {key, status, lastRequested}", source: LaunchDarkly flag statuses, required: true}
+  - {name: refs, type: "array of {key, files, repos}", source: LaunchDarkly code reference statistics, required: true}
+  - {name: scanned, type: boolean, source: "Code references", required: true, notes: False when no reference data exists}
+  - {name: tracked, type: array of keys, source: GitHub issues labelled flag-cleanup, required: false}
+  - {name: exceptions, type: "array of {key, until}", source: Exceptions tab, required: false}
+  - {name: people, type: "array of {email, github}", source: People tab, required: false}
+  - {name: declined, type: "array of {key, at}", source: Decisions tab, required: false}
+  - {name: total, type: number, source: LaunchDarkly, required: true}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: issues, type: array, destination: GitHub}
+  - {name: archive, type: array, destination: Slack approval then LaunchDarkly}
+  - {name: investigate, type: array, destination: Slack}
+  - {name: kept, type: object, destination: Run result, notes: Counts by reason for leaving a flag alone}
+steps:
+  - {name: Every week, kind: trigger, detail: Starts on Monday morning., make: Schedule, zapier: Schedule}
+  - {name: Read LaunchDarkly, kind: fetch, detail: "Flags, their production status and code reference counts.", make: HTTP, zapier: Webhooks}
+  - {name: Read what was done, kind: fetch, detail: "Cleanup issues, exceptions, people and declined archives.", make: GitHub and Google Sheets, zapier: GitHub and Google Sheets}
+  - {name: Judge each flag, kind: logic, detail: Applies the rules oldest first., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report, kind: action, detail: Posts the three lists., make: Slack, zapier: Slack}
+  - {name: Open issues, kind: action, detail: One issue per flag still in code, make: GitHub, zapier: GitHub}
+  - {name: Approve archiving, kind: human, detail: Lists the flags with no references., make: Slack, zapier: Slack}
+  - {name: Recheck and archive, kind: action, detail: Archives only flags still inactive., make: HTTP, zapier: Webhooks}
+  - {name: Keep a record, kind: store, detail: "Runs and each issue, refusal and archive.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Permanent flags, keep tags (permanent, kill-switch) and unexpired exceptions are never touched."
+  - "Flags younger than 30 days are left alone."
+  - "A new or active flag is in use. An active temporary flag of 180 days or more is listed to look into."
+  - "An inactive or launched flag with code references gets a removal issue, unless one already exists."
+  - "Archiving needs code reference data, status inactive, no request and no production change for 30 days."
+  - "A declined archive is not asked again for 90 days."
+  - "At most 5 issues and 5 archives a run, oldest first."
+  - "After approval, a flag is archived only if its status is still inactive."
+failure_modes:
+  - {what: "Code references are not set up", handling: Nothing is archived and the flags are listed to look into}
+  - {what: A repository is not scanned, handling: "Its references are invisible. Status and request checks reduce the risk and a person approves"}
+  - {what: More than 100 flags, handling: "Only the oldest 100 are read, and the report says so"}
+  - {what: The flag is a prerequisite of another, handling: "LaunchDarkly refuses to archive it and the run stops with that error"}
+  - {what: Nobody answers, handling: Nothing is archived}
+idempotency: "An existing issue with the same title, open or closed, stops a second one. Archiving an already archived flag is not proposed, because the list omits archived flags."
+security: "Use a LaunchDarkly token limited to one project, with write access only for archiving. The GitHub token needs issues write on one repository. Maintainer emails stay in LaunchDarkly and your sheet."
+limits: "It judges one environment. It does not edit code. Reference counts depend on the code references tool having run recently. Only the first 100 cleanup issues are checked for duplicates."
+metrics: [Temporary flags older than 30 days, Days from removal issue to archive, Flags declined]
+setup:
+  - "Set up LaunchDarkly code references for every repository that reads flags."
+  - "Create a Google Sheet with tabs Exceptions (key, until), People (email, github), Decisions (at, key, decision) and Runs (at, remove, archive, investigate)."
+  - "Set the project, environment and repository in Settings, then add LaunchDarkly, GitHub, Slack and Google Sheets credentials."
+  - "Run once and add exceptions before approving any archive."
+sources:
+  - {title: "LaunchDarkly: reducing technical debt from flags", url: "https://launchdarkly.com/docs/guides/flags/technical-debt", note: "Which statuses suggest removal, and why not to archive on status alone"}
+  - {title: "LaunchDarkly API: list flags", url: "https://launchdarkly.com/docs/api/feature-flags/get-feature-flags", note: "Paging, sorting and environment filters"}
+  - {title: "LaunchDarkly API: flag statuses", url: "https://launchdarkly.com/docs/api/feature-flags/get-feature-flag-statuses", note: "new, active, inactive and launched"}
+  - {title: "LaunchDarkly API: code reference statistics", url: "https://launchdarkly.com/docs/api/code-references/get-statistics", note: File and hunk counts per flag}
+  - {title: "LaunchDarkly API: update flag", url: "https://launchdarkly.com/docs/api/feature-flags/patch-feature-flag", note: The archiveFlag instruction}

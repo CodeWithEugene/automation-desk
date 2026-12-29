@@ -1,0 +1,1343 @@
+{
+  "name": "SIEM alert enrichment and triage",
+  "nodes": [
+    {
+      "id": "f6a481a0-f7d6-5bcf-bd44-8609d01b4d57",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## SIEM alert enrichment and triage\nAdds asset, identity, history and reputation context to each SIEM alert, scores it, and routes it to a page, a ticket, a review queue or a logged close.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create tables siem_alerts(alert_id text primary key, received_at timestamptz, host text, srcip text, rule_id text, priority text, score int), assets(hostname text primary key, criticality text, owner text), identities(username text primary key, privileged bool) and siem_allowlist(ip text, expires_at timestamptz).\n2. Add Queue and Closed tabs with columns alertId, priority, score, summary, reasons, loggedAt.\n3. Add header credentials for VirusTotal (x-apikey), AbuseIPDB (Key) and Cloudflare (Authorization), and a custom credential that adds the PagerDuty routing_key.\n4. Point your SIEM at the webhook and mount a header secret.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 480
+      }
+    },
+    {
+      "id": "83c85f10-9ba8-502f-82ef-95e60bc607d6",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive once",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "ac8fba6e-334c-51cb-954b-b9455702595a",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Drop repeats",
+        "width": 700,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "22a477d8-81be-59f4-bab8-1bf50dbb1e77",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Add context",
+        "width": 1660,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "6a987da8-a7dc-55ef-8d93-29fceaf748ab",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Score",
+        "width": 700,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "b9f08ea6-fcf2-5bae-87d4-bc4eb96d5d24",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Respond by priority",
+        "width": 700,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "b6e7df38-5ba2-511b-a5c7-95e8b8de823d",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5510,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Contain with approval",
+        "width": 1180,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "97a2606a-5060-51f0-ae4f-fd2862e54114",
+      "name": "SIEM alert webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "siem-alert",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "eb3ac474-5c84-540f-a6bf-2323e2c1c852"
+    },
+    {
+      "id": "79f092ad-f443-5eea-82be-152ae0cc39a5",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"socChannel\": \"#soc\",\n  \"cloudflareAccountId\": \"YOUR_ACCOUNT_ID\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f9b7d7af-4ba6-524f-9985-8e50d2a57f2c",
+      "name": "Normalise alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = $('SIEM alert webhook').first().json.body ?? {};\nconst text = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');\nconst raw = text(b.srcip).toLowerCase();\nconst v4 = /^(\\d{1,3}\\.){3}\\d{1,3}$/.test(raw) && raw.split('.').every((x) => Number(x) < 256);\nconst ip = v4 || (raw.includes(':') && /^[0-9a-f:]+$/.test(raw)) ? raw : '';\nconst [x, y] = v4 ? ip.split('.').map(Number) : [0, 0];\n// Private, loopback, link-local, carrier NAT and multicast addresses are never sent to outside services.\nconst inside = v4 ? x === 0 || x === 10 || x === 127 || x >= 224 || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168) || (x === 169 && y === 254) || (x === 100 && y >= 64 && y < 128)\n  : ip === '::1' || ip === '::' || /^f[cd]|^fe[89ab]|^ff|^::ffff:/.test(ip);\nconst level = text(b.rule?.level).toLowerCase();\nconst alert = { id: text(b.id), ruleId: text(b.rule?.id), title: text(b.rule?.title).slice(0, 200), level, host: text(b.host).toLowerCase(), user: text(b.user).toLowerCase(), srcip: ip, isPublic: ip !== '' && !inside };\nconst ok = !!(alert.id && alert.ruleId && alert.host) && ['informational', 'low', 'medium', 'high', 'critical'].includes(level);\nreturn [{ json: { now: new Date().toISOString(), ok, alert } }];"
+      }
+    },
+    {
+      "id": "20574aaf-1036-508b-b71f-6a89dc6a7834",
+      "name": "Usable alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4817caa7-72db-5ec2-9f05-0381b3b0a6d7",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ee977749-b2e6-5ce9-b959-ed1396bc212c",
+      "name": "Answer unusable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'unusable' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "d053b66c-8ee6-5ac4-b743-384fb3938eed",
+      "name": "Report broken feed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.socChannel }}"
+        },
+        "text": ":warning: The SIEM sent an alert without id, rule, host or a known level. It was not triaged."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "592f4ba7-9983-503f-931d-801c259e1eaf",
+      "name": "Claim alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO siem_alerts (alert_id, received_at, host, srcip, rule_id) VALUES ($1, $2::timestamptz, $3, $4, $5) ON CONFLICT (alert_id) DO NOTHING RETURNING alert_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ (() => { const p = $('Normalise alert').first().json; return [p.alert.id, p.now, p.alert.host, p.alert.srcip, p.alert.ruleId]; })() }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "52745817-f32a-5de4-90dd-6fe7e567b1d4",
+      "name": "New alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "038bc146-13df-5d15-9455-09eaecee8397",
+              "leftValue": "={{ !!$json.alert_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "344a78e8-b11e-506c-b514-f8cced10a3a2",
+      "name": "Answer duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'duplicate' } }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "26268036-bfbf-5071-922f-7150c57c4bd1",
+      "name": "Answer accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'accepted' } }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "21dd8ddb-03e1-5724-a1f8-28ea7c99f869",
+      "name": "Read asset",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce((SELECT criticality FROM assets WHERE hostname = $1), 'unknown') AS criticality, coalesce((SELECT owner FROM assets WHERE hostname = $1), '') AS owner",
+        "options": {
+          "queryReplacement": "={{ [$('Normalise alert').first().json.alert.host] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "9cc7821c-fd01-556f-813c-979eeeb5ce78",
+      "name": "Read identity",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce((SELECT privileged FROM identities WHERE username = $1), false) AS privileged",
+        "options": {
+          "queryReplacement": "={{ [$('Normalise alert').first().json.alert.user] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "012ae7d1-484e-5089-a491-4211f8ee734b",
+      "name": "Read 24 hour history",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT count(*) FILTER (WHERE srcip = $1 AND srcip <> '')::int AS same_source, count(DISTINCT rule_id) FILTER (WHERE host = $2)::int AS host_rules FROM siem_alerts WHERE received_at > $3::timestamptz - interval '24 hours' AND alert_id <> $4",
+        "options": {
+          "queryReplacement": "={{ (() => { const p = $('Normalise alert').first().json; return [p.alert.srcip, p.alert.host, p.now, p.alert.id]; })() }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "ff79794f-a8ed-5d1b-9ce3-dc969ff310c5",
+      "name": "Read allowlist",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT EXISTS (SELECT 1 FROM siem_allowlist WHERE ip = $1 AND expires_at > $2::timestamptz) AS allowlisted",
+        "options": {
+          "queryReplacement": "={{ (() => { const p = $('Normalise alert').first().json; return [p.alert.srcip, p.now]; })() }}"
+        }
+      },
+      "executeOnce": true,
+      "notes": "Scanners and offices, each with an expiry",
+      "notesInFlow": true
+    },
+    {
+      "id": "f31596db-648f-5bd1-ae6b-ae7f97f438a0",
+      "name": "Public source?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0faf2693-2cc8-5210-986a-2deae7c02146",
+              "leftValue": "={{ $('Normalise alert').first().json.alert.isPublic }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2da849f9-3c41-5fcd-8359-0587d787315a",
+      "name": "Check VirusTotal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/ip_addresses/{{ encodeURIComponent($('Normalise alert').first().json.alert.srcip) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "8599c7ad-fc6f-5b15-ba9f-90d75030a176",
+      "name": "Check AbuseIPDB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.abuseipdb.com/api/v2/check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "ipAddress",
+              "value": "={{ $('Normalise alert').first().json.alert.srcip }}"
+            },
+            {
+              "name": "maxAgeInDays",
+              "value": "90"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "0cb50618-eb54-5fb5-8e77-f537ba711d3f",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const p = $('Normalise alert').first().json;\nconst row = (name) => $(name).first().json;\nlet vt = null, abuse = null;\nif (p.alert.isPublic) {\n  const v = row('Check VirusTotal').data?.attributes?.last_analysis_stats;\n  const a = row('Check AbuseIPDB').data;\n  if (v) vt = { malicious: v.malicious ?? 0 };\n  if (a && typeof a.abuseConfidenceScore === 'number') abuse = { score: a.abuseConfidenceScore, whitelisted: a.isWhitelisted === true, usage: a.usageType ?? '' };\n}\nconst h = row('Read 24 hour history');\nreturn [{ json: { now: p.now, alert: p.alert, asset: { criticality: row('Read asset').criticality, owner: row('Read asset').owner }, privileged: row('Read identity').privileged === true,\n  history: { sameSource: h.same_source, hostRules: h.host_rules }, allowlisted: row('Read allowlist').allowlisted === true, vt, abuse } }];"
+      }
+    },
+    {
+      "id": "b6bac0d2-643e-51c8-aeab-e32aba2e6469",
+      "name": "Score the alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst BASE = { informational: 0, low: 10, medium: 30, high: 50, critical: 70 };\nconst ASSET = { crown: 20, high: 10, unknown: 5 };\n\nmodule.exports = function run({ now, alert, asset, privileged, history, allowlisted, vt, abuse }) {\n  let score = BASE[alert.level];\n  const reasons = [`rule level ${alert.level}`];\n  const add = (points, why) => { score += points; reasons.push(`+${points} ${why}`); };\n\n  // Verdict on the source. Either service alone can raise it.\n  const checked = alert.isPublic && (vt !== null || abuse !== null);\n  const bad = (abuse !== null && abuse.score >= 75) || (vt !== null && vt.malicious >= 5);\n  const doubtful = (abuse !== null && abuse.score >= 25) || (vt !== null && vt.malicious >= 1);\n  let verdict = 'internal';\n  if (alert.isPublic) verdict = bad ? 'malicious' : doubtful ? 'suspicious' : checked ? 'no reports' : 'not checked';\n  if (verdict === 'malicious') add(25, 'source reported as malicious');\n  if (verdict === 'suspicious') add(10, 'source has some reports');\n  const missing = alert.isPublic && (vt === null || abuse === null);\n  if (missing) reasons.push('a reputation service did not answer');\n\n  if (ASSET[asset.criticality]) add(ASSET[asset.criticality], `asset criticality ${asset.criticality}`);\n  if (privileged) add(15, 'privileged account');\n  if (history.sameSource >= 5) add(10, `${history.sameSource} other alerts from this source in 24 hours`);\n  if (history.hostRules >= 3) add(10, `${history.hostRules} different rules fired on this host in 24 hours`);\n  score = Math.min(score, 100);\n\n  let priority = score >= 80 ? 'p1' : score >= 55 ? 'p2' : score >= 30 ? 'p3' : 'closed';\n  if (priority === 'closed' && missing) { priority = 'p3'; reasons.push('kept for review because the source could not be checked'); }\n  if (allowlisted) {\n    // An approved scanner explains noise, but never a critical rule.\n    if (alert.level === 'critical') { priority = 'p2'; reasons.push('source is allowlisted, but the rule is critical'); }\n    else { priority = 'closed'; reasons.push('source is on the allowlist'); }\n  }\n\n  const offerBlock = priority === 'p1' && verdict === 'malicious' && !allowlisted && !(abuse && abuse.whitelisted);\n  const summary = `${priority.toUpperCase()} ${alert.title || alert.ruleId} on ${alert.host}`;\n  const rep = !alert.isPublic ? 'not a public address'\n    : `AbuseIPDB ${abuse ? `${abuse.score}/100${abuse.usage ? `, ${abuse.usage}` : ''}` : 'no answer'}; VirusTotal ${vt ? `${vt.malicious} engines` : 'no answer'}`;\n  const evidence = [`${summary} (score ${score})`, `Alert ${alert.id}, rule ${alert.ruleId}, user ${alert.user || 'none'}`,\n    `Source ${alert.srcip || 'none'}: ${verdict}. ${rep}`, `Asset: ${asset.criticality}, owner ${asset.owner || 'unknown'}`, `Why: ${reasons.join('; ')}`].join('\\n');\n  return {\n    alertId: alert.id, priority, score, verdict, reasons, summary, evidence, offerBlock, ip: alert.srcip,\n    page: priority === 'p1' ? { event_action: 'trigger', dedup_key: `siem|${alert.host}|${alert.ruleId}`, payload: { summary, source: alert.host, severity: 'critical', timestamp: now } } : null,\n    block: offerBlock ? { mode: 'block', configuration: { target: alert.srcip.includes(':') ? 'ip6' : 'ip', value: alert.srcip }, notes: `SIEM alert ${alert.id}` } : null,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "89f0f59d-197c-5748-bd37-e299fc45090b",
+      "name": "Save score",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (UPDATE siem_alerts SET priority = $2, score = $3 WHERE alert_id = $1 RETURNING alert_id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.alertId, $json.priority, $json.score] }}"
+        }
+      }
+    },
+    {
+      "id": "ba7a2324-6e97-5056-8e8b-a1cabb4ed7e6",
+      "name": "Route by priority",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        4500,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['p1', 'p2', 'p3', 'closed'].indexOf($json.priority) }}"
+      }
+    },
+    {
+      "id": "37a732d7-2c92-5f81-96aa-1e3f549c8c7a",
+      "name": "Page on-call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.page) }}"
+      },
+      "notes": "The credential adds routing_key to the body",
+      "notesInFlow": true
+    },
+    {
+      "id": "f398bcc3-e9f7-5c48-b0c9-acb664e88be4",
+      "name": "Open incident ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $('Score the alert').first().json.summary }}",
+        "additionalFields": {
+          "description": "={{ $('Score the alert').first().json.evidence }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "e21bfead-6a72-52c4-9fc0-71409ac1badd",
+      "name": "Post evidence",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.socChannel }}"
+        },
+        "text": "={{ $('Score the alert').first().json.evidence }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "8ce1f570-e2ff-5eca-97db-123adb11e4d3",
+      "name": "Queue for review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Queue"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "alertId": "={{ $json.alertId }}",
+            "priority": "={{ $json.priority }}",
+            "score": "={{ $json.score }}",
+            "summary": "={{ $json.summary }}",
+            "reasons": "={{ $json.reasons.join('; ') }}",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "9a3d512e-e66e-56a8-ac46-7addcfa0ac74",
+      "name": "Log closed alert",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4800,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Closed"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "alertId": "={{ $json.alertId }}",
+            "priority": "={{ $json.priority }}",
+            "score": "={{ $json.score }}",
+            "summary": "={{ $json.summary }}",
+            "reasons": "={{ $json.reasons.join('; ') }}",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Closed alerts stay searchable",
+      "notesInFlow": true
+    },
+    {
+      "id": "49a27dd6-f494-5a31-9451-0c1fd5c5e1b6",
+      "name": "Offer to block?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a9f11f31-2f3d-5cad-a55d-beee20ece6a2",
+              "leftValue": "={{ $('Score the alert').first().json.offerBlock }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "26bda412-4042-5cf1-a89e-6cfc16cf20cb",
+      "name": "Ask to block address",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.socChannel }}"
+        },
+        "message": "=Block {{ $('Score the alert').first().json.ip }} at the edge for all zones? {{ $('Score the alert').first().json.summary }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 30,
+              "resumeUnit": "minutes"
+            }
+          }
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "c27fbd0f-e07d-5763-bdc8-1355da03019a",
+      "name": "Block approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5ddecd49-8434-54de-bbbc-ea3f5e690d95",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "74246e20-186a-5e66-a389-439a6222f483",
+      "name": "Block at Cloudflare",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.cloudflare.com/client/v4/accounts/{{ $('Settings').first().json.cloudflareAccountId }}/firewall/access_rules/rules",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Score the alert').first().json.block) }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "196025a5-4bf8-5bc9-b6a2-6620d830b3db",
+      "name": "Confirm block",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.socChannel }}"
+        },
+        "text": "={{ $json.success === true ? 'Blocked ' + $('Score the alert').first().json.ip + '. Remove the rule when the incident closes.' : ':warning: The block for ' + $('Score the alert').first().json.ip + ' failed. Block it by hand.' }}"
+      }
+    },
+    {
+      "id": "d4a5efa6-b675-5575-8daa-8a5fdfdf0c10",
+      "name": "Note no block",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6300,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.socChannel }}"
+        },
+        "text": "=No block was placed for {{ $('Score the alert').first().json.ip }}. Declined or not answered in 30 minutes."
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "SIEM alert webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Normalise alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise alert": {
+      "main": [
+        [
+          {
+            "node": "Usable alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usable alert?": {
+      "main": [
+        [
+          {
+            "node": "Claim alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer unusable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer unusable": {
+      "main": [
+        [
+          {
+            "node": "Report broken feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim alert": {
+      "main": [
+        [
+          {
+            "node": "New alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New alert?": {
+      "main": [
+        [
+          {
+            "node": "Answer accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer accepted": {
+      "main": [
+        [
+          {
+            "node": "Read asset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read asset": {
+      "main": [
+        [
+          {
+            "node": "Read identity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read identity": {
+      "main": [
+        [
+          {
+            "node": "Read 24 hour history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read 24 hour history": {
+      "main": [
+        [
+          {
+            "node": "Read allowlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read allowlist": {
+      "main": [
+        [
+          {
+            "node": "Public source?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Public source?": {
+      "main": [
+        [
+          {
+            "node": "Check VirusTotal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check VirusTotal": {
+      "main": [
+        [
+          {
+            "node": "Check AbuseIPDB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check AbuseIPDB": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Score the alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score the alert": {
+      "main": [
+        [
+          {
+            "node": "Save score",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route by priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by priority": {
+      "main": [
+        [
+          {
+            "node": "Page on-call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open incident ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue for review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log closed alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page on-call": {
+      "main": [
+        [
+          {
+            "node": "Open incident ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open incident ticket": {
+      "main": [
+        [
+          {
+            "node": "Post evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post evidence": {
+      "main": [
+        [
+          {
+            "node": "Offer to block?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Offer to block?": {
+      "main": [
+        [
+          {
+            "node": "Ask to block address",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to block address": {
+      "main": [
+        [
+          {
+            "node": "Block approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Block approved?": {
+      "main": [
+        [
+          {
+            "node": "Block at Cloudflare",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Note no block",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Block at Cloudflare": {
+      "main": [
+        [
+          {
+            "node": "Confirm block",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "SIEM alert webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "id": "a-1001",
+            "rule": {
+              "id": "5712",
+              "title": "SSH brute force",
+              "level": "high"
+            },
+            "host": "db-01",
+            "user": "deploy",
+            "srcip": "203.0.113.50"
+          }
+        }
+      }
+    ],
+    "Report broken feed": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Claim alert": [
+      {
+        "json": {
+          "alert_id": "a-1001"
+        }
+      }
+    ],
+    "Read asset": [
+      {
+        "json": {
+          "criticality": "crown",
+          "owner": "platform@example.com"
+        }
+      }
+    ],
+    "Read identity": [
+      {
+        "json": {
+          "privileged": true
+        }
+      }
+    ],
+    "Read 24 hour history": [
+      {
+        "json": {
+          "same_source": 7,
+          "host_rules": 1
+        }
+      }
+    ],
+    "Read allowlist": [
+      {
+        "json": {
+          "allowlisted": false
+        }
+      }
+    ],
+    "Check VirusTotal": [
+      {
+        "json": {
+          "data": {
+            "attributes": {
+              "last_analysis_stats": {
+                "malicious": 9,
+                "suspicious": 1,
+                "harmless": 50,
+                "undetected": 30,
+                "timeout": 0
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Check AbuseIPDB": [
+      {
+        "json": {
+          "data": {
+            "ipAddress": "203.0.113.50",
+            "abuseConfidenceScore": 92,
+            "isWhitelisted": false,
+            "usageType": "Data Center"
+          }
+        }
+      }
+    ],
+    "Save score": [
+      {
+        "json": {
+          "alert_id": "a-1001"
+        }
+      }
+    ],
+    "Page on-call": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open incident ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post evidence": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Queue for review": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log closed alert": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to block address": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Block at Cloudflare": [
+      {
+        "json": {
+          "success": true,
+          "result": {
+            "id": "x"
+          }
+        }
+      }
+    ],
+    "Confirm block": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note no block": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

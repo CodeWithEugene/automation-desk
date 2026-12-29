@@ -1,0 +1,180 @@
+nodes:
+  - name: Weekday mornings
+    section: 1. Collect
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 9 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json: {repoOwner: example-org, repoName: shop, sheetId: YOUR_SHEET_ID, channel: "#pull-requests", leadChannel: "#eng-leads", reviewerDays: 1, authorDays: 2, mergeDays: 1, repeatDays: 2, maxNudges: 3, closeDays: 10, holdLabels: [on-hold, blocked], ignoreUsers: [github-actions, codecov]}
+  - name: Write the query
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const query = [
+        "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,fir",
+        "st:50,orderBy:{field:UPDATED_AT,direction:ASC}){nodes{number title url isDraft createdAt mergeable ",
+        "reviewDecision author{login} labels(first:20){nodes{name}} ",
+        "reviewRequests(first:20){nodes{requestedReviewer{... on User{login} ... on Team{slug}}}} ",
+        "reviews(last:30){nodes{author{login} state submittedAt}} comments(last:20){nodes{author{login} ",
+        "createdAt}} commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}}}}}",
+      ].join('');
+      return [{ json: { query, owner: s.repoOwner, name: s.repoName } }];
+  - name: Fetch open pull requests
+    type: httpRequest
+    retry: true
+    note: One GraphQL call, stalest first
+    params:
+      method: POST
+      url: https://api.github.com/graphql
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: |-
+        ={{ JSON.stringify({ query: $json.query, variables: { owner: $json.owner, name: $json.name } }) }}
+  - name: Shape pull requests
+    type: code
+    code: |
+      const reply = $input.first().json;
+      if (reply.errors) throw new Error(`GitHub GraphQL: ${JSON.stringify(reply.errors)}`);
+      const login = (n) => n.author?.login ?? 'ghost';
+      const prs = reply.data.repository.pullRequests.nodes.map((n) => {
+        const commit = n.commits.nodes[0].commit;
+        return {
+          number: n.number, title: n.title, url: n.url, draft: n.isDraft, createdAt: n.createdAt, author: login(n), mergeable: n.mergeable, decision: n.reviewDecision,
+          labels: n.labels.nodes.map((x) => x.name),
+          requested: n.reviewRequests.nodes.map((r) => r.requestedReviewer?.login || r.requestedReviewer?.slug).filter(Boolean),
+          reviews: n.reviews.nodes.filter((r) => r.submittedAt).map((r) => ({ author: login(r), state: r.state, at: r.submittedAt })),
+          comments: n.comments.nodes.map((c) => ({ author: login(c), at: c.createdAt })),
+          lastCommitAt: commit.committedDate, checks: commit.statusCheckRollup?.state ?? null,
+        };
+      });
+      return [{ json: { prs } }];
+  - name: Read reminder log
+    type: googleSheets
+    always: true
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &log {__rl: true, mode: name, value: Reminders}
+  - name: Shape the log
+    section: 2. Work out who has the next move
+    type: code
+    code: |
+      const log = $input.all().map((i) => i.json).filter((r) => r.prNumber !== undefined && r.prNumber !== '').map((r) => ({ loggedAt: r.loggedAt, prNumber: Number(r.prNumber), kind: r.kind }));
+      return [{ json: { log } }];
+  - name: Read team
+    type: googleSheets
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Team}}
+  - name: Build input
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      return [{ json: {
+        now: new Date().toISOString(), repo: `${s.repoOwner}/${s.repoName}`,
+        prs: $('Shape pull requests').first().json.prs,
+        log: $('Shape the log').first().json.log,
+        team: Object.fromEntries($input.all().map((i) => [i.json.login, i.json.slackId])),
+        settings: { reviewerDays: s.reviewerDays, authorDays: s.authorDays, mergeDays: s.mergeDays, repeatDays: s.repeatDays, maxNudges: s.maxNudges, closeDays: s.closeDays, channel: s.channel, holdLabels: s.holdLabels, ignoreUsers: s.ignoreUsers },
+      } }];
+  - {name: Find the next move, type: logic}
+  - {name: "Anyone to remind?", type: if, when: "$json.nudges.length > 0"}
+
+  - name: One per person
+    section: 3. Remind
+    type: splitOut
+    after: "Anyone to remind?:true"
+    params: {fieldToSplitOut: nudges, options: {}}
+  - name: Remind the person
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: id, value: "={{ $json.to }}"}, text: "={{ $json.text }}"}
+  - name: Anything to record?
+    type: if
+    after: "Find the next move"
+    when: "$json.rows.length > 0"
+  - name: One row per pull request
+    type: splitOut
+    after: "Anything to record?:true"
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Log reminders
+    type: googleSheets
+    note: Read back next run
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: {mappingMode: autoMapInputData, value: {}}}
+
+  - name: Anything stuck?
+    section: 4. Escalate
+    type: if
+    after: "Find the next move"
+    when: "$json.escalations.length > 0"
+  - name: Escalate to lead
+    type: slack
+    after: "Anything stuck?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "={{ $json.escalationText }}"}
+
+  - name: Anything abandoned?
+    section: 5. Close only with approval
+    type: if
+    after: "Find the next move"
+    when: "$json.closes.length > 0"
+  - name: Ask lead to close
+    type: slack
+    after: "Anything abandoned?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}
+      message: "={{ $json.closeText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Close approved?", type: if, when: "$json.data?.approved === true"}
+  - name: One per close
+    type: code
+    after: "Close approved?:true"
+    code: |
+      return $('Find the next move').first().json.closes.map((c) => ({ json: c }));
+  - name: Explain the close
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Build input').first().json.repo }}/issues/{{ $json.number }}/comments"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: 'Closed after a long wait for the author. The branch is kept. Reopen it when you pick the work up again.' }) }}"
+  - name: Restore the close list
+    type: code
+    code: |
+      return $('One per close').all().map((i) => ({ json: i.json }));
+  - name: Close the pull request
+    type: httpRequest
+    params:
+      method: PATCH
+      url: "=https://api.github.com/repos/{{ $('Build input').first().json.repo }}/pulls/{{ $json.number }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: 'closed' }) }}"
+  - name: Rows for closed
+    type: code
+    code: |
+      const now = $('Build input').first().json.now;
+      return $('One per close').all().map((i) => ({ json: { loggedAt: now, prNumber: i.json.number, kind: 'closed', to: i.json.author, detail: `${i.json.days} working days` } }));
+  - name: Log closed
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: {mappingMode: autoMapInputData, value: {}}}
+  - name: Rows for kept
+    type: code
+    after: "Close approved?:false"
+    code: |
+      const now = $('Build input').first().json.now;
+      return $('Find the next move').first().json.closes.map((c) => ({ json: { loggedAt: now, prNumber: c.number, kind: 'kept', to: c.author, detail: `${c.days} working days` } }));
+  - name: Log kept open
+    type: googleSheets
+    note: A no is remembered
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: {mappingMode: autoMapInputData, value: {}}}
+
+  - name: Post the digest
+    section: 6. Summary
+    type: slack
+    after: "Find the next move"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $json.digest }}"}

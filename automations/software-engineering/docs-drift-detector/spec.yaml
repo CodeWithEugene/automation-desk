@@ -1,0 +1,66 @@
+title: Documentation drift check for pull requests
+summary: Finds documentation lines that still mention a setting, option, route or file a pull request removes, has Claude judge each one with a quoted proof, and sets a commit status.
+effort: M
+tags: [documentation, github, pull-requests, claude]
+problem: >
+  A pull request renames a script or drops an environment variable, the tests pass, and the README still tells people to use the old one.
+  Reviewers look at the changed files, so lines in files nobody touched are never read. Asking a model to read all the docs on every change
+  is slow and produces vague advice that people learn to ignore.
+who: [Maintainers, Platform teams with setup guides, Technical writers]
+bottlenecks:
+  - {before: Reviewers must remember which pages mention what, after: Names removed by the diff are searched for in every document}
+  - {before: A new joiner finds the broken instruction, after: The author sees the file and line while the change is still open}
+  - {before: Automated doc advice is vague, after: "Every finding quotes words from one line, checked before it counts"}
+trigger: {type: webhook, detail: "GitHub pull_request events (opened, synchronize, reopened, ready_for_review, labeled, unlabeled)."}
+inputs:
+  - {name: pr, type: "{repo, number, sha, title}", source: Webhook, required: true}
+  - {name: candidates, type: "array of {id, path, line, text, name, kind}", source: Documentation at the head commit, required: true, notes: Lines that mention a removed name}
+  - {name: answer, type: "{findings} or {error} or null", source: Claude, required: false}
+  - {name: skip, type: boolean, source: Pull request label, required: true}
+  - {name: truncated, type: boolean, source: Collect stage, required: true}
+  - {name: overflow, type: number, source: Collect stage, required: true, notes: Matching lines beyond the limit of 20}
+  - {name: commentId, type: number or null, source: Earlier comment, required: false}
+outputs:
+  - {name: state, type: "success, failure or pending", destination: Commit status}
+  - {name: stale, type: array, destination: Pull request comment}
+  - {name: unsure, type: array, destination: "Comment and Slack"}
+  - {name: commentAction, type: "create, update or none", destination: Routing}
+steps:
+  - {name: Receive the event, kind: trigger, detail: "Ignores drafts, closed pull requests and commits already judged.", make: GitHub webhook, zapier: GitHub trigger}
+  - {name: Find removed names, kind: logic, detail: "Takes settings, command options, routes and file paths that the diff removes and does not add back.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Search the documentation, kind: fetch, detail: "Reads up to 40 documents at the head commit and keeps the lines that mention a removed name.", make: GitHub, zapier: GitHub}
+  - {name: Judge each mention, kind: ai, detail: Claude says whether each line is now wrong and quotes it., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Check the answer, kind: decision, detail: "Accepts a finding only if the line number and quote are real.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report, kind: action, detail: "Sets a commit status and creates or updates one comment.", make: GitHub, zapier: GitHub}
+  - {name: Ask a person, kind: human, detail: Unclear results go to the documentation channel., make: Slack, zapier: Slack}
+  - {name: Log, kind: store, detail: Records the verdict for each commit., make: Google Sheets, zapier: Google Sheets}
+ai:
+  role: Claude reads the changed lines and each matching documentation line, and says whether that line is now wrong, with a replacement.
+  guardrail: A finding counts only if its id is a real candidate and its quote appears on that line. A refusal, a missing or duplicate judgement, or an invented quote sends the line to a person. Claude cannot edit files.
+decision_rules:
+  - The docs-not-needed label passes the check.
+  - "A removed line supplies a name only if no added line has the same name. CHANGELOG, docs/adr/ and docs/upgrading/ are not searched."
+  - No matching line, or every line judged still correct, is a success.
+  - "A line judged stale with a quote found on that line fails the check, even if other lines are unclear."
+  - "No usable model answer, a line not judged or judged twice, or a quote that is empty or not on the line gives pending."
+  - "More than 20 matching lines, more than 40 documents, 100 changed files or a truncated tree can never give success."
+  - "One comment per pull request is updated, and marked resolved when the problem is fixed."
+failure_modes:
+  - {what: The documentation describes behaviour without naming anything, handling: It is not found. This check only follows names}
+  - {what: A common word is also a removed name, handling: Claude judges it not stale. Add the label if it still blocks}
+  - {what: Model refusal or outage, handling: The status is pending and a person is asked}
+  - {what: GitHub is unavailable, handling: "The run fails. Redeliver the webhook"}
+idempotency: A commit that already has a docs-drift status is skipped unless a label changed. The comment is found by a hidden marker and updated, not repeated.
+security: "Code lines and documentation lines are sent to the Claude API, so check your policy first. Use a token limited to the repository. n8n does not verify GitHub's webhook signature here: put a gateway that checks X-Hub-Signature-256 in front."
+limits: "It reads the first 100 changed files and comments. It sees removed names only, not changed defaults or new settings that lack documentation. Patches that GitHub omits for large files are not read."
+metrics: [Stale lines fixed before merge, Checks overridden with the label, Share of commits that end pending]
+setup:
+  - "Add a webhook for pull_request events pointing at the n8n webhook URL."
+  - "Create a Google Sheet with a Checks tab: at, pr, sha, state, stale, unsure."
+  - "Add GitHub, Anthropic, Slack and Google Sheets credentials, and set the channel in Settings."
+  - "Watch the results for two weeks before making docs-drift a required status."
+sources:
+  - {title: "Drift review: the check code review doesn't do", url: "https://dev.to/citakilkay/drift-review-the-check-code-review-doesnt-do-14bf", note: "The approach of picking lines by shared names first and asking a model about one line at a time, and its blind spot"}
+  - {title: "GitHub REST: pull request files", url: "https://docs.github.com/en/rest/pulls/pulls", note: "Patch, status and previous file name"}
+  - {title: "GitHub REST: git trees", url: "https://docs.github.com/en/rest/git/trees", note: Recursive listing and the truncated flag}
+  - {title: "GitHub REST: commit statuses", url: "https://docs.github.com/en/rest/commits/statuses", note: Status states and context}

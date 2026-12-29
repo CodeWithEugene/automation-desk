@@ -1,0 +1,2062 @@
+{
+  "name": "Idle cloud resource finder with snapshot-first cleanup",
+  "nodes": [
+    {
+      "id": "a39c32c5-5b30-5917-a41b-235e6bff6217",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Idle cloud resource finder with snapshot-first cleanup\nScans a Google Cloud project each week for unattached disks, unused static IPs and idle VMs, waits out a grace period, asks before removing anything, and snapshots every disk before deleting it.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with two tabs. Prices: key, monthlyUsd (disk type per GB, and one row named address). Ledger: resource, kind, name, status, monthlyUsd, at.\n2. Copy the prices for your region from Google's price list. Without them, costs show as not estimated.\n3. Create a service account with the permissions under Security. In n8n, add it as a Google Service Account credential, turn on Set up for use in HTTP Request node, and enter the scopes https://www.googleapis.com/auth/compute, https://www.googleapis.com/auth/monitoring.read and https://www.googleapis.com/auth/ndev.clouddns.readonly. Then connect Sheets, Slack and Jira.\n4. Set the project ID, sheet ID, DNS zone name, Slack channel and Jira project in Settings.\n5. Run it for two weeks and add keep-until labels before approving anything. The label value is a date such as 2027-03-31.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 547
+      }
+    },
+    {
+      "id": "d6357da5-ebbb-58c2-82d2-f24a9ad92bce",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 460,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "c45a265b-4b62-54ab-986d-edc404401b32",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Inventory",
+        "width": 220,
+        "height": 1490,
+        "color": 3
+      }
+    },
+    {
+      "id": "c62895b4-856f-5f13-9a27-73faeca9a3fc",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Judge",
+        "width": 700,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "1d784228-879b-5dae-b9df-d85759b5f1f1",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1550,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Report",
+        "width": 700,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "b3d475d7-b87c-5fbb-b695-65291af4235d",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2330,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Approve",
+        "width": 1180,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "162dbbce-68be-57ec-a479-7caec69a39dd",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3590,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Snapshot, verify, delete",
+        "width": 1180,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "42e0c1e5-3957-588d-8809-7b3db523e568",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4850,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Delete what is safe",
+        "width": 1660,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "ac670df1-377a-591d-ae45-c65c936a5889",
+      "name": "Section 8",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6590,
+        -100
+      ],
+      "parameters": {
+        "content": "## 8. Release addresses",
+        "width": 1420,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "396d8519-1070-5544-8ea3-a0b1ff0e524a",
+      "name": "Every Monday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "55b8ee94-4c33-5650-84eb-05f484b4e180",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"projectId\": \"YOUR_PROJECT_ID\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"dnsZone\": \"YOUR_DNS_ZONE\",\n  \"slackChannel\": \"#cloud-hygiene\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"minIdleDays\": 15,\n  \"graceDays\": 7,\n  \"stoppedDays\": 30,\n  \"declineDays\": 90,\n  \"cpuPeakPct\": 5,\n  \"cpuMinDays\": 14,\n  \"maxPerRun\": 20\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "6f0855cc-2a9d-5107-bb52-3170836d1c85",
+      "name": "List disks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ],
+      "parameters": {
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/aggregated/disks",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "returnPartialSuccess",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "496011f3-8a25-5e34-b79e-b29bf49f689b",
+      "name": "List addresses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        200
+      ],
+      "parameters": {
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/aggregated/addresses",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "returnPartialSuccess",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "9033fdf7-b44c-5633-9b08-fe2169092399",
+      "name": "List instances",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        400
+      ],
+      "parameters": {
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/aggregated/instances",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "returnPartialSuccess",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "aad6c706-a7b7-5268-9768-8d10163c618b",
+      "name": "List DNS records",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        600
+      ],
+      "parameters": {
+        "url": "=https://dns.googleapis.com/dns/v1/projects/{{ $('Settings').first().json.projectId }}/managedZones/{{ $('Settings').first().json.dnsZone }}/rrsets",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "An address that DNS points to is never released",
+      "notesInFlow": true
+    },
+    {
+      "id": "40662492-2829-541a-9589-7311d47d5459",
+      "name": "Read CPU peaks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        800
+      ],
+      "parameters": {
+        "url": "=https://monitoring.googleapis.com/v3/projects/{{ $('Settings').first().json.projectId }}/timeSeries",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "metric.type=\"compute.googleapis.com/instance/cpu/utilization\""
+            },
+            {
+              "name": "interval.startTime",
+              "value": "={{ new Date(Date.parse(new Date().toISOString()) - 15 * 86400000).toISOString().slice(0, 10) + 'T00:00:00Z' }}"
+            },
+            {
+              "name": "interval.endTime",
+              "value": "={{ new Date().toISOString().slice(0, 10) + 'T00:00:00Z' }}"
+            },
+            {
+              "name": "aggregation.alignmentPeriod",
+              "value": "86400s"
+            },
+            {
+              "name": "aggregation.perSeriesAligner",
+              "value": "ALIGN_MAX"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "Daily maximum for 15 days",
+      "notesInFlow": true
+    },
+    {
+      "id": "c2d9575e-3e28-5f13-88a4-eb4893c44472",
+      "name": "Read price list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        540,
+        1000
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Prices"
+        }
+      },
+      "executeOnce": true,
+      "notes": "Your own prices, so no rate is guessed",
+      "notesInFlow": true
+    },
+    {
+      "id": "684c344a-7944-5411-80e4-250e9a0ddbb0",
+      "name": "Read ledger",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        540,
+        1200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ledger"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "a0f9f17c-09c9-5402-86c6-10d596378767",
+      "name": "Wait for the scan",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        840,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 7
+      }
+    },
+    {
+      "id": "4afedd5c-1ece-5217-9a06-b1531441862c",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const settings = $('Settings').first().json;\nconst one = (name) => $(name).first().json;\nconst last = (url) => url.split('/').pop();\nconst scoped = (reply, field) => Object.values(reply.items ?? {}).flatMap((s) => s[field] ?? []);\nconst [diskReply, addressReply, vmReply, records, cpu] = [one('List disks'), one('List addresses'), one('List instances'), one('List DNS records'), one('Read CPU peaks')];\nconst disks = scoped(diskReply, 'disks').map((d) => ({ key: `disk/${last(d.zone)}/${d.name}`, id: d.id, name: d.name, zone: last(d.zone), sizeGb: Number(d.sizeGb), type: last(d.type), status: d.status,\n  users: (d.users ?? []).length, createdAt: d.creationTimestamp, lastDetachAt: d.lastDetachTimestamp ?? null, description: d.description ?? '', labels: d.labels ?? {} }));\nconst addresses = scoped(addressReply, 'addresses').map((a) => {\n  const region = a.region ? last(a.region) : 'global';\n  return { key: `address/${region}/${a.name}`, id: a.id, name: a.name, region, address: a.address, status: a.status, addressType: a.addressType ?? 'EXTERNAL', users: (a.users ?? []).length, createdAt: a.creationTimestamp, labels: a.labels ?? {} };\n});\nconst peaks = Object.fromEntries((cpu.timeSeries ?? []).map((s) => [s.resource.labels.instance_id, s.points.map((p) => p.value.doubleValue)]));\nconst vms = scoped(vmReply, 'instances').map((v) => ({ key: `vm/${last(v.zone)}/${v.name}`, id: v.id, name: v.name, zone: last(v.zone), status: v.status, createdAt: v.creationTimestamp,\n  lastStopAt: v.lastStopTimestamp ?? null, labels: v.labels ?? {}, diskKeys: (v.disks ?? []).filter((d) => d.source).map((d) => `disk/${last(v.zone)}/${last(d.source)}`), cpuPeaks: peaks[v.id] ?? [] }));\nconst incomplete = [];\nfor (const [label, reply] of [['disks', diskReply], ['addresses', addressReply], ['instances', vmReply], ['CPU', cpu]]) {\n  if (reply.unreachables?.length) incomplete.push(`${label}: ${reply.unreachables.length} location(s) unreachable`);\n  if (reply.nextPageToken) incomplete.push(`${label}: more pages were not read`);\n}\nconst rows = (name) => $(name).all().map((i) => i.json);\nconst keys = ['minIdleDays', 'graceDays', 'stoppedDays', 'declineDays', 'cpuPeakPct', 'cpuMinDays', 'maxPerRun'];\nreturn [{ json: {\n  now: new Date().toISOString(), project: settings.projectId, disks, addresses, vms,\n  dns: (records.rrsets ?? []).filter((r) => r.type === 'A' || r.type === 'AAAA').flatMap((r) => (r.rrdatas ?? []).map((ip) => ({ ip, name: r.name }))),\n  dnsKnown: Array.isArray(records.rrsets) && !records.nextPageToken,\n  prices: Object.fromEntries(rows('Read price list').filter((r) => r.key && r.monthlyUsd !== '' && r.monthlyUsd !== undefined).map((r) => [r.key, Number(r.monthlyUsd)])),\n  ledger: rows('Read ledger').filter((r) => r.resource).map((r) => ({ resource: r.resource, status: r.status, at: r.at })),\n  incomplete, settings: Object.fromEntries(keys.map((k) => [k, settings[k]])),\n} }];"
+      }
+    },
+    {
+      "id": "512d0fc6-c57a-5791-aa92-6a7c13cd8f81",
+      "name": "Judge resources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst round = (n, d = 2) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst money = (n) => (n === null ? 'cost not estimated' : `USD ${n}/month`);\n\nmodule.exports = function run({ now, project, disks, addresses, vms, dns, dnsKnown, prices, ledger, incomplete, settings }) {\n  const today = now.slice(0, 10);\n  const days = (at) => Math.floor((Date.parse(now) - Date.parse(at)) / DAY);\n  const rows = (key, status, since) => ledger.filter((r) => r.resource === key && r.status === status && Date.parse(r.at) >= Date.parse(since));\n  const kept = (r) => String(r.labels['keep-until'] ?? '') >= today;\n  const diskCost = (d) => (d.type in prices ? round(prices[d.type] * d.sizeGb) : null);\n  const findings = [];\n  const ready = [];\n  let waiting = 0;\n\n  const add = (kind, r, place, why, monthlyUsd) => findings.push({ kind, key: r.key, name: r.name, place, why, monthlyUsd, owner: r.labels.owner ?? 'no owner label' });\n\n  // A resource is reported first and offered for removal only after the grace period. `blocker` means never remove it here.\n  function judge(kind, r, place, since, why, monthlyUsd, blocker) {\n    const seen = rows(r.key, 'noticed', since);\n    if (blocker) { if (!seen.length) add(kind, r, place, `${why}; ${blocker}`, monthlyUsd); return; }\n    if (rows(r.key, 'declined', since).some((x) => days(x.at) < settings.declineDays)) return;\n    if (!seen.length) add(kind, r, place, why, monthlyUsd);\n    else if (days(seen.map((x) => x.at).sort()[0]) >= settings.graceDays) ready.push({ kind, key: r.key, id: r.id, name: r.name, place, why, monthlyUsd, owner: r.labels.owner ?? 'no owner label', since, snapshot: kind === 'disk' ? `idle-${r.id}-${since.slice(0, 10).replaceAll('-', '')}` : null });\n    else waiting += 1;\n  }\n\n  for (const d of disks) {\n    const since = d.lastDetachAt ?? d.createdAt;\n    if (d.status !== 'READY' || d.users > 0 || kept(d) || days(since) < settings.minIdleDays) continue;\n    const managed = /^(pvc|gke)-/.test(d.name) || d.description.includes('kubernetes.io');\n    judge('disk', d, d.zone, since, `unattached for ${days(since)} days`, diskCost(d), managed ? 'made by Kubernetes, so the cluster owner must remove it' : null);\n  }\n\n  for (const a of addresses) {\n    if (a.status !== 'RESERVED' || a.addressType !== 'EXTERNAL' || a.users > 0 || kept(a) || days(a.createdAt) < settings.minIdleDays) continue;\n    const names = dns.filter((r) => r.ip === a.address).map((r) => r.name);\n    const blocker = names.length ? `DNS name ${names.join(', ')} still points to it` : dnsKnown ? null : 'DNS could not be checked';\n    judge('address', a, a.region, a.createdAt, `reserved and unused, created ${days(a.createdAt)} days ago`, 'address' in prices ? prices.address : null, blocker);\n  }\n\n  for (const v of vms) {\n    if (kept(v) || rows(v.key, 'noticed', v.createdAt).some((x) => days(x.at) < settings.declineDays)) continue;\n    if (v.status === 'TERMINATED' && v.lastStopAt && days(v.lastStopAt) >= settings.stoppedDays) {\n      const costs = v.diskKeys.map((k) => disks.find((d) => d.key === k)).map((d) => (d ? diskCost(d) : null));\n      add('vm', v, v.zone, `stopped for ${days(v.lastStopAt)} days; its disks still bill`, costs.length && !costs.includes(null) ? round(costs.reduce((s, c) => s + c, 0)) : null);\n    } else if (v.status === 'RUNNING' && v.cpuPeaks.length >= settings.cpuMinDays && v.cpuPeaks.every((p) => p * 100 < settings.cpuPeakPct)) {\n      add('vm', v, v.zone, `CPU peak ${round(Math.max(...v.cpuPeaks) * 100, 1)}% over ${v.cpuPeaks.length} days`, null);\n    }\n  }\n\n  const partial = incomplete.length > 0;\n  if (partial) waiting += ready.length;\n  ready.sort((a, b) => (b.monthlyUsd ?? -1) - (a.monthlyUsd ?? -1) || (a.key < b.key ? -1 : 1));\n  const remove = partial ? [] : ready.slice(0, settings.maxPerRun);\n  const deferred = partial ? 0 : ready.length - remove.length;\n\n  const line = (f) => `- ${f.kind} ${f.name} (${f.place}): ${f.why}, ${money(f.monthlyUsd)}, owner: ${f.owner}`;\n  const total = round(findings.reduce((s, f) => s + (f.monthlyUsd ?? 0), 0));\n  const message = [`Idle resources in ${project}: ${findings.length} new, ${remove.length} ready to remove, ${waiting} waiting. Known cost of the new ones: USD ${total}/month.`,\n    ...findings.map(line), ...(partial ? [`Scan incomplete, so nothing will be removed: ${incomplete.join('; ')}.`] : [])].join('\\n');\n  const vmList = findings.filter((f) => f.kind === 'vm');\n  return {\n    status: partial ? 'partial' : 'ok', report: findings.length > 0 || partial, findings, remove, vms: vmList, waiting, deferred, message,\n    newRows: findings.map((f) => ({ resource: f.key, kind: f.kind, name: f.name, status: 'noticed', monthlyUsd: f.monthlyUsd, at: now })),\n    vmText: vmList.map(line).join('\\n'),\n    approvalText: ['Remove these idle resources? Each disk is snapshotted first. A released IP address may not be available again.', ...remove.map(line)].join('\\n'),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "6a12d264-8c92-54f0-820a-48381a53334b",
+      "name": "Anything to report?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1620,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e56c5fba-a178-5893-807c-a9a8a6ce8682",
+              "leftValue": "={{ $json.report }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9c2e3613-78bc-5264-a9ed-05d09f7beb90",
+      "name": "Post findings",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1860,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.message }}"
+      }
+    },
+    {
+      "id": "87c55cee-853d-55f6-83f1-87704ba39a32",
+      "name": "One row per finding",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "newRows",
+        "options": {}
+      }
+    },
+    {
+      "id": "72b759c7-a818-559a-bfa2-2ccc229e4896",
+      "name": "Record findings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2100,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ledger"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Starts the grace period",
+      "notesInFlow": true
+    },
+    {
+      "id": "2fcb3f75-cea0-59c1-8d8c-31c8408cbc6e",
+      "name": "VM to review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1860,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8e3ae281-e526-5c74-ab3f-82db16eb4ae0",
+              "leftValue": "={{ $json.vms.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ef5ce626-08d2-5473-9f9a-4ed1f145da19",
+      "name": "Open rightsizing ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2100,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Review idle VMs in {{ $('Settings').first().json.projectId }}",
+        "additionalFields": {
+          "description": "={{ $json.vmText }}"
+        }
+      },
+      "notes": "VMs are never stopped or deleted here",
+      "notesInFlow": true
+    },
+    {
+      "id": "c3077ca3-a6b7-557c-8ee4-483f93d44df9",
+      "name": "Anything to remove?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0308ae99-dbe8-5897-923d-2b0ffb1f2551",
+              "leftValue": "={{ $json.remove.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ac3b35ee-9cc4-5993-a7c2-8e4f1697ad66",
+      "name": "Ask for approval",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.approvalText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "8f84ec46-7285-5cf8-aeb3-a9d70804453f",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2880,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "726db7dd-852d-5c53-aaf5-1edfd1272230",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "31523e88-81e1-5e5a-be9f-83a3a582ac30",
+      "name": "Declined rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const at = $('Build input').first().json.now;\nreturn $('Judge resources').first().json.remove.map((r) => ({ json: { resource: r.key, kind: r.kind, name: r.name, status: 'declined', monthlyUsd: r.monthlyUsd, at } }));"
+      }
+    },
+    {
+      "id": "8c984dc8-300d-5b8e-b8ab-f64083563ea0",
+      "name": "Record declined",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ledger"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Not asked again for 90 days",
+      "notesInFlow": true
+    },
+    {
+      "id": "a9a2c405-5aca-54a7-bffd-2f41991df282",
+      "name": "Disks to remove",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge resources').first().json.remove.filter((r) => r.kind === 'disk').map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "d87caf2b-8f9b-5aa5-968b-944d3279c948",
+      "name": "Recheck disks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/zones/{{ $json.place }}/disks/{{ $json.name }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Someone may have attached it while we waited",
+      "notesInFlow": true
+    },
+    {
+      "id": "463cfd55-affa-5b84-956b-c98198f80bf9",
+      "name": "Still unattached",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Disks to remove').all();\nreturn $input.all().flatMap((item, i) => {\n  const d = item.json;\n  const free = !d.users?.length && d.status === 'READY' && (d.lastDetachTimestamp ?? d.creationTimestamp) === plan[i].json.since;\n  return free ? [{ json: plan[i].json }] : [];\n});"
+      }
+    },
+    {
+      "id": "3e8e4e6b-9318-5a8b-ab62-75c79ddc98bf",
+      "name": "Snapshot disks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/zones/{{ $json.place }}/disks/{{ $json.name }}/createSnapshot",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.snapshot, labels: { 'created-by': 'idle-finder' } }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "d8a7f8fe-5181-51fa-b98a-9e3276cfa1c7",
+      "name": "Wait for snapshots",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "amount": 5,
+        "unit": "minutes"
+      },
+      "webhookId": "0f93c6e0-d671-5c3b-b04c-786f1d811450"
+    },
+    {
+      "id": "d1baa034-b083-554e-b9ec-b6c9064e0699",
+      "name": "Snapshot names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4920,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Still unattached').all().map((i) => ({ json: i.json }));"
+      }
+    },
+    {
+      "id": "3227b06d-91c7-5c1c-94a5-f107a2461f7e",
+      "name": "Read snapshots",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5160,
+        0
+      ],
+      "parameters": {
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/global/snapshots/{{ $json.snapshot }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "60de23cd-a80e-53bf-bb1d-7650150d7c84",
+      "name": "Verify snapshots",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5400,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Snapshot names').all();\nreturn $input.all().map((item, i) => {\n  const d = plan[i].json;\n  const s = item.json;\n  return { json: { ...d, ready: s.status === 'READY' && String(s.sourceDisk ?? '').endsWith(`/zones/${d.place}/disks/${d.name}`) } };\n});"
+      }
+    },
+    {
+      "id": "7f2d3e91-0c25-51d5-bbc9-e2519af02a1e",
+      "name": "Snapshot ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5640,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f7f2ea16-4d21-5c31-b20e-74b1782266d3",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d22b3a5e-d711-5691-b264-ff59ab7d9a46",
+      "name": "Delete disk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5880,
+        0
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/zones/{{ $json.place }}/disks/{{ $json.name }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi"
+      }
+    },
+    {
+      "id": "b4555abe-18ef-5233-9c3a-911648aedc32",
+      "name": "Removed disk rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6120,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const at = $('Build input').first().json.now;\nreturn $('Snapshot ready?').all().map((i) => ({ json: { resource: i.json.key, kind: i.json.kind, name: i.json.name, status: 'removed', monthlyUsd: i.json.monthlyUsd, at } }));"
+      }
+    },
+    {
+      "id": "94d33ecc-6b25-50ac-89d4-549833d3db65",
+      "name": "Record removed disks",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6360,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ledger"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "2ef46143-23e8-5fb8-ad4d-200b3e2ce8fc",
+      "name": "Announce removal",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6360,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $('Snapshot ready?').all().filter((i) => i.json.name === $json.name).map((i) => `Deleted disk ${i.json.name} (${i.json.place}). To restore it, create a disk from snapshot ${i.json.snapshot}.`)[0] }}"
+      }
+    },
+    {
+      "id": "9b9b5a3a-22e2-5cb9-8c77-ba31187bde89",
+      "name": "Report kept disk",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5880,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=Kept disk {{ $json.name }} ({{ $json.place }}): snapshot {{ $json.snapshot }} is not ready, so nothing was deleted. The next run tries again."
+      }
+    },
+    {
+      "id": "5004a57b-cd67-5625-b0de-1f265f1c1e98",
+      "name": "Addresses to remove",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge resources').first().json.remove.filter((r) => r.kind === 'address').map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "3bbf66c2-a0c7-54fe-b512-3eaa1c47a8cb",
+      "name": "Recheck addresses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6900,
+        0
+      ],
+      "parameters": {
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/regions/{{ $json.place }}/addresses/{{ $json.name }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "29e2abe9-a8ab-5bff-a39a-188fe3fba3a7",
+      "name": "Still reserved",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7140,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Addresses to remove').all();\nreturn $input.all().flatMap((item, i) => (item.json.status === 'RESERVED' && !item.json.users?.length ? [{ json: plan[i].json }] : []));"
+      }
+    },
+    {
+      "id": "bf839372-8f70-5fe3-9a22-d2b794c0a15a",
+      "name": "Release address",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7380,
+        0
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://compute.googleapis.com/compute/v1/projects/{{ $('Settings').first().json.projectId }}/regions/{{ $json.place }}/addresses/{{ $json.name }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi"
+      }
+    },
+    {
+      "id": "8a502693-3176-59bb-86b6-78765da07814",
+      "name": "Released rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7620,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const at = $('Build input').first().json.now;\nreturn $('Still reserved').all().map((i) => ({ json: { resource: i.json.key, kind: i.json.kind, name: i.json.name, status: 'removed', monthlyUsd: i.json.monthlyUsd, at } }));"
+      }
+    },
+    {
+      "id": "6f2be826-a2cf-54ec-9ce7-83093aaa1297",
+      "name": "Record released addresses",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        7860,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ledger"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "List disks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List addresses",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List instances",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List DNS records",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read CPU peaks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read price list",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List disks": {
+      "main": [
+        [
+          {
+            "node": "Wait for the scan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List addresses": {
+      "main": [
+        [
+          {
+            "node": "Wait for the scan",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "List instances": {
+      "main": [
+        [
+          {
+            "node": "Wait for the scan",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "List DNS records": {
+      "main": [
+        [
+          {
+            "node": "Wait for the scan",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read CPU peaks": {
+      "main": [
+        [
+          {
+            "node": "Wait for the scan",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Read price list": {
+      "main": [
+        [
+          {
+            "node": "Wait for the scan",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Read ledger": {
+      "main": [
+        [
+          {
+            "node": "Wait for the scan",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Wait for the scan": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge resources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge resources": {
+      "main": [
+        [
+          {
+            "node": "Anything to report?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to remove?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to report?": {
+      "main": [
+        [
+          {
+            "node": "Post findings",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One row per finding",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "VM to review?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per finding": {
+      "main": [
+        [
+          {
+            "node": "Record findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VM to review?": {
+      "main": [
+        [
+          {
+            "node": "Open rightsizing ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to remove?": {
+      "main": [
+        [
+          {
+            "node": "Ask for approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for approval": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Disks to remove",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Addresses to remove",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Declined rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Declined rows": {
+      "main": [
+        [
+          {
+            "node": "Record declined",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disks to remove": {
+      "main": [
+        [
+          {
+            "node": "Recheck disks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck disks": {
+      "main": [
+        [
+          {
+            "node": "Still unattached",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still unattached": {
+      "main": [
+        [
+          {
+            "node": "Snapshot disks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snapshot disks": {
+      "main": [
+        [
+          {
+            "node": "Wait for snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for snapshots": {
+      "main": [
+        [
+          {
+            "node": "Snapshot names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snapshot names": {
+      "main": [
+        [
+          {
+            "node": "Read snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read snapshots": {
+      "main": [
+        [
+          {
+            "node": "Verify snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify snapshots": {
+      "main": [
+        [
+          {
+            "node": "Snapshot ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Snapshot ready?": {
+      "main": [
+        [
+          {
+            "node": "Delete disk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report kept disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete disk": {
+      "main": [
+        [
+          {
+            "node": "Removed disk rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Removed disk rows": {
+      "main": [
+        [
+          {
+            "node": "Record removed disks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Announce removal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Addresses to remove": {
+      "main": [
+        [
+          {
+            "node": "Recheck addresses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck addresses": {
+      "main": [
+        [
+          {
+            "node": "Still reserved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still reserved": {
+      "main": [
+        [
+          {
+            "node": "Release address",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release address": {
+      "main": [
+        [
+          {
+            "node": "Released rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Released rows": {
+      "main": [
+        [
+          {
+            "node": "Record released addresses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every Monday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "List disks": [
+      {
+        "json": {
+          "items": {
+            "zones/us-central1-a": {
+              "disks": [
+                {
+                  "id": "5001",
+                  "name": "orders-db-old",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+                  "sizeGb": "500",
+                  "type": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/diskTypes/pd-ssd",
+                  "status": "READY",
+                  "creationTimestamp": "2026-02-01T07:00:00.000Z",
+                  "lastDetachTimestamp": "2026-11-01T07:00:00.000Z",
+                  "labels": {
+                    "owner": "amara"
+                  }
+                },
+                {
+                  "id": "5002",
+                  "name": "etl-scratch",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-b",
+                  "sizeGb": "200",
+                  "type": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-b/diskTypes/pd-standard",
+                  "status": "READY",
+                  "creationTimestamp": "2026-09-01T07:00:00.000Z",
+                  "lastDetachTimestamp": "2026-12-01T07:00:00.000Z"
+                },
+                {
+                  "id": "5003",
+                  "name": "pvc-7f3a",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+                  "sizeGb": "100",
+                  "type": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/diskTypes/pd-balanced",
+                  "status": "READY",
+                  "creationTimestamp": "2026-06-01T07:00:00.000Z",
+                  "lastDetachTimestamp": "2026-10-01T07:00:00.000Z"
+                },
+                {
+                  "id": "5004",
+                  "name": "build-runner",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+                  "sizeGb": "100",
+                  "type": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/diskTypes/pd-balanced",
+                  "status": "READY",
+                  "creationTimestamp": "2026-01-10T07:00:00.000Z",
+                  "users": [
+                    "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/instances/build-runner"
+                  ]
+                },
+                {
+                  "id": "5005",
+                  "name": "api-1",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+                  "sizeGb": "50",
+                  "type": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/diskTypes/pd-balanced",
+                  "status": "READY",
+                  "creationTimestamp": "2026-01-10T07:00:00.000Z",
+                  "users": [
+                    "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/instances/api-1"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "List addresses": [
+      {
+        "json": {
+          "items": {
+            "regions/us-central1": {
+              "addresses": [
+                {
+                  "id": "6001",
+                  "name": "old-vpn-ip",
+                  "address": "203.0.113.10",
+                  "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+                  "status": "RESERVED",
+                  "addressType": "EXTERNAL",
+                  "creationTimestamp": "2025-03-01T07:00:00.000Z"
+                },
+                {
+                  "id": "6002",
+                  "name": "promo-ip",
+                  "address": "203.0.113.20",
+                  "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+                  "status": "RESERVED",
+                  "addressType": "EXTERNAL",
+                  "creationTimestamp": "2025-05-01T07:00:00.000Z",
+                  "labels": {
+                    "owner": "wei"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "List instances": [
+      {
+        "json": {
+          "items": {
+            "zones/us-central1-a": {
+              "instances": [
+                {
+                  "id": "7001",
+                  "name": "build-runner",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+                  "status": "TERMINATED",
+                  "creationTimestamp": "2026-01-10T07:00:00.000Z",
+                  "disks": [
+                    {
+                      "source": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/disks/build-runner"
+                    }
+                  ],
+                  "lastStopTimestamp": "2026-10-20T07:00:00.000Z",
+                  "labels": {
+                    "owner": "priya"
+                  }
+                },
+                {
+                  "id": "7002",
+                  "name": "reporting",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+                  "status": "RUNNING",
+                  "creationTimestamp": "2026-01-10T07:00:00.000Z",
+                  "disks": []
+                },
+                {
+                  "id": "7003",
+                  "name": "api-1",
+                  "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+                  "status": "RUNNING",
+                  "creationTimestamp": "2026-01-10T07:00:00.000Z",
+                  "disks": [
+                    {
+                      "source": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/disks/api-1"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "List DNS records": [
+      {
+        "json": {
+          "rrsets": [
+            {
+              "name": "promo.example.com.",
+              "type": "A",
+              "ttl": 300,
+              "rrdatas": [
+                "203.0.113.20"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "Read CPU peaks": [
+      {
+        "json": {
+          "timeSeries": [
+            {
+              "resource": {
+                "type": "gce_instance",
+                "labels": {
+                  "instance_id": "7002"
+                }
+              },
+              "points": [
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.012
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.02
+                  }
+                }
+              ]
+            },
+            {
+              "resource": {
+                "type": "gce_instance",
+                "labels": {
+                  "instance_id": "7003"
+                }
+              },
+              "points": [
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                },
+                {
+                  "value": {
+                    "doubleValue": 0.4
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "Read price list": [
+      {
+        "json": {
+          "key": "pd-ssd",
+          "monthlyUsd": 0.17
+        }
+      },
+      {
+        "json": {
+          "key": "pd-standard",
+          "monthlyUsd": 0.04
+        }
+      },
+      {
+        "json": {
+          "key": "pd-balanced",
+          "monthlyUsd": 0.1
+        }
+      },
+      {
+        "json": {
+          "key": "address",
+          "monthlyUsd": 7.3
+        }
+      }
+    ],
+    "Read ledger": [
+      {
+        "json": {
+          "resource": "disk/us-central1-a/orders-db-old",
+          "kind": "disk",
+          "name": "orders-db-old",
+          "status": "noticed",
+          "monthlyUsd": 85,
+          "at": "2026-12-14T07:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "resource": "address/us-central1/old-vpn-ip",
+          "kind": "address",
+          "name": "old-vpn-ip",
+          "status": "noticed",
+          "monthlyUsd": 7.3,
+          "at": "2026-12-14T07:00:00.000Z"
+        }
+      }
+    ],
+    "Post findings": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record findings": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open rightsizing ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask for approval": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Record declined": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Recheck disks": [
+      {
+        "json": {
+          "id": "5001",
+          "name": "orders-db-old",
+          "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+          "sizeGb": "500",
+          "type": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/diskTypes/pd-ssd",
+          "status": "READY",
+          "creationTimestamp": "2026-02-01T07:00:00.000Z",
+          "lastDetachTimestamp": "2026-11-01T07:00:00.000Z",
+          "labels": {
+            "owner": "amara"
+          }
+        }
+      }
+    ],
+    "Snapshot disks": [
+      {
+        "json": {
+          "name": "operation-1",
+          "status": "RUNNING"
+        }
+      }
+    ],
+    "Wait for snapshots": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read snapshots": [
+      {
+        "json": {
+          "name": "idle-5001-20261101",
+          "status": "READY",
+          "sourceDisk": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/disks/orders-db-old"
+        }
+      }
+    ],
+    "Delete disk": [
+      {
+        "json": {
+          "name": "operation-2",
+          "status": "PENDING"
+        }
+      }
+    ],
+    "Record removed disks": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Announce removal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report kept disk": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Recheck addresses": [
+      {
+        "json": {
+          "id": "6001",
+          "name": "old-vpn-ip",
+          "address": "203.0.113.10",
+          "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+          "status": "RESERVED",
+          "addressType": "EXTERNAL",
+          "creationTimestamp": "2025-03-01T07:00:00.000Z"
+        }
+      }
+    ],
+    "Release address": [
+      {
+        "json": {
+          "name": "operation-3",
+          "status": "PENDING"
+        }
+      }
+    ],
+    "Record released addresses": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

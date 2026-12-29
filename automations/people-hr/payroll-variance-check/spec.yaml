@@ -1,0 +1,67 @@
+title: Payroll variance check before approval
+summary: Compares the next payroll draft with the last run and with approved changes, blocks leavers, unexplained hires and swapped bank accounts, and asks a second reviewer about the rest.
+effort: L
+tags: [payroll, hr, finance, gusto, fraud-control]
+problem: >
+  Payroll is approved by looking at the total. A leaver still on the run, a raise entered twice, a bonus that was
+  never agreed or a bank account quietly replaced all fit inside a total that looks normal. After the money has
+  gone, getting it back is slow and sometimes impossible.
+who: [Payroll administrators, Finance managers, People operations]
+bottlenecks:
+  - {before: "Someone scrolls the register comparing it with last month from memory", after: "Every line is compared with the last run on the same pay schedule"}
+  - {before: "Changes live in email and chat, so a difference cannot be explained quickly", after: "Approved changes with an amount explain differences, and only the remainder is flagged"}
+  - {before: "A replaced bank account is noticed when the employee complains", after: "Account ids are compared with the last passed run before money moves"}
+  - {before: "The person who typed the change also approves the run", after: "Self-approved changes count for nothing and a second reviewer signs off"}
+trigger: {type: schedule, detail: "Every two hours in the working day, so a draft that is corrected is checked again."}
+inputs:
+  - {name: payroll, type: "{id, periodStart, periodEnd, checkDate, truncated}", source: Gusto payrolls, required: true, notes: "The next draft with a check date today or later"}
+  - {name: lines, type: "array of {employeeId, name, known, terminatedOn, excluded, gross, overtimeHours}", source: "Gusto draft and employees", required: true}
+  - {name: previous, type: "array of {employeeId, gross, name, terminatedOn}", source: Gusto last processed run, required: true}
+  - {name: changes, type: "array of {employeeId, type, amount, periodEnd, enteredBy, approvedBy}", source: Changes tab, required: false, notes: "type is raise, bonus, unpaid_leave, other, new_hire, bank or termination_pay; amount is the change in gross"}
+  - {name: accounts, type: "array of {employeeId, id, routing, last}", source: Gusto bank accounts, required: false, notes: "Account number arrives masked"}
+  - {name: snapshot, type: "array of {employeeId, fingerprint, checkedAt}", source: Banks tab, required: false}
+  - {name: checked, type: "array of text", source: Checks tab, required: false, notes: "Results already reported"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "100 and 10% to review, 30% to block, total 5%, overtime 40 h"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: status, type: "blocked, review, clean or unchanged", destination: Routing}
+  - {name: findings, type: "array of {severity, employeeId, code, message}", destination: "Findings tab, Slack, email and Jira"}
+  - {name: report, type: text, destination: "Slack, Gmail and Jira"}
+  - {name: snapshot, type: array, destination: Banks tab, notes: "Stored only for a passed run"}
+  - {name: signature, type: text, destination: Checks tab}
+steps:
+  - {name: Timer, kind: trigger, detail: "Looks for a draft that is due.", make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read the figures, kind: fetch, detail: "Draft, last run, employees, bank accounts, approved changes and the last snapshot.", make: "HTTP, Google Sheets", zapier: "Webhooks, Google Sheets"}
+  - {name: Check the run, kind: logic, detail: "Applies every rule to every line and to the total.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route by verdict, kind: decision, detail: "Blocked, review or clean.", make: Router, zapier: Paths}
+  - {name: Second reviewer, kind: human, detail: "Reads the findings and releases or holds the run.", make: Slack, zapier: Slack}
+  - {name: Tell people, kind: action, detail: "Posts the report, emails finance and opens a ticket when blocked or held.", make: "Slack, Gmail, Jira", zapier: "Slack, Gmail, Jira"}
+  - {name: Keep the record, kind: store, detail: "Findings, result and the bank snapshot of a passed run.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "A change explains pay only if it is for this period and was approved by someone other than the person who entered it."
+  - "Unexplained difference over 100 and over 10% of last pay is reviewed; over 30% blocks."
+  - "Paid with no employee record, new with no approved hire, or left before the period with no approved final pay: blocked."
+  - "Replaced or changed bank account with no approved bank change: blocked. Same routing number and visible digits as another person: reviewed."
+  - "More than 40 overtime hours, zero pay, or someone paid last run and absent now: reviewed."
+  - "Total gross moving more than 5% is reviewed."
+  - "A list at the 100-item page limit blocks the run, because part of it was not read."
+  - "The same result for the same draft is reported once."
+failure_modes:
+  - {what: "Gusto is unavailable", handling: "The run fails and nothing is logged. The next timer run checks again"}
+  - {what: "The draft has not been calculated", handling: "Gusto returns no amounts, so people show as zero pay or the run fails. Calculate the draft first"}
+  - {what: "No earlier run on the pay schedule", handling: "Nothing is checked. Check the first run by hand"}
+  - {what: "The reviewer does not answer", handling: "Silence counts as no: the run is logged as held and a ticket is opened"}
+idempotency: A result is identified by the draft, its total, headcount and findings. A corrected draft gives a new result and is checked again.
+security: "Reads payroll only and never submits or changes it. The token needs read scopes. Amounts and names go to Slack and Jira, so restrict that channel and project."
+limits: "Gusto does not know from this flow that a run is blocked: a person can still submit it. Over 100 employees needs paging. It compares gross pay, not tax or deductions, and cannot prove the approver is a different human from the one who typed the names in the sheet."
+metrics: [Findings per run, Share of findings that were real errors, Corrections after payday, Hours from draft to sign-off]
+setup:
+  - "Create a sheet with tabs Changes (employeeId, type, amount, periodEnd, enteredBy, approvedBy), Banks (employeeId, fingerprint, checkedAt), Findings (payrollId, severity, employeeId, code, message, loggedAt) and Checks (signature, payrollId, result, loggedAt)."
+  - "Protect the Changes tab so that only payroll and finance can edit it."
+  - "Add a Gusto token with read scopes for payrolls, employees and payment methods, then connect Google Sheets, Slack, Gmail and Jira."
+  - "Run it beside your current process for two pay cycles and tune the limits."
+sources:
+  - {title: "Gusto: get a single payroll", url: "https://docs.gusto.com/embedded-payroll/reference/get-v1-companies-company_id-payrolls-payroll_id", note: "employee_compensations, gross_pay and the page limit"}
+  - {title: "Gusto: list payrolls", url: "https://docs.gusto.com/embedded-payroll/reference/get-v1-companies-company_id-payrolls", note: "processing_statuses and pay schedule fields"}
+  - {title: "Gusto: list employee bank accounts", url: "https://docs.gusto.com/embedded-payroll/reference/get-v1-employees-employee_id-bank_accounts", note: "Account id, routing number and masked account number"}
+  - {title: "Netchex: the pre-payroll review", url: "https://netchex.com/blog/the-pre-payroll-review-that-catches-errors-before-the-money-leaves/", note: "The checks a manual variance review makes"}

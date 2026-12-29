@@ -1,0 +1,66 @@
+title: Check impossible travel sign-ins and end sessions when warranted
+summary: Compares each Okta session start with the person's last trusted place, asks the owner about doubtful ones and ends sessions for the worst, with a circuit breaker for mass false alarms.
+effort: L
+tags: [security, identity, okta, account-takeover, detection]
+problem: >
+  Impossible travel alerts are noisy. VPN exits, mobile networks and real trips trigger them, so analysts learn to close
+  them unread, and the one stolen session among them stays open for hours.
+who: [Security operations, IT teams using Okta without a dedicated SOC]
+bottlenecks:
+  - {before: Every distant sign-in raises the same alert, after: "Device, country, proxy, privilege, office networks and travel notices grade it"}
+  - {before: An analyst messages the person and waits, after: "The owner gets the question at once and silence for 30 minutes counts against the session"}
+  - {before: Sessions stay open while the alert queues, after: "A high scoring sign-in has its sessions ended in the same run"}
+  - {before: A bad location update floods the queue and locks people out, after: "More than five containments in one run are held for a person"}
+trigger: {type: schedule, detail: "Every ten minutes, reading the last twenty minutes of sign-ins so that nothing falls between runs."}
+inputs:
+  - {name: events, type: array, source: Okta System Log, required: true}
+  - {name: state, type: array, source: Postgres signin_state, required: false}
+  - {name: cases, type: array, source: Postgres travel_cases, required: false}
+  - {name: answers, type: "array of {caseId, email, answer}", source: "Answers tab, filled by a form", required: false}
+  - {name: travel, type: "array of {email, country, from, to}", source: Travel tab, required: false}
+outputs:
+  - {name: actions, type: array, destination: "Okta, Jira, Slack, Postgres"}
+  - {name: state, type: array, destination: Postgres}
+  - {name: summary, type: string, destination: Slack}
+steps:
+  - {name: Poll, kind: trigger, detail: Every ten minutes., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read state, kind: fetch, detail: "Last places, open cases, answers and travel notices.", make: "Postgres, Google Sheets", zapier: "Postgres, Google Sheets"}
+  - {name: Read sign-ins, kind: fetch, detail: Session starts from the Okta System Log., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Grade each account, kind: decision, detail: "Distance, speed and context points; answers and timeouts for open questions.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: End sessions, kind: action, detail: "Sessions and OAuth tokens are cleared, an incident is opened.", make: "HTTP, Jira", zapier: "Webhooks, Jira"}
+  - {name: Ask the owner, kind: human, detail: "A Slack direct message with a form link.", make: Slack, zapier: Slack}
+  - {name: Remember, kind: store, detail: "Cases and last trusted places.", make: Postgres, zapier: Postgres}
+decision_rules:
+  - "Only successful sign-ins with coordinates, newer than the last one seen, are compared. A first sign-in is the baseline."
+  - "Listed office or VPN networks teach the device and country but do not move the person."
+  - "Flag when the distance is at least 500 km and needs more than 900 km/h, about airliner speed."
+  - "Points: new device 2, new country 1, proxy 1, privileged account 1. Three or more ends sessions, one or two asks the owner, none is noted."
+  - "A travel notice for that country and date turns a finding into a note."
+  - "A flagged sign-in is not learned. A confirmed one is."
+  - "Only the owner's answer counts. No, or 30 minutes of silence, ends sessions."
+  - "One open case per person for 24 hours. More than five containments in one run are all held."
+failure_modes:
+  - {what: GeoIP places a mobile or satellite user far away, handling: "Known devices are asked, not cut off; add the network to the office list if it is yours"}
+  - {what: The owner cannot be found on Slack, handling: "Security is told and the question still times out, which ends the sessions"}
+  - {what: 1000 or more sign-ins in the window, handling: The run summary warns that some were not checked}
+  - {what: A run is missed for more than twenty minutes, handling: "Sign-ins in the gap are not examined. Raise the lookback or add a cursor"}
+idempotency: Sign-ins at or before the stored time are skipped, case ids come from the Okta event id and an open case silences repeats for a day.
+security: >
+  Ending sessions is automatic and reversible by signing in again; suspending an account is left to a person. An attacker who holds the Slack account could answer
+  the form as the owner, so the form must record a verified address and Slack should require its own sign-in.
+  No approval is asked before sessions end, because waiting would leave a stolen session open and the user only has to sign in again.
+limits: >
+  Sees Okta session starts only. Does not detect a stolen token replayed from a nearby address, nor anything that never creates a session.
+  Device recognition relies on the Okta device token hash and location on Okta's GeoIP data.
+  Okta says ending sessions does not end sessions already created inside web or native apps. The device hash is read from debugData.dtHash, which Okta does not document as a stable field; if it is missing, every device counts as new.
+metrics: [Findings per week by outcome, Share of questions answered in time, Containments later judged false, Minutes from sign-in to session end]
+setup:
+  - "Run schema.sql."
+  - "Create a Google Sheet with tabs Answers (caseId, email, answer) and Travel (email, country, from, to), and a form that writes to Answers and collects the signed-in address."
+  - "Create an Okta API token, a Slack app with users:read.email and chat:write, and Jira credentials."
+  - "Set your office and VPN network numbers, privileged logins and form address in Settings."
+sources:
+  - {title: "Microsoft: investigating impossible travel alerts", url: "https://learn.microsoft.com/en-us/defender-cloud-apps/investigate-anomaly-alerts", note: "VPN and travel false positives, known traveler list, contacting the user"}
+  - {title: "Elastic rule: Okta sessions from different geolocations", url: "https://www.elastic.co/guide/en/security/current/okta-user-sessions-started-from-different-geolocations.html", note: "Proxy flag and device hash in triage"}
+  - {title: "Okta System Log query", url: "https://developer.okta.com/docs/reference/system-log-query/", note: "Filters, since, paging"}
+  - {title: "Okta support: unexpected location", url: "https://support.okta.com/help/s/article/Why-the-User-location-shows-in-a-different-country", note: VPN and GeoIP causes}

@@ -209,12 +209,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO handoffs (deal_id, status, attempt, updated_at) VALUES ($1::text, 'working', 1, $2::timestamptz)\nON CONFLICT (deal_id) DO UPDATE SET status = 'working', attempt = handoffs.attempt + 1, updated_at = EXCLUDED.updated_at\nWHERE handoffs.status IN ('open', 'asked') OR (handoffs.status = 'working' AND handoffs.updated_at < EXCLUDED.updated_at - interval '1 hour')\nRETURNING deal_id, attempt",
+        "query": "WITH done AS (INSERT INTO handoffs (deal_id, status, attempt, updated_at) VALUES ($1::text, 'working', 1, $2::timestamptz)\nON CONFLICT (deal_id) DO UPDATE SET status = 'working', attempt = handoffs.attempt + 1, updated_at = EXCLUDED.updated_at\nWHERE handoffs.status IN ('open', 'asked') OR (handoffs.status = 'working' AND handoffs.updated_at < EXCLUDED.updated_at - interval '1 hour')\nRETURNING deal_id, attempt) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [String($('Deal won').first().json.body.dealId), new Date().toISOString()] }}"
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Unfinished handoffs can be taken again",
       "notesInFlow": true
     },
@@ -302,7 +303,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "0c0aa9f9-7be6-53d7-8a7e-ae7ed16df60e",
@@ -325,6 +327,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "Labels name the sponsor and the technical contact",
       "notesInFlow": true
     },
@@ -344,7 +347,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "48cacec3-6b70-5c5b-990a-d3fe9ffa6846",
@@ -367,6 +371,7 @@
           "value": "Plan"
         }
       },
+      "executeOnce": true,
       "notes": "Steps for each product",
       "notesInFlow": true
     },
@@ -390,7 +395,8 @@
           "mode": "name",
           "value": "Team"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "83d2dbe6-a32e-554f-98a3-abdfabb7d097",
@@ -408,7 +414,8 @@
           "queryReplacement": "={{ [new Date().toISOString().slice(0, 10)] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "43fc7901-7287-5c9d-9b4b-f92f2d6302fd",
@@ -667,6 +674,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ properties: { hs_timestamp: new Date(Date.parse($('Build input').first().json.now) + 864e5).toISOString(), hs_task_subject: `Complete the handoff of ${$('Build input').first().json.deal.name}`, hs_task_body: $('Check the handoff').first().json.taskBody, hs_task_priority: 'HIGH', hs_task_type: 'TODO', hs_task_status: 'NOT_STARTED', hubspot_owner_id: $('Build input').first().json.rep?.id ?? $('Settings').first().json.managerOwnerId }, associations: [{ to: { id: $('Build input').first().json.deal.id }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 216 }] }] }) }}"
       },
+      "executeOnce": true,
       "notes": "Due tomorrow",
       "notesInFlow": true
     },
@@ -721,7 +729,8 @@
           "value": "={{ $('Settings').first().json.managerChannel }}"
         },
         "text": "={{ $('Check the handoff').first().json.escalation }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "ce778aa5-eb55-56dc-8caf-86b71675b34d",
@@ -734,11 +743,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE handoffs SET status = 'open', problem = $3::text WHERE deal_id = $1::text AND attempt = $2::int RETURNING deal_id",
+        "query": "WITH done AS (UPDATE handoffs SET status = 'open', problem = $3::text WHERE deal_id = $1::text AND attempt = $2::int RETURNING deal_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.deal.id, $('Build input').first().json.attempt, $('Check the handoff').first().json.missing.join('; ')] }}"
         }
       },
+      "executeOnce": true,
       "notes": "The next request takes it again",
       "notesInFlow": true
     },
@@ -753,11 +763,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE handoffs SET status = 'asked' WHERE deal_id = $1::text AND attempt = $2::int RETURNING deal_id",
+        "query": "WITH done AS (UPDATE handoffs SET status = 'asked' WHERE deal_id = $1::text AND attempt = $2::int RETURNING deal_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.deal.id, $('Build input').first().json.attempt] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "37e81545-de6b-58ce-9f49-9dcafc73909e",
@@ -793,7 +804,8 @@
             }
           }
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "5d4260a6-bae7-5ca9-ac74-a0494f0482f5",
@@ -806,7 +818,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE handoffs SET status = CASE WHEN $3::boolean THEN 'creating' ELSE 'open' END WHERE deal_id = $1::text AND attempt = $2::int AND status = 'asked' RETURNING status",
+        "query": "WITH done AS (UPDATE handoffs SET status = CASE WHEN $3::boolean THEN 'creating' ELSE 'open' END WHERE deal_id = $1::text AND attempt = $2::int AND status = 'asked' RETURNING status) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.deal.id, $('Build input').first().json.attempt, $json.data?.approved === true] }}"
         }
@@ -849,7 +861,8 @@
           "value": "={{ $('Settings').first().json.channel }}"
         },
         "text": "=The handoff of *{{ $('Build input').first().json.deal.name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}* was not confirmed. Correct the deal or its notes in HubSpot. It is checked again when HubSpot sends the deal the next time."
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "27c2b901-5826-5400-85bc-3f5d04c5dcde",
@@ -869,7 +882,8 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ name: $('Check the handoff').first().json.channelName }) }}"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "executeOnce": true
     },
     {
       "id": "f70c7bca-01bc-5c62-89de-1996e1a178f6",
@@ -942,7 +956,8 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ data: { name: $('Check the handoff').first().json.project.name, workspace: $('Settings').first().json.asanaWorkspace, start_on: $('Check the handoff').first().json.project.startOn, due_on: $('Check the handoff').first().json.project.dueOn, notes: $('Check the handoff').first().json.brief } }) }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "452ed771-06ea-5864-bb6e-7f7f53f78bd7",
@@ -994,6 +1009,7 @@
         },
         "text": "={{ $('Check the handoff').first().json.brief.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nProject: {{ $('Create project').first().json.data.permalink_url }}"
       },
+      "executeOnce": true,
       "notes": "In the new channel, or in the team channel if there is none",
       "notesInFlow": true
     },
@@ -1015,6 +1031,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ properties: { hs_timestamp: new Date(Date.parse($('Build input').first().json.now) + 864e5).toISOString(), hs_task_subject: `Introduce customer success to ${$('Build input').first().json.company.name}`, hs_task_body: $('Check the handoff').first().json.introduction, hs_task_priority: 'HIGH', hs_task_type: 'EMAIL', hs_task_status: 'NOT_STARTED', hubspot_owner_id: $('Build input').first().json.rep?.id ?? $('Settings').first().json.managerOwnerId }, associations: [{ to: { id: $('Build input').first().json.deal.id }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 216 }] }] }) }}"
       },
+      "executeOnce": true,
       "notes": "The introduction comes from the person the customer knows",
       "notesInFlow": true
     },
@@ -1078,11 +1095,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE handoffs SET status = 'done', problem = NULL, csm_email = $2::text, go_live = $3::date, project_url = $4::text WHERE deal_id = $1::text RETURNING deal_id",
+        "query": "WITH done AS (UPDATE handoffs SET status = 'done', problem = NULL, csm_email = $2::text, go_live = $3::date, project_url = $4::text WHERE deal_id = $1::text RETURNING deal_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.deal.id, $('Check the handoff').first().json.csmEmail ?? '', $('Build input').first().json.deal.goLive, $('Create project').first().json.data.permalink_url] }}"
         }
-      }
+      },
+      "executeOnce": true
     }
   ],
   "connections": {

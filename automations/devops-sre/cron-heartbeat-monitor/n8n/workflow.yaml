@@ -1,0 +1,167 @@
+nodes:
+  - name: Heartbeat received
+    type: webhook
+    section: 1. Receive
+    note: Jobs post start, success and fail. A timer posts sweep
+    params:
+      httpMethod: POST
+      path: heartbeat
+      authentication: headerAuth
+      responseMode: responseNode
+      options: {}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, opsChannel: '#ops', escalateTo: ops-lead@example.com, watcherUrl: 'https://watcher.example.com/ping/monitor', remindMin: 240, escalateMin: 60, shortRatio: 0.2, minHistory: 5, minMedianMin: 5}
+  - name: Read request
+    type: code
+    code: |
+      const b = $('Heartbeat received').first().json.body ?? {};
+      const sweep = b.event === 'sweep';
+      const ping = ['start', 'success', 'fail'].includes(b.event) && /^[A-Za-z0-9._-]{1,80}$/.test(b.job ?? '') && /^[A-Za-z0-9._-]{1,80}$/.test(b.runId ?? '');
+      return [{ json: { ok: sweep || ping, sweep, job: ping ? b.job : null, event: b.event ?? null, runId: ping ? b.runId : null, now: new Date().toISOString() } }];
+  - {name: 'Valid request?', type: if, when: $json.ok}
+  - name: Reject request
+    type: respondToWebhook
+    params:
+      respondWith: json
+      responseBody: '={{ { error: ''send event start, success, fail or sweep, with job and runId for a run'' } }}'
+      options: {responseCode: 400}
+    after: Valid request?:false
+  - {name: 'Is it a sweep?', type: if, after: 'Valid request?:true', when: $json.sweep}
+  - name: Store ping
+    type: postgres
+    params:
+      operation: executeQuery
+      query: INSERT INTO pings (job, event, run_id, at) VALUES ($1, $2, $3, $4::timestamptz) ON CONFLICT (job, run_id, event) DO NOTHING RETURNING job
+      options: {queryReplacement: '={{ [$json.job, $json.event, $json.runId, $json.now] }}'}
+    section: 2. Record the ping
+    after: Is it a sweep?:false
+    note: A repeated ping is stored once
+    always: true
+  - name: Answer ping
+    type: respondToWebhook
+    params:
+      respondWith: json
+      responseBody: '={{ { received: true } }}'
+      options: {responseCode: 200}
+    note: Answer before any alerting, so jobs never wait
+  - name: Read job register
+    type: googleSheets
+    section: 3. Load
+    after: ['Is it a sweep?:true', Answer ping]
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: '={{ $(''Settings'').first().json.sheetId }}'}
+      sheetName: {__rl: true, mode: name, value: Jobs}
+  - name: Read recent pings
+    type: postgres
+    params:
+      operation: executeQuery
+      query: SELECT job, event, run_id AS "runId", to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at FROM pings WHERE at > $1::timestamptz - interval '35 days' ORDER BY pings.at
+      options: {queryReplacement: '={{ [$(''Read request'').first().json.now] }}'}
+    always: true
+  - name: Read job states
+    type: postgres
+    params:
+      operation: executeQuery
+      query: SELECT job, status, coalesce(to_char(bad_since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '') AS "badSince", coalesce(to_char(alerted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '') AS "alertedAt", coalesce(to_char(escalated_at
+        AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '') AS "escalatedAt" FROM monitor_state
+      options: {}
+    always: true
+  - name: Build input
+    type: code
+    code: |
+      const request = $('Read request').first().json;
+      const settings = $('Settings').first().json;
+      const rows = (name) => $(name).all().map((i) => i.json).filter((r) => r.job);
+      const jobs = rows('Read job register').map((r) => ({
+        job: String(r.job), schedule: String(r.schedule ?? ''), graceMin: Number(r.graceMin) || 10, maxRunMin: Number(r.maxRunMin) || 60,
+        since: String(r.since || '2026-01-01'), pausedUntil: String(r.pausedUntil ?? ''), dependsOn: String(r.dependsOn ?? ''),
+        owner: String(r.owner ?? ''), channel: String(r.channel ?? ''), critical: String(r.critical).toLowerCase() === 'yes',
+      }));
+      const { opsChannel, escalateTo, remindMin, escalateMin, shortRatio, minHistory, minMedianMin } = settings;
+      return [{ json: { now: request.now, scope: request.job, jobs, pings: rows('Read recent pings'), states: rows('Read job states'),
+        settings: { opsChannel, escalateTo, remindMin, escalateMin, shortRatio, minHistory, minMedianMin } } }];
+  - {name: Judge heartbeats, type: logic, section: 4. Judge}
+  - name: One item per state
+    type: splitOut
+    after: Judge heartbeats
+    params:
+      fieldToSplitOut: states
+      options: {}
+    section: 5. Act
+  - name: Save job state
+    type: postgres
+    params:
+      operation: executeQuery
+      query: INSERT INTO monitor_state (job, status, bad_since, alerted_at, escalated_at) VALUES ($1, $2, NULLIF($3, '')::timestamptz, NULLIF($4, '')::timestamptz, NULLIF($5, '')::timestamptz) ON CONFLICT (job) DO UPDATE SET status = excluded.status, bad_since
+        = excluded.bad_since, alerted_at = excluded.alerted_at, escalated_at = excluded.escalated_at RETURNING job
+      options: {queryReplacement: '={{ [$json.job, $json.status, $json.badSince, $json.alertedAt, $json.escalatedAt] }}'}
+  - name: One item per message
+    type: splitOut
+    after: Judge heartbeats
+    params:
+      fieldToSplitOut: messages
+      options: {}
+  - name: Tell the job owner
+    type: slack
+    params:
+      select: channel
+      channelId: {__rl: true, mode: name, value: '={{ $json.channel }}'}
+      text: ={{ $json.text }}
+  - name: One item per page
+    type: splitOut
+    after: Judge heartbeats
+    params:
+      fieldToSplitOut: pages
+      options: {}
+  - name: Page on-call
+    type: httpRequest
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: '={{ JSON.stringify({ event_action: ''trigger'', dedup_key: $json.dedupKey, payload: { summary: $json.summary, source: $json.source, severity: ''critical'' } }) }}'
+      options: {}
+  - name: One item per recovered job
+    type: splitOut
+    after: Judge heartbeats
+    params:
+      fieldToSplitOut: resolves
+      options: {}
+  - name: Resolve page
+    type: httpRequest
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: '={{ JSON.stringify({ event_action: ''resolve'', dedup_key: $json.dedupKey }) }}'
+      options: {}
+  - name: One item per escalation
+    type: splitOut
+    after: Judge heartbeats
+    params:
+      fieldToSplitOut: escalations
+      options: {}
+  - name: Email the ops lead
+    type: gmail
+    params: {sendTo: '={{ $json.to }}', subject: '={{ $json.subject }}', emailType: text, message: '={{ $json.text }}'}
+  - {name: 'Was this a sweep?', type: if, section: 6. Watch the watcher, after: Judge heartbeats, when: $('Read request').first().json.sweep}
+  - name: Ping the outside watcher
+    type: httpRequest
+    after: Was this a sweep?:true
+    onError: continue
+    note: Silence here alerts someone outside n8n
+    params: {url: '={{ $(''Settings'').first().json.watcherUrl }}'}
+  - name: Answer sweep
+    type: respondToWebhook
+    params:
+      respondWith: json
+      responseBody: '={{ { checked: $(''Judge heartbeats'').first().json.jobs.length, status: $(''Judge heartbeats'').first().json.status } }}'
+      options: {responseCode: 200}

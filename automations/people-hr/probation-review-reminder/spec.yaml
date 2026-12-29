@@ -1,0 +1,67 @@
+title: Probation review reminders with decision deadlines
+summary: Works out each new starter's probation end and the last safe day to decide, chases the manager on a rising scale, and tells HR when a date is about to be missed or has passed.
+effort: M
+tags: [hr, probation, bamboohr, reminders, compliance]
+problem: >
+  Probation reviews live in a manager's head or a spreadsheet column. The end date arrives while the manager is busy,
+  and only then does someone ask whether the person passed. An extension agreed in a corridor may never be written
+  down. By then there is too little time to give notice, and HR learns about it last.
+who: [HR generalists, People operations teams, Managers with new starters]
+bottlenecks:
+  - {before: "HR keeps a tracker of end dates by hand", after: "Hire dates are read from the HR system every morning and the dates are calculated"}
+  - {before: "The reminder names the end date, when it is too late to act", after: "The reminder names the last day a decision still leaves full notice"}
+  - {before: "An extension is agreed but never confirmed in writing", after: "An extension without written confirmation before the old end date does not move the date"}
+  - {before: "Missed reviews are found months later", after: "A passed end date opens one ticket and reaches the HR partner every week until it is resolved"}
+trigger: {type: schedule, detail: "Weekdays at 07:00."}
+inputs:
+  - {name: employees, type: "array of {id, name, department, hireDate, managerEmail, status, endDateOverride}", source: BambooHR custom report, required: true, notes: "customProbationEndDate is a custom field you add for anyone with non-standard terms"}
+  - {name: leave, type: "array of {employeeId, start, end}", source: BambooHR time off requests, required: false, notes: "Approved leave only"}
+  - {name: reviews, type: "array of {employeeId, stage, outcome, submittedAt, extendedTo, confirmedInWritingOn}", source: Reviews tab fed by a form, required: false, notes: "stage is midpoint or final; outcome is done, pass, extend or fail"}
+  - {name: reminders, type: "array of {key, sentOn}", source: Reminders tab, required: false, notes: "What earlier runs sent"}
+  - {name: partners, type: "array of {department, email}", source: Partners tab, required: false, notes: "HR partner for each department"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Probation length, notice days and reminder windows"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: managerMails, type: array, destination: Gmail, notes: "Check-in or decision request"}
+  - {name: bookings, type: array, destination: Google Calendar, notes: "A review slot when the first decision reminder goes out"}
+  - {name: escalations, type: array, destination: HR partner by email, notes: "Decision date or end date passed"}
+  - {name: tickets, type: array, destination: Jira, notes: "Lapsed dates and failed probations"}
+  - {name: hrText, type: "text or null", destination: Slack}
+  - {name: logRows, type: array, destination: Reminders tab}
+steps:
+  - {name: Morning run, kind: trigger, detail: "Starts on weekdays.", make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Collect records, kind: fetch, detail: "Reads employees and approved leave from BambooHR, and review forms, the reminder log and HR partners from a sheet.", make: "BambooHR, Google Sheets", zapier: "BambooHR, Google Sheets"}
+  - {name: Work out deadlines, kind: logic, detail: "End date, valid extensions, decision deadline and reminder level for each person.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask managers, kind: action, detail: "Emails the manager and books a review slot.", make: "Gmail, Google Calendar", zapier: "Gmail, Google Calendar"}
+  - {name: Escalate, kind: action, detail: "Emails the HR partner, posts a digest and opens tickets for lapsed or failed probations.", make: "Gmail, Slack, Jira", zapier: "Gmail, Slack, Jira"}
+  - {name: Human decision, kind: human, detail: "The manager records pass, extend or end. HR handles any ending of employment.", make: Google Forms, zapier: Google Forms}
+  - {name: Log reminders, kind: store, detail: "Records each reminder so it is sent once.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Only active people hired on or after the tracking start date are followed. A missing hire date is reported to HR."
+  - "The end date is the custom field if set, else the hire date plus 6 calendar months, clamped to the end of a short month."
+  - "An extension moves the date only if it names a later date and was confirmed in writing on or before the current end date. Otherwise it is flagged."
+  - "The decision deadline is the end date minus 14 days of notice."
+  - "Reminder from 21 days before the deadline, urgent from 7 days (HR digest), critical after the deadline (HR partner), lapsed after the end date (ticket)."
+  - "Each level is sent once. Critical and lapsed repeat every 7 days."
+  - "A recorded pass closes the case. A recorded fail opens one HR ticket and sends nothing to anyone else."
+  - "A mid-probation check-in is asked from 7 days before the midpoint until 14 days after it, if none is recorded."
+  - "More than 20 days of approved leave inside probation is pointed out so an extension can be considered."
+failure_modes:
+  - {what: "BambooHR or the sheet is unavailable", handling: "The run fails and nothing is logged. The next morning sends what is due"}
+  - {what: "A manager has left or has no email", handling: "The HR digest says the reminder reached nobody, every day until fixed"}
+  - {what: "A run fails after some emails went out", handling: "The log is written last, so those emails can be sent twice. That is safer than not sending"}
+  - {what: "A decision is recorded by email instead of the form", handling: "The flow does not see it and keeps escalating until the row is added"}
+idempotency: Each reminder has a key of employee, stage, end date and level. A new end date after a valid extension starts a fresh cycle.
+security: Probation outcomes are personal data. Limit the sheet to HR, and give the BambooHR key a user who can see only these fields.
+limits: The dates and notice period are your policy, not legal advice. It counts calendar days, not working days, and does not know contract clauses. BambooHR marks the custom report endpoint for replacement by Datasets.
+metrics: [Share of decisions recorded before the deadline, Lapsed probations per quarter, Days between final reminder and decision]
+setup:
+  - "Create a Google Sheet with tabs Reviews (employeeId, stage, outcome, submittedAt, extendedTo, confirmedInWritingOn), Reminders (key, employeeId, stage, level, sentOn) and Partners (department, email)."
+  - "Point a review form at the Reviews tab, using plain dates (YYYY-MM-DD)."
+  - "Add a BambooHR API key, then connect Gmail, Google Calendar, Slack and Jira."
+  - "Set probation length, notice days and the tracking start date in Settings to match your contracts."
+sources:
+  - {title: "Acas: extending probation periods", url: "https://www.acas.org.uk/probation-periods/extension", note: An extension must be confirmed before the original period ends and told in writing}
+  - {title: "Acas: dismissal during probation", url: "https://www.acas.org.uk/probation-periods/dismissal", note: "Fair procedure and notice still apply, which is why the flow never acts on a fail"}
+  - {title: "BambooHR: request a custom report", url: "https://documentation.bamboohr.com/reference/request-custom-report", note: Request body and the deprecation notice}
+  - {title: "BambooHR: list time off requests", url: "https://documentation.bamboohr.com/reference/list-time-off-requests", note: "start, end and status parameters"}

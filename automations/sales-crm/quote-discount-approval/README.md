@@ -212,6 +212,7 @@ A typed-over price and a second quote send this one to two approvers.
 4. Create a private app that can read and write quotes, and read line items, products and deals.
 5. Create a HubSpot workflow or button that sends quoteId and reason to the webhook, with the secret header.
 6. Change the limits, margins and exchange rates to match your policy. Test with a quote for a company you made up.
+7. Read one test quote with associations=line_items and check that the answer lists them under the key 'line items', with a space. HubSpot's reference does not show it, and with another key every quote looks as if it had no lines.
 
 ### n8n
 
@@ -304,7 +305,7 @@ Run `python3 automations/_shared/tools/serve.py` and call `POST /run/quote-disco
 
 **Security and privacy.** Protect the webhook with a secret header. It accepts only a number and a reason, so a false call cannot change a price. Cost prices and margins appear in the messages to approvers, so do not post them in a shared channel. The People tab decides who can approve: let only the deal desk edit it.
 
-**Limits.** HubSpot does not stop a rep from publishing without approval. Remove the right to publish, or use the approval tool in Sales Hub, if you need a hard lock. The discount compares prices per billing period, not the length of the contract. A discount on the whole quote is seen only when the quote total is below the sum of its lines. Tax in the total can hide it.
+**Limits.** HubSpot does not stop a rep from publishing without approval. Remove the right to publish, or use the approval tool in Sales Hub, if you need a hard lock. The discount compares prices per billing period, not the length of the contract. A discount on the whole quote is seen only when the quote total is below the sum of its lines. Tax in the total can hide it. The HubSpot v3 paths used here become unsupported in September 2027, so move to the date-based versions before then.
 
 ## Measure it
 

@@ -308,7 +308,7 @@ Run `python3 automations/_shared/tools/serve.py` and call `POST /run/flood-gauge
 | A real flash flood rises more than 2 ft in 15 minutes | The first jump pages the duty officer if it would mean flooding. The next reading confirms the level |
 | Many gauges change at once | Each site gets its own message. PagerDuty and Slack rate limits apply above roughly one message per second |
 
-**Running it twice.** Postgres holds one state row per gauge, so an unchanged level sends nothing. The log has one row per gauge and minute. Page keys contain the gauge, event start and level, and PagerDuty rejects a second open incident with the same key.
+**Running it twice.** Postgres holds one state row per gauge, so an unchanged level sends nothing. The log has one row per gauge and minute. Each rise gets its own page key, because PagerDuty refuses a second open incident with the same key and a refusal would hold back the flood alert.
 
 **Security and privacy.** Uses public river data. Site contacts are the only personal data and stay in your sheet and mailbox. Give the database user access to the two flood tables only.
 

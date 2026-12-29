@@ -1,0 +1,57 @@
+title: Stale pull request reminders that find who has the next move
+summary: Each weekday, works out whether a quiet pull request waits on the reviewer, the author or a merge, reminds only that person, escalates when reminders fail, and closes abandoned work only after a lead agrees.
+effort: M
+tags: [github, graphql, code-review, engineering]
+problem: >
+  Stale bots count days since the last update and label the pull request. They do not say whose move it is, so the
+  author is told off for a review nobody did. Comments reset the clock, labels pile up and people mute the bot.
+  Automatic closing then throws away work that was only waiting for a reviewer.
+who: [Engineering teams, Open-source maintainers, Delivery leads]
+bottlenecks:
+  - {before: A label says the pull request is stale but not who should act, after: One direct message goes to the person with the next move and lists all their pull requests}
+  - {before: The same reminder arrives every day until it is ignored, after: "Reminders are spaced, counted from the last real move, and go to a lead after three"}
+  - {before: A bot closes work on a timer, after: A lead sees the list and approves before anything is closed}
+trigger: {type: schedule, detail: Weekdays at 09:00. Only working days count towards any threshold.}
+inputs:
+  - {name: prs, type: "array of open pull requests with reviews, requests, comments, last commit and check state", source: GitHub GraphQL, required: true, notes: The 50 least recently updated}
+  - {name: log, type: "array of {loggedAt, prNumber, kind}", source: Google Sheet, required: false}
+  - {name: team, type: "map of login to Slack ID", source: Google Sheet, required: true}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Reviewer 1 day, author 2, merge 1, repeat 2, close 10"}
+outputs:
+  - {name: nudges, type: "array of {login, to, text}", destination: Slack direct message}
+  - {name: escalations, type: array of lines, destination: Lead channel}
+  - {name: closes, type: array, destination: "Approval, then GitHub"}
+  - {name: rows, type: array, destination: Google Sheet}
+steps:
+  - {name: Weekday schedule, kind: trigger, detail: Runs on working days only., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read open pull requests, kind: fetch, detail: "One GraphQL query returns reviews, requests, comments and checks.", make: GitHub GraphQL call, zapier: Webhooks by Zapier}
+  - {name: Read reminder history, kind: fetch, detail: Past reminders and the team list., make: Google Sheets, zapier: Google Sheets}
+  - {name: Find the next move, kind: logic, detail: "Conflicts and failing checks put it on the author, approval on merge, open requests on reviewers.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Remind one person, kind: action, detail: "Groups everything a person owes into one message.", make: Slack, zapier: Slack}
+  - {name: Escalate, kind: decision, detail: "After three reminders, or with no reviewer, the lead is told once.", make: Router, zapier: Paths}
+  - {name: Approve closing, kind: human, detail: Abandoned work is listed and a lead says yes or no., make: Slack, zapier: Slack}
+  - {name: Log, kind: store, detail: "Reminders, escalations and the lead's answer are kept.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Order of checks: merge conflict or failing checks (author), approved (author to merge), open review request (reviewer), newer review than the author's last push or comment (author), otherwise reviewers look again."
+  - "A reviewer is reminded after 1 working day, the limit Google's review guide gives for a first response. An author after 2, an approved merge after 1."
+  - "Reminders repeat at most every 2 working days. After 3 with no movement the lead is told and reminders stop."
+  - "A push or reply moves the ball and resets the count."
+  - "Waiting on the author for 10 working days proposes closing. A no is remembered until the author moves again."
+  - "Drafts and pull requests labelled on-hold or blocked are left alone."
+failure_modes:
+  - {what: GitHub returns a GraphQL error, handling: The run stops before any message is sent}
+  - {what: A login has no Slack ID, handling: The reminder goes to the team channel with the login named}
+  - {what: Nobody answers the close question, handling: No answer counts as no and nothing is closed}
+  - {what: A commit keeps an old date after a rebase or late push, handling: The author may look idle. Comment on the pull request to reset the clock}
+idempotency: Every reminder is logged with its time. A second run the same day finds the log entry and stays quiet.
+security: "Needs pull requests read and, for closing, pull requests write. Titles are sent to Slack, so use a private channel for private repositories."
+limits: "Public holidays are not known. Only one repository and 50 pull requests per run. A requested team is reminded as one entry in the team tab."
+metrics: [Median working days to first review, Pull requests older than 10 working days, Reminders per merged pull request]
+setup:
+  - "Create a Google Sheet with tabs Reminders (loggedAt, prNumber, kind, to, detail) and Team (login, slackId)."
+  - "Connect GitHub, Slack and Google Sheets, then set the repository, sheet ID and channels in Settings."
+  - "Run once with a test channel and read the digest before pointing it at the team."
+sources:
+  - {title: "actions/stale", url: "https://github.com/actions/stale", note: "The common day-counting approach and its exemption labels"}
+  - {title: "Google engineering practices: Speed of code reviews", url: "https://google.github.io/eng-practices/review/reviewer/speed.html", note: One business day as the longest wait for a review response}
+  - {title: "GitHub GraphQL API: Pull requests", url: "https://docs.github.com/en/graphql/reference/pulls", note: "Fields for review requests, reviews and mergeability"}

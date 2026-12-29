@@ -1,0 +1,62 @@
+title: Cluster new tickets into known issues
+summary: Every 15 minutes, matches fresh tickets to open problem tickets, spots new groups of the same complaint, and links them after a lead approves.
+effort: M
+tags: [incidents, zendesk, clustering, problem-tickets]
+problem: >
+  When something breaks, the same report arrives many times in different words. Agents answer each one on its own,
+  nobody sees the pattern until the queue is deep, and linking incidents to a problem ticket is done by hand, if at all.
+who: [Support team leads, On-call engineers who hear about outages from support]
+bottlenecks:
+  - {before: Agents notice a pattern only after many replies, after: Four customers with the same words are put to a lead within 15 minutes}
+  - {before: Incidents are linked by hand one at a time, after: Matching tickets are linked in one approved step}
+  - {before: A surge on an old problem goes unseen, after: Five matching tickets in an hour page the on-call channel}
+  - {before: The same suggestion is made again and again, after: Every question is logged and not repeated for a day}
+trigger: {type: schedule, detail: Every 15 minutes.}
+inputs:
+  - {name: tickets, type: "array of {id, subject, description, requesterId, createdAt, type, problemId}", source: Zendesk search, required: true}
+  - {name: problems, type: "array of {id, subject, description}", source: Zendesk search, required: true}
+  - {name: memory, type: "array of {kind, ids, size, at}", source: Clusters tab, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: link, type: "{problemId, subject, ids} or null", destination: "Approval, then Zendesk"}
+  - {name: surges, type: array, destination: Slack}
+  - {name: suggestions, type: "{ids, text} or null", destination: Slack}
+  - {name: cluster, type: "{ids, size, people, major, subject, body} or null", destination: "Approval, then Zendesk"}
+  - {name: counts, type: object, destination: Review}
+steps:
+  - {name: Schedule, kind: trigger, detail: Runs every quarter hour., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read tickets and problems, kind: fetch, detail: "Open problem tickets, tickets from the last 6 hours and earlier questions.", make: "Zendesk, Google Sheets", zapier: "Zendesk, Google Sheets"}
+  - {name: Match and group, kind: logic, detail: Word overlap against known problems and between the rest., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask the lead, kind: human, detail: Approves linking and new problem tickets., make: Slack, zapier: Slack}
+  - {name: Link and create, kind: action, detail: Bulk update to incident with the problem ID., make: Zendesk, zapier: Zendesk}
+  - {name: Page on surges, kind: action, detail: "Warns on-call for a surge or a major new group.", make: Slack, zapier: Slack}
+  - {name: Remember, kind: store, detail: Logs each question so it is not repeated., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Only tickets from the last 6 hours that are not problems, incidents or linked are looked at."
+  - "Similarity is the shared words as a share of the shorter text, and at least 3 words must be shared."
+  - "0.5 or more against an open problem is a match to link. 0.3 to 0.5 is only suggested."
+  - "Other tickets join a group when they reach 0.4 against its first ticket."
+  - "A new group needs 4 different customers. Ten or more is treated as a possible outage."
+  - "Five matches to one problem within an hour page on-call, once per 4 hours."
+  - "A ticket already asked about is left for 24 hours."
+  - "A group already put to a lead returns within 24 hours only when it is half as big again."
+failure_modes:
+  - {what: Customers write in different languages or with different words, handling: Word overlap misses them. Translate first or add a text embedding step}
+  - {what: A wrong ticket is linked, handling: "A lead sees the list first. Unlink it before the problem is solved, because solving it solves the incidents"}
+  - {what: Nobody answers, handling: "The execution waits and nothing is linked or opened. The same tickets are not asked about again for a day. Set a time limit on the Slack nodes to close it. A second question in the same run waits behind the first"}
+  - {what: More than 100 tickets match the search, handling: Only the first page is read. Shorten the window or page through the results}
+  - {what: The Python or Rust version waits for an answer, handling: It stops and is rerun with --approve or --reject. Use n8n for unattended runs}
+idempotency: Linked tickets drop out of the next run. Questions are logged before the n8n flow asks, so a later run does not ask again.
+security: Only subjects and first messages are read and nothing is sent to customers. Cluster messages in Slack quote ticket subjects, so keep the channel internal.
+limits: English word overlap with no stemming, so "fails" and "failed" differ. The bulk link is a background job; the flow reports its status once and does not wait for it to finish.
+metrics: [Minutes from first report to problem ticket, Share of proposals approved, Incidents linked without manual work]
+setup:
+  - "Create a Google Sheet tab named Clusters (kind, ids, size, at)."
+  - Connect Zendesk and Slack and set the three channels.
+  - "Watch the doubtful matches for a week and adjust strongMatch and weakMatch."
+sources:
+  - {title: Working with problem and incident tickets, url: "https://support.zendesk.com/hc/en-us/articles/4408835103898", note: "How linking works, and that solving a problem solves its incidents"}
+  - {title: Zendesk Tickets API, url: "https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/", note: "Bulk update, problem_id and additional_tags"}
+  - {title: Zendesk Search API, url: "https://developer.zendesk.com/api-reference/ticketing/ticket-management/search/", note: Search and result limits}
+  - {title: "Clustering of similar incident tickets using NLP (MIT)", url: "https://dspace.mit.edu/entities/publication/9ff91a2f-6210-4462-a74a-0a45894a2cde", note: Research on grouping tickets by text}

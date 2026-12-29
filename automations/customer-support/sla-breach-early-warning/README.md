@@ -220,6 +220,7 @@ recorded morning: two moves, two nudges, one breach.
 3. Connect Zendesk, Google Sheets, Postgres and Slack. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token.
 4. Open one ticket at /api/v2/tickets/ID?include=slas and check that policy_metrics has breach_at and stage. Then replace handleMinutes with your own median minutes.
 5. Set the two Slack channels. For the first week send everything to a test channel and compare with the breaches Zendesk reports.
+6. Run the search once and check that each ticket has slas.policy_metrics. Zendesk documents the slas sideload for single tickets and shows it in a search example, but not where it sits in the answer. If it is missing, no ticket is ever reported.
 
 ### n8n
 

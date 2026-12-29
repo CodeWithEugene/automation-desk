@@ -1,0 +1,65 @@
+title: CODEOWNERS gap check
+summary: Each week, measures which files have no code owner, which CODEOWNERS lines GitHub silently skips and which teams are too small, then proposes one new owner as a pull request.
+effort: M
+tags: [github, codeowners, code-review, repository-upkeep]
+problem: >
+  A CODEOWNERS file looks complete on screen while parts of the repository have no owner. New directories are added without a line.
+  A renamed team turns its line invalid, and GitHub skips it without failing anything. A later pattern with no owner removes ownership.
+  Code then merges without the review everyone assumes it had.
+who: [Engineering managers, Platform and security engineers, Maintainers]
+bottlenecks:
+  - {before: Gaps are found after an unreviewed change causes trouble, after: Coverage is measured weekly with sensitive paths first}
+  - {before: A typo in a team name silently drops ownership, after: GitHub's own error list is applied before matching}
+  - {before: Nobody knows who should own a new directory, after: The main recent author is suggested and a person approves the pull request}
+trigger: {type: schedule, detail: Mondays at 07:00.}
+inputs:
+  - {name: files, type: array of paths, source: Git tree of the default branch, required: true}
+  - {name: codeowners, type: text or null, source: CODEOWNERS file, required: true}
+  - {name: errors, type: "array of {line, kind}", source: GitHub CODEOWNERS errors, required: true}
+  - {name: teams, type: "array of {name, members}", source: GitHub teams, required: true, notes: members is a count or null}
+  - {name: exceptions, type: "array of {path, until}", source: Exceptions tab, required: false}
+  - {name: previous, type: array of directories, source: Gaps tab, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: status, type: "ok, gaps or blocked", destination: Routing}
+  - {name: gaps, type: array, destination: "Slack and Google Sheets", notes: "Grouped by the first two directories"}
+  - {name: "broken, deadRules and thinTeams", type: arrays, destination: Slack}
+  - {name: target, type: object or null, destination: Proposal}
+steps:
+  - {name: Read the repository, kind: fetch, detail: "Head commit, file tree, CODEOWNERS and GitHub's error list.", make: GitHub, zapier: GitHub}
+  - {name: Read what was agreed, kind: fetch, detail: Exceptions and last week's gaps., make: Google Sheets, zapier: Google Sheets}
+  - {name: Check the teams, kind: fetch, detail: Member count of every team named in the file., make: GitHub, zapier: GitHub}
+  - {name: Measure coverage, kind: logic, detail: Matches every file against the rules GitHub actually applies., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report, kind: action, detail: "Posts coverage, gaps, skipped lines, dead patterns and thin teams.", make: Slack, zapier: Slack}
+  - {name: Choose a candidate, kind: decision, detail: Reads recent commits of the most important gap., make: GitHub and Router, zapier: GitHub and Paths}
+  - {name: Approve, kind: human, detail: Shows the new line and the commit share behind it., make: Slack, zapier: Slack}
+  - {name: Open the pull request, kind: action, detail: "Creates a tree, commit, branch and pull request.", make: GitHub, zapier: GitHub}
+  - {name: Keep a record, kind: store, detail: "Snapshot of gaps, clean runs and declined proposals.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "The last matching pattern wins. A slash anchors a pattern, a directory covers what is below it and dir/* covers direct files only."
+  - "Lines in GitHub's error list, negations and bracket patterns give no ownership."
+  - "A line with no owner is accepted as deliberate, except on sensitive paths."
+  - "Exceptions excuse a path up to and including their date."
+  - "A gap is high on a sensitive path, medium from 10 files and low below."
+  - "A team with fewer than 2 members, or one that cannot be read, is reported."
+  - "A truncated tree or an unreadable CODEOWNERS blocks the measurement."
+  - "Only a sensitive or new gap, not the repository root, is proposed. The owner must have at least 3 commits and half of them in 180 days, and no earlier proposal may be open."
+failure_modes:
+  - {what: A very large repository, handling: A truncated tree blocks the run rather than reporting false coverage}
+  - {what: The suggested person has left or lacks write access, handling: The approver declines. GitHub would report the line as an error next week}
+  - {what: The branch from a closed pull request still exists on the same day, handling: "Creating it fails. Delete the branch"}
+  - {what: Nobody answers, handling: No pull request is opened and the report still stands}
+idempotency: Only one proposal can be open at a time. A rerun posts the report again and adds a snapshot, without a second pull request.
+security: "The token needs contents and pull requests write access to one repository, and read access to organisation members. The proposed change is a pull request, never a push to the default branch."
+limits: "One proposal a run. Only the last 100 commits of the directory are counted. Email owners are not checked. It does not check that owners have write access beyond GitHub's error list."
+metrics: [Coverage over time, Days a sensitive gap stays open, Proposals accepted]
+setup:
+  - "Create a Google Sheet with tabs Exceptions (path, until), Gaps (at, dir, files, severity) and Runs (at, status, coverage, detail)."
+  - "Set the repository, the CODEOWNERS location and your sensitive paths in Settings."
+  - "Add GitHub, Slack and Google Sheets credentials."
+  - "Run once, add exceptions for generated folders, then enable the schedule."
+sources:
+  - {title: "GitHub: about code owners", url: "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners", note: "Pattern syntax, precedence and skipped lines"}
+  - {title: "GitHub REST: list CODEOWNERS errors", url: "https://docs.github.com/en/rest/repos/repos#list-codeowners-errors", note: The lines GitHub rejects}
+  - {title: "codeowners-validator", url: "https://github.com/mszostok/codeowners-validator", note: "Existing checks for missing files, owners and unowned paths"}
+  - {title: "GitHub REST: git trees", url: "https://docs.github.com/en/rest/git/trees", note: Recursive listing and truncation}

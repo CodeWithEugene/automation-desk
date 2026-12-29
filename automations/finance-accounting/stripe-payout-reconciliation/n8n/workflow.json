@@ -194,7 +194,8 @@
         "query": "SELECT payout_id, state, detail, journal_id FROM payout_checks",
         "options": {}
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "12e95fb9-06aa-5722-92f7-d840f359c07a",
@@ -267,7 +268,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, 0, 0, 0, 0) RETURNING id",
+        "query": "WITH done AS (INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, 0, 0, 0, 0) RETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.now] }}"
         }
@@ -433,7 +434,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, $2, $3, $4, $5) RETURNING id",
+        "query": "WITH done AS (INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, $2, $3, $4, $5) RETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.now, $json.post.length, $json.ask.length, $json.stop.length, $json.wait.length] }}"
         }
@@ -687,7 +688,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO payout_checks (payout_id, state, bank_line_id, journal_id, updated_at)\nSELECT \"payoutId\", 'posted', \"bankLineId\", \"journalId\", now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, \"bankLineId\" text, \"journalId\" text)\nON CONFLICT (payout_id) DO UPDATE SET state = 'posted', bank_line_id = EXCLUDED.bank_line_id, journal_id = EXCLUDED.journal_id, updated_at = now() RETURNING payout_id",
+        "query": "WITH done AS (INSERT INTO payout_checks (payout_id, state, bank_line_id, journal_id, updated_at)\nSELECT \"payoutId\", 'posted', \"bankLineId\", \"journalId\", now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, \"bankLineId\" text, \"journalId\" text)\nON CONFLICT (payout_id) DO UPDATE SET state = 'posted', bank_line_id = EXCLUDED.bank_line_id, journal_id = EXCLUDED.journal_id, updated_at = now() RETURNING payout_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.rows] }}"
         }
@@ -710,7 +711,8 @@
           "value": "={{ $('Settings').first().json.channel }}"
         },
         "text": "={{ $('Reconcile payouts').first().json.postText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "602af0e3-a9ac-5e38-b66f-8547c28c719e",
@@ -723,7 +725,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO payout_checks (payout_id, state, detail, updated_at)\nSELECT \"payoutId\", 'asked', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, detail text)\nON CONFLICT (payout_id) DO UPDATE SET state = 'asked', detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id",
+        "query": "WITH done AS (INSERT INTO payout_checks (payout_id, state, detail, updated_at)\nSELECT \"payoutId\", 'asked', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, detail text)\nON CONFLICT (payout_id) DO UPDATE SET state = 'asked', detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.ask)] }}"
         }
@@ -780,7 +782,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE payout_checks SET state = $2, updated_at = now() WHERE state = 'asked' AND payout_id IN (SELECT jsonb_array_elements($1::jsonb) ->> 'payoutId') RETURNING payout_id",
+        "query": "WITH done AS (UPDATE payout_checks SET state = $2, updated_at = now() WHERE state = 'asked' AND payout_id IN (SELECT jsonb_array_elements($1::jsonb) ->> 'payoutId') RETURNING payout_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($('Reconcile payouts').first().json.ask), $json.data?.approved === true ? 'approved' : 'rejected'] }}"
         }
@@ -799,7 +801,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO payout_checks (payout_id, state, detail, updated_at)\nSELECT \"payoutId\", 'flagged', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, detail text)\nON CONFLICT (payout_id) DO UPDATE SET state = CASE WHEN payout_checks.state = 'posted' THEN 'reversed' ELSE 'flagged' END, detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id",
+        "query": "WITH done AS (INSERT INTO payout_checks (payout_id, state, detail, updated_at)\nSELECT \"payoutId\", 'flagged', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, detail text)\nON CONFLICT (payout_id) DO UPDATE SET state = CASE WHEN payout_checks.state = 'posted' THEN 'reversed' ELSE 'flagged' END, detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.stop)] }}"
         }

@@ -1,0 +1,1729 @@
+{
+  "name": "Payroll variance check before approval",
+  "nodes": [
+    {
+      "id": "10f2f6e3-059a-5c61-8646-59d5dbca37b4",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Payroll variance check before approval\nCompares the next payroll draft with the last run and with approved changes, blocks leavers, unexplained hires and swapped bank accounts, and asks a second reviewer about the rest.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a sheet with tabs Changes (employeeId, type, amount, periodEnd, enteredBy, approvedBy), Banks (employeeId, fingerprint, checkedAt), Findings (payrollId, severity, employeeId, code, message, loggedAt) and Checks (signature, payrollId, result, loggedAt).\n2. Protect the Changes tab so that only payroll and finance can edit it.\n3. Add a Gusto token with read scopes for payrolls, employees and payment methods, then connect Google Sheets, Slack, Gmail and Jira.\n4. Run it beside your current process for two pay cycles and tune the limits.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 494
+      }
+    },
+    {
+      "id": "588eefb4-c0c1-52e9-909f-644badd8707e",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find the run",
+        "width": 2140,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "e0e1889c-778b-569d-827c-29be97b2d559",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2150,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read the figures",
+        "width": 940,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "9d4e9db2-ebb5-5aa5-8f64-8af49eac71f2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3170,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Check",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "fa5f0e7c-a870-5e81-9d81-20c6204a9d0d",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Report",
+        "width": 460,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "b77a3201-e0e2-513e-8d0d-75e0f7b3ba64",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Blocked",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "040f9b80-508e-5e41-be29-7f4170d273a0",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Review and pass",
+        "width": 940,
+        "height": 690,
+        "color": 7
+      }
+    },
+    {
+      "id": "dd6bbd56-f604-54a7-b38f-b56a467ba3d6",
+      "name": "Every weekday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7-17/2 * * 1-5"
+            }
+          ]
+        }
+      },
+      "notes": "Every two hours in the working day",
+      "notesInFlow": true
+    },
+    {
+      "id": "61531b99-6364-55e3-9a06-6ce8f4910d1d",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"companyId\": \"company-uuid-example\",\n  \"payrollChannel\": \"#payroll\",\n  \"financeEmail\": \"finance@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"minDifference\": 100,\n  \"reviewPct\": 10,\n  \"blockPct\": 30,\n  \"totalPct\": 5,\n  \"overtimeHours\": 40\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "5839733e-070d-5b39-b847-64deb02a581b",
+      "name": "List draft payrolls",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "processing_statuses",
+              "value": "unprocessed"
+            },
+            {
+              "name": "per",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "402a96f1-8c13-5322-b28f-38847b065754",
+      "name": "Read the clock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const drafts = $input.all().map((i) => i.json).filter((p) => p.payroll_uuid);\nconst now = new Date().toISOString();\nconst since = new Date(Date.parse(now.slice(0, 10)) - 100 * 864e5).toISOString().slice(0, 10);\nreturn [{ json: { now, since, drafts } }];"
+      }
+    },
+    {
+      "id": "fa727d8a-9c2d-59e6-911d-17a5d24cf7fe",
+      "name": "List processed payrolls",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "processing_statuses",
+              "value": "processed"
+            },
+            {
+              "name": "start_date",
+              "value": "={{ $json.since }}"
+            },
+            {
+              "name": "per",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "8f450213-abe6-505f-95ab-eaa4b718aa83",
+      "name": "Read check log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "0bf5054d-f6c7-5502-885c-68f0f0da9ee3",
+      "name": "Wait for history",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "a5e65e33-b129-52a2-aa79-b1ccb7865874",
+      "name": "Choose the run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const clock = $('Read the clock').first().json;\nconst key = (p) => `${p.check_date}|${p.payroll_uuid}`;\nconst order = (list) => list.sort((a, b) => (key(a) < key(b) ? -1 : 1));\nconst draft = order(clock.drafts.filter((p) => p.check_date >= clock.now.slice(0, 10)))[0];\nconst processed = $('List processed payrolls').all().map((i) => i.json).filter((p) => p.payroll_uuid);\nconst earlier = draft ? order(processed.filter((p) => p.pay_period.pay_schedule_uuid === draft.pay_period.pay_schedule_uuid && p.check_date < draft.check_date)).at(-1) : null;\nconst checked = $('Read check log').all().map((i) => i.json.signature).filter(Boolean);\nreturn [{ json: { now: clock.now, checked, draftId: draft?.payroll_uuid ?? null, lastId: earlier?.payroll_uuid ?? null } }];"
+      }
+    },
+    {
+      "id": "4c0cca66-9a83-5b58-ad51-cd19799f202b",
+      "name": "Run to check?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3037512a-ca93-53c2-bfcf-91e16848cdf8",
+              "leftValue": "={{ Boolean($json.draftId && $json.lastId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "798b12cf-bd98-50c8-ad35-3cb1b11c6854",
+      "name": "Nothing to compare",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1920,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "fb3abf9e-807d-53c1-925b-a3900b075060",
+      "name": "Read draft payroll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls/{{ $json.draftId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "86221261-b20b-54cf-a6fe-64d88d9dfc87",
+      "name": "Read last payroll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        200
+      ],
+      "parameters": {
+        "url": "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/payrolls/{{ $('Choose the run').first().json.lastId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "630adebe-579d-512a-98a8-592565bb504e",
+      "name": "Read employees",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        400
+      ],
+      "parameters": {
+        "url": "=https://api.gusto.com/v1/companies/{{ $('Settings').first().json.companyId }}/employees",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "fafc77b4-6855-56f7-a352-db4543f12b74",
+      "name": "Read approved changes",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2220,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Changes"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "a8337f48-3972-5a5e-84fb-674f14712170",
+      "name": "Read bank snapshot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2220,
+        800
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Banks"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "f8fb6a73-1e5d-5142-a7cd-08342773ac43",
+      "name": "One per person paid",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "employee_compensations",
+        "options": {}
+      }
+    },
+    {
+      "id": "d3b5ac8f-bacf-5c96-9df0-c2b05830da94",
+      "name": "Read bank accounts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.gusto.com/v1/employees/{{ $json.employee_uuid }}/bank_accounts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "17de8ca2-395f-505c-9dd9-4e049ed8146b",
+      "name": "Wait for everything",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "f3c97eb3-e41d-50fb-9ac6-716ca51ae78e",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const settings = $('Settings').first().json;\nconst plan = $('Choose the run').first().json;\nconst draft = $('Read draft payroll').first().json;\nconst before = $('Read last payroll').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst employees = all('Read employees').filter((e) => e.uuid);\nconst people = new Map(employees.map((e) => {\n  const gone = (e.terminations || []).map((t) => t.effective_date).filter(Boolean).sort();\n  return [e.uuid, { name: `${e.first_name} ${e.last_name}`, terminatedOn: e.terminated && gone.length ? gone.at(-1) : null }];\n}));\nconst person = (id) => people.get(id) || { name: '', terminatedOn: null };\nconst paidIds = new Set(draft.employee_compensations.map((c) => c.employee_uuid));\nconst text = (v) => String(v || '');\nreturn [{ json: {\n  now: plan.now,\n  payroll: { id: plan.draftId, periodStart: draft.pay_period.start_date, periodEnd: draft.pay_period.end_date, checkDate: draft.check_date, truncated: Math.max(draft.employee_compensations.length, employees.length) >= 100 },\n  lines: draft.employee_compensations.map((c) => ({ employeeId: c.employee_uuid, name: person(c.employee_uuid).name, known: people.has(c.employee_uuid), terminatedOn: person(c.employee_uuid).terminatedOn, excluded: Boolean(c.excluded), gross: Number(c.gross_pay || 0),\n    overtimeHours: (c.hourly_compensations || []).filter((h) => h.name.toLowerCase().includes('overtime')).reduce((s, h) => s + Number(h.hours), 0) })),\n  previous: before.employee_compensations.filter((c) => !c.excluded).map((c) => ({ employeeId: c.employee_uuid, gross: Number(c.gross_pay || 0), name: person(c.employee_uuid).name, terminatedOn: person(c.employee_uuid).terminatedOn })),\n  changes: all('Read approved changes').filter((r) => r.employeeId).map((r) => ({ employeeId: text(r.employeeId), type: text(r.type), amount: Number(r.amount || 0), periodEnd: text(r.periodEnd), enteredBy: text(r.enteredBy), approvedBy: text(r.approvedBy) })),\n  accounts: all('Read bank accounts').filter((a) => paidIds.has(a.employee_uuid)).map((a) => ({ employeeId: a.employee_uuid, id: a.uuid, routing: a.routing_number, last: a.hidden_account_number })),\n  snapshot: all('Read bank snapshot').filter((r) => r.employeeId).map((r) => ({ employeeId: r.employeeId, fingerprint: r.fingerprint, checkedAt: r.checkedAt })),\n  checked: plan.checked,\n  settings: { minDifference: settings.minDifference, reviewPct: settings.reviewPct, blockPct: settings.blockPct, totalPct: settings.totalPct, overtimeHours: settings.overtimeHours },\n} }];"
+      }
+    },
+    {
+      "id": "c5fb6c43-6e2f-5521-85cc-2cf9149aa7e7",
+      "name": "Check the run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst cents = (v) => Math.round(Number(v) * 100);\nconst money = (c) => (c / 100).toFixed(2);\nconst round1 = (n) => Math.round((n + Number.EPSILON) * 10) / 10;\nconst RANK = { block: 0, review: 1 };\n\nmodule.exports = function run({ now, payroll, lines, previous, changes, accounts, snapshot, checked, settings }) {\n  const findings = [];\n  const find = (severity, employeeId, name, code, message) => findings.push({ severity, employeeId, name, code, message });\n  const forRun = changes.filter((c) => c.periodEnd === payroll.periodEnd);\n  // A change counts only when a second person approved it.\n  const approved = forRun.filter((c) => c.approvedBy && c.approvedBy !== c.enteredBy);\n  const has = (id, type) => approved.some((c) => c.employeeId === id && c.type === type);\n  const paid = lines.filter((l) => !l.excluded);\n  const before = new Map(previous.map((p) => [p.employeeId, cents(p.gross)]));\n  const name = (id) => lines.find((l) => l.employeeId === id)?.name || id;\n\n  if (payroll.truncated) find('block', '', '', 'truncated', 'A list came back at the page limit, so part of the payroll was not checked.');\n  for (const c of forRun.filter((x) => !approved.includes(x))) find('review', c.employeeId, name(c.employeeId), 'self-approved', `The ${c.type} change was not approved by a second person, so it explains nothing.`);\n\n  for (const l of paid) {\n    const gross = cents(l.gross);\n    const add = (severity, code, message) => find(severity, l.employeeId, l.name || l.employeeId, code, message);\n    if (!l.known) add('block', 'unknown', 'Paid, but there is no employee record.');\n    if (l.terminatedOn && l.terminatedOn < payroll.periodStart && !has(l.employeeId, 'termination_pay')) add('block', 'terminated', `Left on ${l.terminatedOn}, before this pay period, and is still being paid ${money(gross)}.`);\n    if (gross <= 0) add('review', 'zero', 'Included with zero pay.');\n    if (l.overtimeHours > settings.overtimeHours) add('review', 'overtime', `${l.overtimeHours} overtime hours in the period.`);\n    if (!before.has(l.employeeId)) {\n      if (!has(l.employeeId, 'new_hire')) add('block', 'new', `New on the payroll at ${money(gross)} with no approved hire.`);\n      continue;\n    }\n    const prev = before.get(l.employeeId);\n    const explained = approved.filter((c) => c.employeeId === l.employeeId && ['raise', 'bonus', 'unpaid_leave', 'other'].includes(c.type)).reduce((s, c) => s + cents(c.amount), 0);\n    const off = gross - prev - explained;\n    if (Math.abs(off) > cents(settings.minDifference) && Math.abs(off) * 100 > settings.reviewPct * prev) {\n      const note = explained ? ` Approved changes account for ${money(explained)}.` : '';\n      add(Math.abs(off) * 100 > settings.blockPct * prev ? 'block' : 'review', 'variance', `Gross went from ${money(prev)} to ${money(gross)}; ${money(off)} is unexplained.${note}`);\n    }\n  }\n\n  for (const p of previous) {\n    if (cents(p.gross) <= 0 || paid.some((l) => l.employeeId === p.employeeId) || has(p.employeeId, 'unpaid_leave')) continue;\n    if (!p.terminatedOn) find('review', p.employeeId, p.name || p.employeeId, 'missing', `Was paid ${money(cents(p.gross))} last run and is not being paid now.`);\n  }\n\n  // Account ids reveal a replaced account; routing plus visible digits reveal two people sharing one.\n  const paidIds = new Set(paid.map((l) => l.employeeId));\n  const mine = (id) => accounts.filter((a) => a.employeeId === id).map((a) => `${a.id}:${a.routing}:${a.last}`).sort().join(' ');\n  const last = new Map([...snapshot].sort((a, b) => (a.checkedAt < b.checkedAt ? -1 : a.checkedAt > b.checkedAt ? 1 : 0)).map((s) => [s.employeeId, s.fingerprint]));\n  for (const l of paid) {\n    const current = mine(l.employeeId);\n    if (last.has(l.employeeId) && last.get(l.employeeId) !== current && !has(l.employeeId, 'bank')) find('block', l.employeeId, l.name || l.employeeId, 'bank-changed', 'Bank details changed since the last check with no approved bank change.');\n    const shares = accounts.some((a) => a.employeeId === l.employeeId && accounts.some((b) => b.employeeId !== l.employeeId && paidIds.has(b.employeeId) && b.routing === a.routing && b.last === a.last));\n    if (shares) find('review', l.employeeId, l.name || l.employeeId, 'shared-account', 'Routing number and visible account digits match another person on this run.');\n  }\n\n  const total = paid.reduce((s, l) => s + cents(l.gross), 0);\n  const prevTotal = previous.reduce((s, p) => s + cents(p.gross), 0);\n  const changePct = prevTotal ? round1(((total - prevTotal) / prevTotal) * 100) : null;\n  if (prevTotal && Math.abs(total - prevTotal) * 100 > settings.totalPct * prevTotal) find('review', '', '', 'total', `Total gross moved ${changePct}%, from ${money(prevTotal)} to ${money(total)}.`);\n\n  const key = (f) => `${RANK[f.severity]}|${f.employeeId}|${f.code}|${f.message}`;\n  findings.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));\n  const signature = [payroll.id, total, paid.length, ...findings.map((f) => `${f.employeeId}:${f.code}`)].join('|');\n  const verdict = findings.some((f) => f.severity === 'block') ? 'blocked' : findings.length ? 'review' : 'clean';\n  const report = [`Payroll for ${payroll.checkDate} (${payroll.periodStart} to ${payroll.periodEnd}): ${verdict}.`,\n    `${paid.length} people, gross ${money(total)}${changePct === null ? '' : `, ${changePct}% on the last run`}.`,\n    ...findings.map((f) => `- [${f.severity}] ${f.name ? `${f.name}: ` : ''}${f.message}`)].join('\\n');\n  return {\n    status: checked.includes(signature) ? 'unchanged' : verdict, payrollId: payroll.id, checkDate: payroll.checkDate, signature, total: total / 100, previousTotal: prevTotal / 100, changePct, findings, report,\n    findingRows: findings.map((f) => ({ payrollId: payroll.id, severity: f.severity, employeeId: f.employeeId, code: f.code, message: f.message, loggedAt: now })),\n    snapshot: paid.map((l) => ({ employeeId: l.employeeId, fingerprint: mine(l.employeeId), checkedAt: now })),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "3786317d-ee02-526e-8e8a-f22d72500947",
+      "name": "New result?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "372e8a40-4063-5df9-9050-f03d97645979",
+              "leftValue": "={{ $json.status !== 'unchanged' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6274fe1d-156e-58d7-b9ce-829e42e9b834",
+      "name": "Already reported",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "69a0563d-0614-5b8c-b6ef-b99cbdf1a18f",
+      "name": "One per finding",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "findingRows",
+        "options": {}
+      }
+    },
+    {
+      "id": "5db2391a-8063-5345-b117-535bcb6e57e8",
+      "name": "Record findings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "3de3b9ff-54c5-5cb5-8577-aaa46d88d5f6",
+      "name": "Route by verdict",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        4260,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['blocked', 'review', 'clean'].indexOf($json.status) }}"
+      }
+    },
+    {
+      "id": "c3f7e632-398e-5fa6-b007-9c38ef9fa056",
+      "name": "Stop the run",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.payrollChannel }}"
+        },
+        "text": "=:octagonal_sign: Do not submit yet.\n{{ $json.report }}"
+      }
+    },
+    {
+      "id": "1c014737-50c3-5593-a2c9-5270a227b8e9",
+      "name": "Email finance",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.financeEmail }}",
+        "subject": "=Payroll {{ $json.checkDate }} is blocked",
+        "emailType": "text",
+        "message": "={{ $json.report }}"
+      }
+    },
+    {
+      "id": "81695f49-d620-513b-9e6c-c9d39f68921f",
+      "name": "Open blocker ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4800,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Payroll {{ $('Check the run').first().json.checkDate }} blocked by checks",
+        "additionalFields": {
+          "description": "={{ $('Check the run').first().json.report }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "7208dd1c-2f8e-5ac2-acd8-b72e6453d954",
+      "name": "Log blocked run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5040,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "signature": "={{ $('Check the run').first().json.signature }}",
+            "payrollId": "={{ $('Check the run').first().json.payrollId }}",
+            "result": "blocked",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "27e266aa-5baa-5159-b402-6c6953f2dc89",
+      "name": "Second reviewer",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.payrollChannel }}"
+        },
+        "message": "={{ $json.report }}\n\nHave you checked each line, and may this run be submitted?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 1,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "2cb58813-4dd5-5895-a1b8-85838fe4427f",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1aa330a9-180e-5093-9d94-6b2eeb64617a",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d21e7158-244e-5801-a533-e6ed3e80ad00",
+      "name": "Open hold ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Payroll {{ $('Check the run').first().json.checkDate }} held by reviewer",
+        "additionalFields": {
+          "description": "={{ $('Check the run').first().json.report }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "4feac522-8450-5caa-8fb5-082226fdbda8",
+      "name": "Log held run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "signature": "={{ $('Check the run').first().json.signature }}",
+            "payrollId": "={{ $('Check the run').first().json.payrollId }}",
+            "result": "held",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "271e89d7-4014-53a5-9b35-d7bfb1cd2d1b",
+      "name": "Report clean run",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5340,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.payrollChannel }}"
+        },
+        "text": "={{ $json.report }}"
+      }
+    },
+    {
+      "id": "60ca7f84-328b-5850-9af7-8d86993bab6d",
+      "name": "Take the snapshot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5820,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $('Check the run').first().json.snapshot.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "72197b6f-7972-5920-8ede-b0df9c3751e1",
+      "name": "Store bank snapshot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6060,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Banks"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "e0319b5f-f3bc-5b70-9d22-36b67e2901b8",
+      "name": "Log passed run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5820,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "signature": "={{ $('Check the run').first().json.signature }}",
+            "payrollId": "={{ $('Check the run').first().json.payrollId }}",
+            "result": "passed",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every weekday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "List draft payrolls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List draft payrolls": {
+      "main": [
+        [
+          {
+            "node": "Read the clock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the clock": {
+      "main": [
+        [
+          {
+            "node": "List processed payrolls",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read check log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List processed payrolls": {
+      "main": [
+        [
+          {
+            "node": "Wait for history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read check log": {
+      "main": [
+        [
+          {
+            "node": "Wait for history",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for history": {
+      "main": [
+        [
+          {
+            "node": "Choose the run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose the run": {
+      "main": [
+        [
+          {
+            "node": "Run to check?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run to check?": {
+      "main": [
+        [
+          {
+            "node": "Read draft payroll",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read last payroll",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read employees",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read approved changes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read bank snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nothing to compare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read draft payroll": {
+      "main": [
+        [
+          {
+            "node": "One per person paid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per person paid": {
+      "main": [
+        [
+          {
+            "node": "Read bank accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read last payroll": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read employees": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read approved changes": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read bank snapshot": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read bank accounts": {
+      "main": [
+        [
+          {
+            "node": "Wait for everything",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for everything": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Check the run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the run": {
+      "main": [
+        [
+          {
+            "node": "New result?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New result?": {
+      "main": [
+        [
+          {
+            "node": "One per finding",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route by verdict",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Already reported",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per finding": {
+      "main": [
+        [
+          {
+            "node": "Record findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by verdict": {
+      "main": [
+        [
+          {
+            "node": "Stop the run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email finance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open blocker ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Second reviewer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report clean run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open blocker ticket": {
+      "main": [
+        [
+          {
+            "node": "Log blocked run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Second reviewer": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Take the snapshot",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log passed run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open hold ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open hold ticket": {
+      "main": [
+        [
+          {
+            "node": "Log held run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report clean run": {
+      "main": [
+        [
+          {
+            "node": "Take the snapshot",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log passed run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Take the snapshot": {
+      "main": [
+        [
+          {
+            "node": "Store bank snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "List draft payrolls": [
+      {
+        "json": {
+          "payroll_uuid": "pr-2",
+          "processed": false,
+          "check_date": "2027-01-04",
+          "pay_period": {
+            "start_date": "2026-12-16",
+            "end_date": "2026-12-31",
+            "pay_schedule_uuid": "sch-1"
+          }
+        }
+      },
+      {
+        "json": {
+          "payroll_uuid": "pr-3",
+          "processed": true,
+          "check_date": "2027-01-19",
+          "pay_period": {
+            "start_date": "2027-01-01",
+            "end_date": "2027-01-15",
+            "pay_schedule_uuid": "sch-1"
+          }
+        }
+      }
+    ],
+    "List processed payrolls": [
+      {
+        "json": {
+          "payroll_uuid": "pr-1",
+          "processed": true,
+          "check_date": "2026-12-18",
+          "pay_period": {
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-15",
+            "pay_schedule_uuid": "sch-1"
+          }
+        }
+      },
+      {
+        "json": {
+          "payroll_uuid": "pr-w",
+          "processed": true,
+          "check_date": "2026-12-28",
+          "pay_period": {
+            "start_date": "2026-12-21",
+            "end_date": "2026-12-27",
+            "pay_schedule_uuid": "sch-weekly"
+          }
+        }
+      }
+    ],
+    "Read check log": [],
+    "Read draft payroll": [
+      {
+        "json": {
+          "payroll_uuid": "pr-2",
+          "processed": false,
+          "check_date": "2027-01-04",
+          "pay_period": {
+            "start_date": "2026-12-16",
+            "end_date": "2026-12-31",
+            "pay_schedule_uuid": "sch-1"
+          },
+          "employee_compensations": [
+            {
+              "employee_uuid": "u1",
+              "excluded": false,
+              "gross_pay": "3600.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                },
+                {
+                  "name": "Overtime",
+                  "hours": "45.000"
+                }
+              ]
+            },
+            {
+              "employee_uuid": "u2",
+              "excluded": false,
+              "gross_pay": "2500.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            },
+            {
+              "employee_uuid": "u3",
+              "excluded": false,
+              "gross_pay": "1800.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            },
+            {
+              "employee_uuid": "u4",
+              "excluded": false,
+              "gross_pay": "2100.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            },
+            {
+              "employee_uuid": "u5",
+              "excluded": false,
+              "gross_pay": "2000.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "Read last payroll": [
+      {
+        "json": {
+          "payroll_uuid": "pr-1",
+          "processed": true,
+          "check_date": "2026-12-18",
+          "pay_period": {
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-15",
+            "pay_schedule_uuid": "sch-1"
+          },
+          "employee_compensations": [
+            {
+              "employee_uuid": "u1",
+              "excluded": false,
+              "gross_pay": "2400.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            },
+            {
+              "employee_uuid": "u2",
+              "excluded": false,
+              "gross_pay": "2400.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            },
+            {
+              "employee_uuid": "u3",
+              "excluded": false,
+              "gross_pay": "1800.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            },
+            {
+              "employee_uuid": "u5",
+              "excluded": false,
+              "gross_pay": "2000.00",
+              "hourly_compensations": [
+                {
+                  "name": "Regular Hours",
+                  "hours": "80.000"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "Read employees": [
+      {
+        "json": {
+          "uuid": "u1",
+          "first_name": "Amina",
+          "last_name": "Kamau",
+          "terminated": false,
+          "terminations": []
+        }
+      },
+      {
+        "json": {
+          "uuid": "u2",
+          "first_name": "Brian",
+          "last_name": "Ouko",
+          "terminated": false,
+          "terminations": []
+        }
+      },
+      {
+        "json": {
+          "uuid": "u3",
+          "first_name": "Chao",
+          "last_name": "Li",
+          "terminated": true,
+          "terminations": [
+            {
+              "effective_date": "2026-11-30"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "uuid": "u4",
+          "first_name": "Dina",
+          "last_name": "Sato",
+          "terminated": false,
+          "terminations": []
+        }
+      },
+      {
+        "json": {
+          "uuid": "u5",
+          "first_name": "Evan",
+          "last_name": "Mora",
+          "terminated": false,
+          "terminations": []
+        }
+      }
+    ],
+    "Read approved changes": [
+      {
+        "json": {
+          "employeeId": "u2",
+          "type": "raise",
+          "amount": 100,
+          "periodEnd": "2026-12-31",
+          "enteredBy": "ann",
+          "approvedBy": "ben"
+        }
+      }
+    ],
+    "Read bank snapshot": [
+      {
+        "json": {
+          "employeeId": "u5",
+          "fingerprint": "a5:021000021:XXXX-4444",
+          "checkedAt": "2026-12-15T07:00:00.000Z"
+        }
+      }
+    ],
+    "Read bank accounts": [
+      {
+        "json": {
+          "uuid": "a1",
+          "employee_uuid": "u1",
+          "account_type": "Checking",
+          "routing_number": "021000021",
+          "hidden_account_number": "XXXX-1111"
+        }
+      },
+      {
+        "json": {
+          "uuid": "a2",
+          "employee_uuid": "u2",
+          "account_type": "Checking",
+          "routing_number": "021000021",
+          "hidden_account_number": "XXXX-2222"
+        }
+      },
+      {
+        "json": {
+          "uuid": "a3",
+          "employee_uuid": "u3",
+          "account_type": "Checking",
+          "routing_number": "021000021",
+          "hidden_account_number": "XXXX-3333"
+        }
+      },
+      {
+        "json": {
+          "uuid": "a4",
+          "employee_uuid": "u4",
+          "account_type": "Checking",
+          "routing_number": "021000021",
+          "hidden_account_number": "XXXX-2222"
+        }
+      },
+      {
+        "json": {
+          "uuid": "a9",
+          "employee_uuid": "u5",
+          "account_type": "Checking",
+          "routing_number": "021000021",
+          "hidden_account_number": "XXXX-5555"
+        }
+      }
+    ],
+    "Record findings": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Stop the run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email finance": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open blocker ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log blocked run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Second reviewer": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Open hold ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log held run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report clean run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Store bank snapshot": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log passed run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

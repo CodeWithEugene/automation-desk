@@ -1,0 +1,63 @@
+title: Sales tax threshold monitor for US states
+summary: Each month it totals sales by state from Shopify and other channels, applies each state's own threshold and measuring period, and tells finance which states are near, crossed or charging tax without a registration.
+effort: M
+tags: [sales-tax, economic-nexus, shopify, finance, compliance]
+problem: >
+  Each US state sets its own economic nexus threshold. Some count dollars, some also count orders, one wants both,
+  and they measure over different periods. A spreadsheet with one rule for all states gives wrong answers, and a
+  crossing noticed months late can leave tax owed that was never collected.
+who: [Online sellers, Controllers and bookkeepers, Outsourced accountants]
+bottlenecks:
+  - {before: Someone exports orders and pivots them by state, after: "A monthly query returns sales, orders and tax by state and month"}
+  - {before: One threshold is applied to every state, after: "Each state has its own row with figure, order count, and/or, period and basis"}
+  - {before: Marketplace and offline sales are forgotten, after: "They are read from a second tab and counted where the state counts them"}
+  - {before: The same warning arrives every month until it is ignored, after: "A state is raised again only when its status gets worse"}
+trigger: {type: schedule, detail: "Monthly on the 3rd, covering complete months from 1 January of the previous year."}
+inputs:
+  - {name: rules, type: "array of state rules", source: Rules tab, required: true, notes: "state, salesThreshold, salesOp (over or atleast), txnThreshold, join, window, basis, marketplaceCounts, checkedOn"}
+  - {name: registrations, type: array of state names, source: Registrations tab, required: true}
+  - {name: sales, type: "array of {state, month, gross, net, taxes, orders, channel}", source: ShopifyQL and Other sales tab, required: true}
+  - {name: memory, type: "array of {state, status}", source: Status tab, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: states, type: array, destination: Status tab and email}
+  - {name: alerts, type: "array of {kind, state, text}", destination: "Slack, Jira and the accountant"}
+  - {name: stale, type: array, destination: Slack, notes: Rules not verified recently}
+  - {name: unmapped, type: array, destination: Email, notes: Regions with sales and no rule}
+steps:
+  - {name: Read rules and history, kind: fetch, detail: "Rules, registrations, other sales and last month's status.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Query sales, kind: fetch, detail: "Runs a ShopifyQL report by state and month. A parse error stops the run and is posted.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge every state, kind: logic, detail: "Applies each state's rule over its own period.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Raise what is new, kind: action, detail: "Ticket and Slack for tax charged without registration, ticket and email for crossings, a heads-up for near states.", make: "Jira, Gmail, Slack", zapier: "Jira, Gmail, Slack"}
+  - {name: Accountant decides, kind: human, detail: Registration is always a person's decision., make: Email, zapier: Email}
+  - {name: Remember and report, kind: store, detail: "Saves each state's status, emails the table and asks for stale rules to be rechecked.", make: "Google Sheets, Gmail", zapier: "Google Sheets, Gmail"}
+decision_rules:
+  - "A rule with salesOp 'over' needs more than the figure; 'atleast' is met at the figure."
+  - "An order count is met at the count. With join 'and' both must be met; otherwise either."
+  - "Periods: previous calendar year; current or previous year; last 12 complete months; or New York's last four sales tax quarters."
+  - "Near means 80% or more. For an 'and' rule that is the lower of the two ratios, otherwise the higher."
+  - With three or more complete months, a straight-line pace above the figure this year is raised as projected.
+  - "Marketplace sales count only where the rule says so. A rule may use gross or net sales."
+  - Tax charged last month in a state with no recorded registration is reported every month.
+  - "A status is raised only when it is worse than last recorded: projected, then near, then crossed."
+  - Rules not verified for more than 180 days, or never, are listed for rechecking.
+failure_modes:
+  - {what: ShopifyQL rejects the query or access, handling: The error is posted and the run is logged as failed}
+  - {what: A state name in the data has no rule, handling: It is listed in the monthly email}
+  - {what: A rule row has no figure or an unknown period, handling: "It is listed as unreadable and not judged"}
+  - {what: A state changes its rule, handling: "The table is yours to maintain. Old checkedOn dates trigger a reminder"}
+  - {what: A run fails after the alerts, handling: "Status is saved afterwards, so the alerts are sent again next run"}
+idempotency: The last saved status per state stops repeat alerts. Tax charged without a registration is repeated on purpose until a registration is recorded.
+security: "Only totals by state and month are read and stored. The ShopifyQL query needs read_reports and Level 2 protected customer data access, so keep that token separate and in the credential store."
+limits: "Not tax advice. It does not know physical nexus, local taxes, product taxability or exempt sales, so a state that counts only taxable sales is overstated. It reads complete months, so a crossing is seen up to a month late. Verify every rule row with the state before relying on it; the sample rows are examples."
+metrics: [Days between crossing a threshold and the accountant hearing, States crossed and unregistered, Rule rows older than six months]
+setup:
+  - "Create tabs Rules, Registrations, Other sales (state, month, sales, orders, marketplace), Status (runAt, state, status, window, sales, orders, percent) and Runs (runAt, result)."
+  - "Fill Rules from each state's guidance. Use the state names Shopify reports. txnThreshold is the lowest count that meets the test, so 'more than 100' is 101."
+  - "Give the Shopify app read_reports and request Level 2 customer data access, then set the shop name."
+  - Compare the first table with Shopify's own tax liability page.
+sources:
+  - {title: "Shopify shopifyqlQuery", url: "https://shopify.dev/docs/api/admin-graphql/latest/queries/shopifyqlQuery", note: "Scope, customer data level and response fields"}
+  - {title: "ShopifyQL sales schema", url: "https://shopify.dev/docs/api/shopifyql/latest/schemas/sales_revenue/sales", note: shipping_region and the sales metrics}
+  - {title: "Streamlined Sales Tax: remote seller state guidance", url: "https://www.streamlinedsalestax.org/for-businesses/remote-seller-faqs/remote-seller-state-guidance", note: "Figures, order counts and periods by state. General guidance, not law"}
+  - {title: "Shopify Help: US tax liability", url: "https://help.shopify.com/en/manual/taxes/us/us-tax-liability", note: "The built-in 80% monitoring view and what it leaves out"}

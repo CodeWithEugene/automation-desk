@@ -1,0 +1,211 @@
+nodes:
+  - name: Push to main
+    section: 1. Is it ours?
+    type: webhook
+    params: {httpMethod: POST, path: semantic-version-bump, authentication: headerAuth, options: {}}
+    note: GitHub push event
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, channel: "#releases", mainBranch: main, publicPaths: [src/api/]}
+  - name: Read push
+    type: code
+    code: |
+      const event = $('Push to main').first().json.body;
+      const s = $('Settings').first().json;
+      const repo = event.repository.full_name;
+      const normal = event.ref === `refs/heads/${s.mainBranch}` && !(event.head_commit?.message ?? '').startsWith('chore(release): ');
+      return [{ json: { normal, now: new Date().toISOString(), repo, head: event.after, base: `https://api.github.com/repos/${repo}` } }];
+  - {name: "Push to main branch?", type: if, when: "$json.normal"}
+  - name: Log ignored push
+    type: googleSheets
+    after: "Push to main branch?:false"
+    params:
+      operation: append
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &log {__rl: true, mode: name, value: Versions}
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $json.now }}", repo: "={{ $json.repo }}", head: "={{ $json.head }}", outcome: ignored, detail: not a normal push to the main branch}, schema: []}
+  - name: List tags
+    section: 2. Since the last release
+    type: httpRequest
+    after: "Push to main branch?:true"
+    always: true
+    params: &gh
+      url: "={{ $('Read push').first().json.base }}/tags?per_page=100"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+  - name: Pick last version
+    type: code
+    code: |
+      const version = (t) => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(t)?.slice(1).map(Number);
+      const tags = $input.all().map((i) => i.json.name).filter((n) => n && version(n));
+      tags.sort((a, b) => { const [x, y] = [version(a), version(b)]; return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
+      return [{ json: { lastTag: tags.at(-1) ?? null } }];
+  - {name: "Any version tag?", type: if, when: "$json.lastTag !== null"}
+  - name: Ask for a first tag
+    type: slack
+    after: "Any version tag?:false"
+    params: {select: channel, channelId: &ch {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $('Read push').first().json.repo }}: no version tag yet. Tag the current release once, for example v0.1.0."}
+  - name: Compare since last tag
+    type: httpRequest
+    after: "Any version tag?:true"
+    params: {<<: *gh, url: "={{ $('Read push').first().json.base }}/compare/{{ $json.lastTag }}...{{ $('Read push').first().json.head }}?per_page=250"}
+  - name: Fetch package.json
+    type: httpRequest
+    params:
+      <<: *gh
+      url: "={{ $('Read push').first().json.base }}/contents/package.json?ref={{ $('Read push').first().json.head }}"
+      sendHeaders: true
+      headerParameters: {parameters: [{name: accept, value: application/vnd.github.raw+json}]}
+      options: {response: {response: {responseFormat: text}}}
+  - name: Find release pull request
+    section: 3. The open release
+    type: httpRequest
+    always: true
+    params: {<<: *gh, url: "={{ $('Read push').first().json.base }}/pulls?state=open&head={{ $('Read push').first().json.repo.split('/')[0] }}:release/next"}
+  - name: Note release pull request
+    type: code
+    code: |
+      const pr = $input.all().map((i) => i.json).find((p) => p.number);
+      return [{ json: { releasePr: pr ? { number: pr.number, title: pr.title, body: pr.body ?? '' } : null } }];
+  - {name: "Release already open?", type: if, when: "$json.releasePr !== null"}
+  - name: Fetch release branch commits
+    type: httpRequest
+    after: "Release already open?:true"
+    params: {<<: *gh, url: "={{ $('Read push').first().json.base }}/pulls/{{ $json.releasePr.number }}/commits?per_page=100"}
+  - name: Collect branch commits
+    type: code
+    code: |
+      return [{ json: { branchCommits: $input.all().map((i) => i.json.commit.message.split('\n')[0]) } }];
+  - name: No release open
+    type: code
+    after: "Release already open?:false"
+    code: |
+      return [{ json: { branchCommits: [] } }];
+  - name: Look for release branch
+    type: httpRequest
+    after: ["Collect branch commits", "No release open"]
+    always: true
+    params: {<<: *gh, url: "={{ $('Read push').first().json.base }}/git/matching-refs/heads/release/next"}
+  - name: Build input
+    section: 4. Decide
+    type: code
+    code: |
+      const push = $('Read push').first().json;
+      const diff = $('Compare since last tag').first().json;
+      const reply = $('Fetch package.json').first().json;
+      const onBranch = $('Note release pull request').first().json.releasePr ? $('Collect branch commits') : $('No release open');
+      return [{ json: {
+        now: push.now, repo: push.repo, head: push.head, lastTag: $('Pick last version').first().json.lastTag,
+        manifest: typeof reply.data === 'string' ? reply.data : '',
+        commits: diff.commits.map((c) => ({ sha: c.sha, message: c.commit.message })),
+        files: (diff.files ?? []).map((f) => ({ filename: f.filename, status: f.status, previous: f.previous_filename ?? null })),
+        releasePr: $('Note release pull request').first().json.releasePr,
+        branchCommits: onBranch.first().json.branchCommits,
+        branchExists: $input.all().some((i) => i.json.ref === 'refs/heads/release/next'),
+        settings: { publicPaths: $('Settings').first().json.publicPaths },
+      } }];
+  - {name: Work out next version, type: logic}
+  - {name: Route by outcome, type: switch, route: "['write', 'blocked', 'none'].indexOf($json.status)", outputs: 3}
+  - {name: "Version in doubt?", type: if, after: "Route by outcome:0", section: 5. Confirm, when: "$json.needsConfirm"}
+  - name: Confirm the version
+    type: slack
+    after: "Version in doubt?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: *ch
+      message: "={{ $json.message }}"
+      approvalOptions: {values: {approvalType: double}}
+  - name: Settle the version
+    type: code
+    after: ["Confirm the version", "Version in doubt?:false"]
+    code: |
+      const out = $('Work out next version').first().json;
+      const yes = out.needsConfirm && $('Confirm the version').first().json.data?.approved === true;
+      return [{ json: yes ? out.breaking : out.normal }];
+  - name: Create tree
+    section: 6. Write the release branch
+    type: httpRequest
+    params: &write
+      method: POST
+      url: "={{ $('Read push').first().json.base }}/git/trees"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ base_tree: $('Read push').first().json.head, tree: [{ path: 'package.json', mode: '100644', type: 'blob', content: $json.manifest }] }) }}"
+  - name: Create commit
+    type: httpRequest
+    params:
+      <<: *write
+      url: "={{ $('Read push').first().json.base }}/git/commits"
+      jsonBody: "={{ JSON.stringify({ message: $('Settle the version').first().json.title, tree: $json.sha ?? null, parents: [$('Read push').first().json.head] }) }}"
+  - {name: "Branch exists?", type: if, when: "$('Build input').first().json.branchExists"}
+  - name: Move release branch
+    type: httpRequest
+    after: "Branch exists?:true"
+    note: Only this bot-owned branch
+    params:
+      <<: *write
+      method: PATCH
+      url: "={{ $('Read push').first().json.base }}/git/refs/heads/release/next"
+      jsonBody: "={{ JSON.stringify({ sha: $('Create commit').first().json.sha ?? null, force: true }) }}"
+  - name: Create release branch
+    type: httpRequest
+    after: "Branch exists?:false"
+    params:
+      <<: *write
+      url: "={{ $('Read push').first().json.base }}/git/refs"
+      jsonBody: "={{ JSON.stringify({ ref: 'refs/heads/release/next', sha: $('Create commit').first().json.sha ?? null }) }}"
+  - name: Pull request open?
+    section: 7. Open or update
+    type: if
+    after: ["Move release branch", "Create release branch"]
+    when: "$('Build input').first().json.releasePr !== null"
+  - name: Update release pull request
+    type: httpRequest
+    after: "Pull request open?:true"
+    params:
+      <<: *write
+      method: PATCH
+      url: "={{ $('Read push').first().json.base }}/pulls/{{ $('Build input').first().json.releasePr.number }}"
+      jsonBody: "={{ JSON.stringify({ title: $('Settle the version').first().json.title, body: $('Settle the version').first().json.body }) }}"
+  - name: Open release pull request
+    type: httpRequest
+    after: "Pull request open?:false"
+    note: Merging it is the release decision
+    params:
+      <<: *write
+      url: "={{ $('Read push').first().json.base }}/pulls"
+      jsonBody: "={{ JSON.stringify({ title: $('Settle the version').first().json.title, body: $('Settle the version').first().json.body, head: 'release/next', base: $('Settings').first().json.mainBranch }) }}"
+  - name: Tell the team
+    type: slack
+    after: ["Update release pull request", "Open release pull request"]
+    params: {select: channel, channelId: *ch, text: "={{ $('Read push').first().json.repo }}: release pull request for {{ $('Settle the version').first().json.version }} is ready to review."}
+  - name: Log proposal
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Read push').first().json.now }}", repo: "={{ $('Read push').first().json.repo }}", head: "={{ $('Read push').first().json.head }}", outcome: proposed, detail: "={{ $('Settle the version').first().json.version }}"}, schema: []}
+  - name: Report blocked release
+    section: 8. Stop safely
+    type: slack
+    after: "Route by outcome:1"
+    params: {select: channel, channelId: *ch, text: "={{ $json.message }}"}
+  - name: Log blocked
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Read push').first().json.now }}", repo: "={{ $('Read push').first().json.repo }}", head: "={{ $('Read push').first().json.head }}", outcome: blocked, detail: "={{ $('Work out next version').first().json.detail }}"}, schema: []}
+  - name: Log nothing to do
+    type: googleSheets
+    after: "Route by outcome:2"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Read push').first().json.now }}", repo: "={{ $('Read push').first().json.repo }}", head: "={{ $('Read push').first().json.head }}", outcome: none, detail: "={{ $json.detail }}"}, schema: []}

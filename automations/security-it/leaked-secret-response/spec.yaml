@@ -1,0 +1,66 @@
+title: Respond to a leaked secret before someone else uses it
+summary: Takes a GitHub secret scanning alert, grades it by validity and exposure, revokes or assigns rotation, then checks at the deadline that the credential is really dead.
+effort: M
+tags: [security, secrets, github, incident-response]
+problem: >
+  Secret scanning finds the leak in seconds, and then the alert sits. Nobody knows who owns the credential, whether it
+  still works or how urgent it is. Deleting the line from the code does not help, because the value stays in history and
+  keeps working until the provider revokes it.
+who: [Security engineers, Platform and DevOps teams, Engineering leads with a GitHub organisation]
+bottlenecks:
+  - {before: An alert arrives with no owner, after: A playbook tab names the owner and the rotation steps for each secret type}
+  - {before: Every alert looks equally urgent, after: "Validity, public exposure and provider criticality set a severity and a deadline"}
+  - {before: Revoking means copying the secret into another tool, after: A GitHub token can be revoked from one approval without anyone seeing it}
+  - {before: The ticket is closed because the line was deleted, after: The alert is closed only when GitHub reports the credential inactive}
+trigger: {type: webhook, detail: "GitHub secret_scanning_alert webhook (created, reopened, publicly leaked or validated)."}
+inputs:
+  - {name: alert, type: "{secretType, validity, publiclyLeaked, bypassedBy, state, createdAt}", source: GitHub API, required: true, notes: "Read with the value hidden"}
+  - {name: visibility and locations, type: "text and array of {type, path}", source: GitHub API, required: true}
+  - {name: author and committedAt, type: text, source: Commit API, required: false}
+  - {name: playbooks, type: "array of {secretType, provider, owner, channel, revoker, critical, steps}", source: Google Sheet, required: true, notes: "secretType is a prefix; * is the fallback"}
+outputs:
+  - {name: severity, type: P1 to P4, destination: "Slack, Jira and database"}
+  - {name: route, type: "revoke, rotate, review or close", destination: Routing}
+  - {name: deadlineMinutes, type: number, destination: Wait step}
+  - {name: owner and message, type: text, destination: Owner channel}
+steps:
+  - {name: Receive the alert, kind: trigger, detail: "Only alerts from your organisation are handled.", make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Claim it, kind: store, detail: A repeated delivery does nothing., make: Postgres, zapier: PostgreSQL}
+  - {name: Gather facts, kind: fetch, detail: "Alert, locations, repository visibility, first commit and the playbook tab.", make: "HTTP, Google Sheets", zapier: "Webhooks, Google Sheets"}
+  - {name: Grade the leak, kind: logic, detail: "Severity, route, deadline and owner.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell the owner, kind: action, detail: Posts the rotation steps to the owning team., make: Slack, zapier: Slack}
+  - {name: Approve revocation, kind: human, detail: Revoking breaks whatever still uses the token., make: Slack, zapier: Slack}
+  - {name: Revoke, kind: action, detail: Sends a GitHub token to the revocation endpoint., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Wait and check, kind: decision, detail: Reads the alert again at the deadline., make: Sleep and Router, zapier: Delay and Paths}
+  - {name: Close or escalate, kind: action, detail: Resolves the alert only when the credential is inactive; otherwise escalates., make: "HTTP, Slack", zapier: "Webhooks, Slack"}
+decision_rules:
+  - "Validity inactive: P4, close the alert."
+  - "All locations in test, fixture, example or docs folders, not verified active and not public: P3, ask the owner to confirm."
+  - "Active: P1 if public or the provider is critical, else P2."
+  - "Validity unknown: public gives P1 if critical else P2; private gives P2 if critical else P3."
+  - "Public means a public repository or GitHub's publicly_leaked flag."
+  - "Deadlines: P1 60 minutes, P2 4 hours, P3 24 hours."
+  - "The playbook row with the longest matching secret type wins. Only rows with revoker github are revoked automatically."
+failure_modes:
+  - {what: The secret type has no playbook row, handling: "It goes to the security channel and says so"}
+  - {what: GitHub cannot check validity for this type, handling: "It is graded as unknown, and the deadline check escalates unless a person resolves the alert"}
+  - {what: The revocation request fails, handling: "The run stops with an error. The owner already has the steps"}
+  - {what: n8n restarts during a long wait, handling: n8n stores waiting executions; the Python and Rust versions lose the wait and must run under a supervisor}
+idempotency: A claim row per alert and action stops repeated deliveries. A run that died before notifying can be claimed again after 15 minutes.
+security: >
+  The secret is read only after approval, sent only to GitHub's revocation endpoint and never posted. Turn off saved execution data for this workflow, because n8n would
+  otherwise keep that response. GitHub cannot be verified by the webhook node, so keep the path private; a forged event can only make the workflow reread a real alert.
+limits: >
+  A 202 from the revocation endpoint means queued, which is why the alert is checked again. Other providers are rotated by hand. Provider audit logs are not searched
+  for misuse; the closing message asks a person to do it.
+metrics: [Minutes from alert to owner notified, Share contained before the deadline, Open alerts older than a week]
+setup:
+  - "Run schema.sql on a Postgres database."
+  - "Create a Google Sheet tab Playbooks with columns secretType, provider, owner, channel, revoker, critical (yes or no), steps. Add a * row."
+  - "Add an organisation webhook for Secret scanning alerts, and a GitHub token that can read and update those alerts and read contents."
+  - "Set organisation, channels and Jira IDs in Settings and connect GitHub, Google Sheets, Slack, Jira and Postgres."
+  - "Test with an already revoked token before relying on it."
+sources:
+  - {title: "GitHub REST API: secret scanning", url: "https://docs.github.com/en/rest/secret-scanning/secret-scanning", note: "Alert fields, locations and resolution"}
+  - {title: "GitHub REST API: revoke a list of credentials", url: "https://docs.github.com/en/rest/credentials/revoke", note: "Accepted token types, no authentication, 202"}
+  - {title: "freeCodeCamp: how to fix a leaked API key", url: "https://www.freecodecamp.org/news/how-to-fix-a-leaked-api-key", note: "The revoke, replace, check logs order"}

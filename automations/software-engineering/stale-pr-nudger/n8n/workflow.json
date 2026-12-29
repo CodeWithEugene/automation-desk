@@ -1,0 +1,1377 @@
+{
+  "name": "Stale pull request reminders that find who has the next move",
+  "nodes": [
+    {
+      "id": "8ab9ad03-3ce1-5955-9771-d94e8fe8c52c",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Stale pull request reminders that find who has the next move\nEach weekday, works out whether a quiet pull request waits on the reviewer, the author or a merge, reminds only that person, escalates when reminders fail, and closes abandoned work only after a lead agrees.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with tabs Reminders (loggedAt, prNumber, kind, to, detail) and Team (login, slackId).\n2. Connect GitHub, Slack and Google Sheets, then set the repository, sheet ID and channels in Settings.\n3. Run once with a test channel and read the digest before pointing it at the team.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 461
+      }
+    },
+    {
+      "id": "57ca7f67-0013-5988-85ff-444b0603a61f",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Collect",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "2ad00325-9d09-5401-87fc-057b057d01b5",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Work out who has the next move",
+        "width": 1180,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "a5a9d234-1f6a-5a25-bcce-f27105a3bbcc",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Remind",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "55ae223c-570d-519c-94e3-9b7bc5a01b53",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Escalate",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "1b6f9d85-b27d-516d-919d-a9cf27f5aa36",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Close only with approval",
+        "width": 2140,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "b5aab853-9ace-50a8-84f7-387f4563eea7",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Summary",
+        "width": 220,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "27173e8b-8cb2-5f22-8ec2-f527154169a0",
+      "name": "Weekday mornings",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "117d6933-36db-5ceb-bbc7-0ae755df00f6",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"repoOwner\": \"example-org\",\n  \"repoName\": \"shop\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"channel\": \"#pull-requests\",\n  \"leadChannel\": \"#eng-leads\",\n  \"reviewerDays\": 1,\n  \"authorDays\": 2,\n  \"mergeDays\": 1,\n  \"repeatDays\": 2,\n  \"maxNudges\": 3,\n  \"closeDays\": 10,\n  \"holdLabels\": [\n    \"on-hold\",\n    \"blocked\"\n  ],\n  \"ignoreUsers\": [\n    \"github-actions\",\n    \"codecov\"\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "0ebf1535-4dbd-5d12-9ff1-1b01690e80f7",
+      "name": "Write the query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst query = [\n  \"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,fir\",\n  \"st:50,orderBy:{field:UPDATED_AT,direction:ASC}){nodes{number title url isDraft createdAt mergeable \",\n  \"reviewDecision author{login} labels(first:20){nodes{name}} \",\n  \"reviewRequests(first:20){nodes{requestedReviewer{... on User{login} ... on Team{slug}}}} \",\n  \"reviews(last:30){nodes{author{login} state submittedAt}} comments(last:20){nodes{author{login} \",\n  \"createdAt}} commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}}}}}\",\n].join('');\nreturn [{ json: { query, owner: s.repoOwner, name: s.repoName } }];"
+      }
+    },
+    {
+      "id": "b9d5a888-5e3e-5fd4-b141-692bffff77be",
+      "name": "Fetch open pull requests",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $json.query, variables: { owner: $json.owner, name: $json.name } }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "One GraphQL call, stalest first",
+      "notesInFlow": true
+    },
+    {
+      "id": "1d28ec30-d94c-57b8-b2e0-486a13e5d810",
+      "name": "Shape pull requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const reply = $input.first().json;\nif (reply.errors) throw new Error(`GitHub GraphQL: ${JSON.stringify(reply.errors)}`);\nconst login = (n) => n.author?.login ?? 'ghost';\nconst prs = reply.data.repository.pullRequests.nodes.map((n) => {\n  const commit = n.commits.nodes[0].commit;\n  return {\n    number: n.number, title: n.title, url: n.url, draft: n.isDraft, createdAt: n.createdAt, author: login(n), mergeable: n.mergeable, decision: n.reviewDecision,\n    labels: n.labels.nodes.map((x) => x.name),\n    requested: n.reviewRequests.nodes.map((r) => r.requestedReviewer?.login || r.requestedReviewer?.slug).filter(Boolean),\n    reviews: n.reviews.nodes.filter((r) => r.submittedAt).map((r) => ({ author: login(r), state: r.state, at: r.submittedAt })),\n    comments: n.comments.nodes.map((c) => ({ author: login(c), at: c.createdAt })),\n    lastCommitAt: commit.committedDate, checks: commit.statusCheckRollup?.state ?? null,\n  };\n});\nreturn [{ json: { prs } }];"
+      }
+    },
+    {
+      "id": "312046f4-6d52-53df-bd87-2f467bf8a780",
+      "name": "Read reminder log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "6ea1ea25-e8ae-50a3-a825-49ff4be4aaea",
+      "name": "Shape the log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const log = $input.all().map((i) => i.json).filter((r) => r.prNumber !== undefined && r.prNumber !== '').map((r) => ({ loggedAt: r.loggedAt, prNumber: Number(r.prNumber), kind: r.kind }));\nreturn [{ json: { log } }];"
+      }
+    },
+    {
+      "id": "ff45ea2c-aeef-5f51-a47f-a150ee2c9926",
+      "name": "Read team",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Team"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "b048410d-886a-56c8-ae91-90742f4c8dae",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nreturn [{ json: {\n  now: new Date().toISOString(), repo: `${s.repoOwner}/${s.repoName}`,\n  prs: $('Shape pull requests').first().json.prs,\n  log: $('Shape the log').first().json.log,\n  team: Object.fromEntries($input.all().map((i) => [i.json.login, i.json.slackId])),\n  settings: { reviewerDays: s.reviewerDays, authorDays: s.authorDays, mergeDays: s.mergeDays, repeatDays: s.repeatDays, maxNudges: s.maxNudges, closeDays: s.closeDays, channel: s.channel, holdLabels: s.holdLabels, ignoreUsers: s.ignoreUsers },\n} }];"
+      }
+    },
+    {
+      "id": "0f7e2905-6162-5a41-94af-c0ce0e120f1f",
+      "name": "Find the next move",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\n// Weekdays after the date of `from`, up to and including the date of `to`.\nfunction workingDays(from, to) {\n  let n = 0;\n  const end = Date.parse(to.slice(0, 10));\n  for (let t = Date.parse(from.slice(0, 10)) + 86400000; t <= end; t += 86400000) {\n    const day = new Date(t).getUTCDay();\n    if (day !== 0 && day !== 6) n += 1;\n  }\n  return n;\n}\n\nconst latest = (list) => list.filter(Boolean).sort().at(-1) ?? null;\nconst WHY = { conflict: 'has merge conflicts', checks: 'has failing checks', changes: 'has review feedback to answer', review: 'is waiting for your review', merge: 'is approved and not merged', unassigned: 'has no reviewer' };\n\n// Who has to move next, why, and since when.\nfunction ball(pr, ignore) {\n  const person = (l) => l && l !== pr.author && !ignore.includes(l);\n  const reviews = pr.reviews.filter((r) => person(r.author));\n  const authorAt = latest([pr.createdAt, pr.lastCommitAt, ...[...pr.comments, ...pr.reviews].filter((c) => c.author === pr.author).map((c) => c.at)]);\n  const reviewAt = latest([...reviews, ...pr.comments.filter((c) => person(c.author))].map((r) => r.at));\n  if (pr.mergeable === 'CONFLICTING') return { role: 'author', why: 'conflict', who: [pr.author], since: authorAt };\n  if (pr.checks === 'FAILURE' || pr.checks === 'ERROR') return { role: 'author', why: 'checks', who: [pr.author], since: authorAt };\n  if (pr.decision === 'APPROVED') return { role: 'merge', why: 'merge', who: [pr.author], since: latest(reviews.filter((r) => r.state === 'APPROVED').map((r) => r.at)) ?? authorAt };\n  if (pr.requested.length) return { role: 'reviewer', why: 'review', who: pr.requested, since: authorAt };\n  if (reviewAt && reviewAt > authorAt) return { role: 'author', why: 'changes', who: [pr.author], since: reviewAt };\n  const reviewers = [...new Set(reviews.map((r) => r.author))].sort();\n  if (reviewers.length) return { role: 'reviewer', why: 'review', who: reviewers, since: authorAt };\n  return { role: 'lead', why: 'unassigned', who: [], since: authorAt };\n}\n\nmodule.exports = function run({ now, repo, prs, log, team, settings }) {\n  const perPerson = new Map();\n  const rows = [];\n  const escalations = [];\n  const closes = [];\n  const counts = { open: prs.length, skipped: 0, moving: 0, nudged: 0, quiet: 0 };\n  const limit = { reviewer: settings.reviewerDays, author: settings.authorDays, merge: settings.mergeDays, lead: settings.reviewerDays };\n  const row = (pr, kind, to, detail) => rows.push({ loggedAt: now, prNumber: pr.number, kind, to, detail });\n\n  for (const pr of [...prs].sort((a, b) => a.number - b.number)) {\n    if (pr.draft || pr.labels.some((l) => settings.holdLabels.includes(l))) { counts.skipped += 1; continue; }\n    const b = ball(pr, settings.ignoreUsers);\n    const age = workingDays(b.since, now);\n    if (age < limit[b.role]) { counts.moving += 1; continue; }\n    // Only reminders sent since the ball last moved count. A reply or a push starts again.\n    const past = log.filter((l) => l.prNumber === pr.number && l.loggedAt >= b.since);\n    const line = `<${pr.url}|#${pr.number} ${pr.title}> ${WHY[b.why]} (${age} working days)`;\n    if (b.role === 'author' && age >= settings.closeDays) {\n      if (past.some((l) => l.kind === 'kept')) counts.quiet += 1;\n      else closes.push({ number: pr.number, line, author: pr.author, days: age });\n      continue;\n    }\n    const nudges = past.filter((l) => l.kind === 'reviewer' || l.kind === 'author' || l.kind === 'merge');\n    const last = latest(past.map((l) => l.loggedAt));\n    if (past.some((l) => l.kind === 'escalate') || (last && workingDays(last, now) < settings.repeatDays)) { counts.quiet += 1; continue; }\n    if (b.role === 'lead' || nudges.length >= settings.maxNudges) {\n      const why = b.role === 'lead' ? line : `${line}. ${nudges.length} reminders to ${b.who.join(', ')} had no effect`;\n      escalations.push(why);\n      row(pr, 'escalate', 'lead', WHY[b.why]);\n      continue;\n    }\n    for (const who of b.who) {\n      if (!perPerson.has(who)) perPerson.set(who, []);\n      perPerson.get(who).push(line);\n    }\n    counts.nudged += 1;\n    row(pr, b.role, b.who.join(', '), WHY[b.why]);\n  }\n\n  // One message per person, however many pull requests wait on them.\n  const nudges = [...perPerson.keys()].sort().map((who) => ({\n    login: who,\n    to: team[who] || settings.channel,\n    text: `${team[who] ? 'These are' : `${who}: these are`} waiting on you in ${repo}:\\n${perPerson.get(who).map((l) => `- ${l}`).join('\\n')}`,\n  }));\n  const digest = `Open pull requests in ${repo}: ${counts.open}. Reminded about ${counts.nudged}, escalated ${escalations.length}, ${closes.length} proposed for closing, ${counts.moving} moving, ${counts.quiet} recently reminded, ${counts.skipped} draft or on hold.`;\n  return {\n    nudges, rows, closes, escalations, counts, digest,\n    escalationText: escalations.length ? `Stuck pull requests in ${repo}:\\n${escalations.map((e) => `- ${e}`).join('\\n')}` : '',\n    closeText: closes.length ? `Close these abandoned pull requests in ${repo}? Branches are kept and they can be reopened.\\n${closes.map((c) => `- ${c.line}, by ${c.author}`).join('\\n')}` : '',\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "b4fcc28f-b003-500d-8d73-dc2bf32f4c82",
+      "name": "Anyone to remind?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b1faaf96-6604-54a7-af3b-ffb5a45eaf51",
+              "leftValue": "={{ $json.nudges.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7b0d7f43-7694-5485-9e19-5d14f4f78452",
+      "name": "One per person",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "nudges",
+        "options": {}
+      }
+    },
+    {
+      "id": "a43a26ec-2352-5754-8cfa-c2f44d4ece06",
+      "name": "Remind the person",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.to }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "0e0d5013-d75d-58fb-897a-61c3d25aeaaa",
+      "name": "Anything to record?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "69dd4a5f-d89c-5cfb-af0b-668b8b7e1549",
+              "leftValue": "={{ $json.rows.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "04ba540a-6595-5b7c-bcf8-74c1947242cb",
+      "name": "One row per pull request",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3000,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rows",
+        "options": {}
+      }
+    },
+    {
+      "id": "ddbcb45c-970e-5830-a375-18db1df78475",
+      "name": "Log reminders",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3240,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Read back next run",
+      "notesInFlow": true
+    },
+    {
+      "id": "a23e0394-2921-5824-9a75-3f57f63bdfcc",
+      "name": "Anything stuck?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9fd8126f-7122-5713-89ba-2c023b99ff3f",
+              "leftValue": "={{ $json.escalations.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bcea327b-7a1d-5ed0-ae0f-e8e0294d471c",
+      "name": "Escalate to lead",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "text": "={{ $json.escalationText }}"
+      }
+    },
+    {
+      "id": "554ce78b-efb2-5689-aed5-9929ce2457f5",
+      "name": "Anything abandoned?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a2489a27-b138-5e57-98f3-f76b55f976b9",
+              "leftValue": "={{ $json.closes.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7a0a8704-8c15-5ee8-9495-b18c9a2ecdbd",
+      "name": "Ask lead to close",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "message": "={{ $json.closeText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "98762978-f50f-58af-bbf4-8cae96f7181a",
+      "name": "Close approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "36d6ff8f-7b06-5bee-a623-45325c1264d6",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d9531294-37c9-563a-b0df-fbcf0709227b",
+      "name": "One per close",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Find the next move').first().json.closes.map((c) => ({ json: c }));"
+      }
+    },
+    {
+      "id": "edfa31e8-c421-5e7c-a1ae-01928da1c414",
+      "name": "Explain the close",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Build input').first().json.repo }}/issues/{{ $json.number }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: 'Closed after a long wait for the author. The branch is kept. Reopen it when you pick the work up again.' }) }}"
+      }
+    },
+    {
+      "id": "e89cd93b-ad7b-58cc-8ce5-15010c0ef283",
+      "name": "Restore the close list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('One per close').all().map((i) => ({ json: i.json }));"
+      }
+    },
+    {
+      "id": "58aad0ae-1e13-5766-9f3f-1291960cc1b8",
+      "name": "Close the pull request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.github.com/repos/{{ $('Build input').first().json.repo }}/pulls/{{ $json.number }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'closed' }) }}"
+      }
+    },
+    {
+      "id": "6cfcc438-552a-556d-8741-e5fc260068d1",
+      "name": "Rows for closed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = $('Build input').first().json.now;\nreturn $('One per close').all().map((i) => ({ json: { loggedAt: now, prNumber: i.json.number, kind: 'closed', to: i.json.author, detail: `${i.json.days} working days` } }));"
+      }
+    },
+    {
+      "id": "8062845b-3ce8-577d-9a36-2ce923ff4f5b",
+      "name": "Log closed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "6b4c0d9d-d0c1-5398-abe5-e714f064d81e",
+      "name": "Rows for kept",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const now = $('Build input').first().json.now;\nreturn $('Find the next move').first().json.closes.map((c) => ({ json: { loggedAt: now, prNumber: c.number, kind: 'kept', to: c.author, detail: `${c.days} working days` } }));"
+      }
+    },
+    {
+      "id": "16d45a1f-6bd2-58cd-a825-104caf6a020b",
+      "name": "Log kept open",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "A no is remembered",
+      "notesInFlow": true
+    },
+    {
+      "id": "9efef932-0860-503a-a452-5b3a105c3b02",
+      "name": "Post the digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.digest }}"
+      }
+    }
+  ],
+  "connections": {
+    "Weekday mornings": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Write the query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the query": {
+      "main": [
+        [
+          {
+            "node": "Fetch open pull requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch open pull requests": {
+      "main": [
+        [
+          {
+            "node": "Shape pull requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape pull requests": {
+      "main": [
+        [
+          {
+            "node": "Read reminder log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read reminder log": {
+      "main": [
+        [
+          {
+            "node": "Shape the log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape the log": {
+      "main": [
+        [
+          {
+            "node": "Read team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read team": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Find the next move",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the next move": {
+      "main": [
+        [
+          {
+            "node": "Anyone to remind?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to record?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything stuck?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything abandoned?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post the digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anyone to remind?": {
+      "main": [
+        [
+          {
+            "node": "One per person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per person": {
+      "main": [
+        [
+          {
+            "node": "Remind the person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to record?": {
+      "main": [
+        [
+          {
+            "node": "One row per pull request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per pull request": {
+      "main": [
+        [
+          {
+            "node": "Log reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything stuck?": {
+      "main": [
+        [
+          {
+            "node": "Escalate to lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything abandoned?": {
+      "main": [
+        [
+          {
+            "node": "Ask lead to close",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask lead to close": {
+      "main": [
+        [
+          {
+            "node": "Close approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Close approved?": {
+      "main": [
+        [
+          {
+            "node": "One per close",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rows for kept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per close": {
+      "main": [
+        [
+          {
+            "node": "Explain the close",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Explain the close": {
+      "main": [
+        [
+          {
+            "node": "Restore the close list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore the close list": {
+      "main": [
+        [
+          {
+            "node": "Close the pull request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Close the pull request": {
+      "main": [
+        [
+          {
+            "node": "Rows for closed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows for closed": {
+      "main": [
+        [
+          {
+            "node": "Log closed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows for kept": {
+      "main": [
+        [
+          {
+            "node": "Log kept open",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Weekday mornings": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Fetch open pull requests": [
+      {
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequests": {
+                "nodes": [
+                  {
+                    "number": 11,
+                    "title": "Change 11",
+                    "url": "https://github.com/example-org/shop/pull/11",
+                    "isDraft": false,
+                    "createdAt": "2026-01-05T09:00:00Z",
+                    "mergeable": "MERGEABLE",
+                    "reviewDecision": "REVIEW_REQUIRED",
+                    "author": {
+                      "login": "amara"
+                    },
+                    "labels": {
+                      "nodes": []
+                    },
+                    "reviewRequests": {
+                      "nodes": [
+                        {
+                          "requestedReviewer": {
+                            "login": "bo"
+                          }
+                        }
+                      ]
+                    },
+                    "reviews": {
+                      "nodes": []
+                    },
+                    "comments": {
+                      "nodes": []
+                    },
+                    "commits": {
+                      "nodes": [
+                        {
+                          "commit": {
+                            "committedDate": "2026-01-06T09:00:00Z",
+                            "statusCheckRollup": {
+                              "state": "SUCCESS"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "number": 12,
+                    "title": "Change 12",
+                    "url": "https://github.com/example-org/shop/pull/12",
+                    "isDraft": false,
+                    "createdAt": "2026-01-02T09:00:00Z",
+                    "mergeable": "MERGEABLE",
+                    "reviewDecision": "CHANGES_REQUESTED",
+                    "author": {
+                      "login": "chen"
+                    },
+                    "labels": {
+                      "nodes": []
+                    },
+                    "reviewRequests": {
+                      "nodes": []
+                    },
+                    "reviews": {
+                      "nodes": [
+                        {
+                          "author": {
+                            "login": "bo"
+                          },
+                          "state": "CHANGES_REQUESTED",
+                          "submittedAt": "2026-01-05T10:00:00Z"
+                        }
+                      ]
+                    },
+                    "comments": {
+                      "nodes": []
+                    },
+                    "commits": {
+                      "nodes": [
+                        {
+                          "commit": {
+                            "committedDate": "2026-01-02T09:00:00Z",
+                            "statusCheckRollup": {
+                              "state": "SUCCESS"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "number": 13,
+                    "title": "Change 13",
+                    "url": "https://github.com/example-org/shop/pull/13",
+                    "isDraft": false,
+                    "createdAt": "2025-12-15T09:00:00Z",
+                    "mergeable": "MERGEABLE",
+                    "reviewDecision": "REVIEW_REQUIRED",
+                    "author": {
+                      "login": "dana"
+                    },
+                    "labels": {
+                      "nodes": []
+                    },
+                    "reviewRequests": {
+                      "nodes": []
+                    },
+                    "reviews": {
+                      "nodes": []
+                    },
+                    "comments": {
+                      "nodes": []
+                    },
+                    "commits": {
+                      "nodes": [
+                        {
+                          "commit": {
+                            "committedDate": "2025-12-18T09:00:00Z",
+                            "statusCheckRollup": {
+                              "state": "FAILURE"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "number": 14,
+                    "title": "Change 14",
+                    "url": "https://github.com/example-org/shop/pull/14",
+                    "isDraft": true,
+                    "createdAt": "2026-01-06T09:00:00Z",
+                    "mergeable": "MERGEABLE",
+                    "reviewDecision": "REVIEW_REQUIRED",
+                    "author": {
+                      "login": "eli"
+                    },
+                    "labels": {
+                      "nodes": []
+                    },
+                    "reviewRequests": {
+                      "nodes": []
+                    },
+                    "reviews": {
+                      "nodes": []
+                    },
+                    "comments": {
+                      "nodes": []
+                    },
+                    "commits": {
+                      "nodes": [
+                        {
+                          "commit": {
+                            "committedDate": "2026-01-06T09:00:00Z",
+                            "statusCheckRollup": {
+                              "state": "SUCCESS"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "number": 15,
+                    "title": "Change 15",
+                    "url": "https://github.com/example-org/shop/pull/15",
+                    "isDraft": false,
+                    "createdAt": "2025-12-29T09:00:00Z",
+                    "mergeable": "MERGEABLE",
+                    "reviewDecision": "REVIEW_REQUIRED",
+                    "author": {
+                      "login": "chen"
+                    },
+                    "labels": {
+                      "nodes": []
+                    },
+                    "reviewRequests": {
+                      "nodes": [
+                        {
+                          "requestedReviewer": {
+                            "login": "bo"
+                          }
+                        }
+                      ]
+                    },
+                    "reviews": {
+                      "nodes": []
+                    },
+                    "comments": {
+                      "nodes": []
+                    },
+                    "commits": {
+                      "nodes": [
+                        {
+                          "commit": {
+                            "committedDate": "2025-12-29T09:00:00Z",
+                            "statusCheckRollup": {
+                              "state": "SUCCESS"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Read reminder log": [
+      {
+        "json": {
+          "loggedAt": "2025-12-30T09:00:00.000Z",
+          "prNumber": 15,
+          "kind": "reviewer",
+          "to": "bo",
+          "detail": ""
+        }
+      },
+      {
+        "json": {
+          "loggedAt": "2025-12-31T09:00:00.000Z",
+          "prNumber": 15,
+          "kind": "reviewer",
+          "to": "bo",
+          "detail": ""
+        }
+      },
+      {
+        "json": {
+          "loggedAt": "2026-01-02T09:00:00.000Z",
+          "prNumber": 15,
+          "kind": "reviewer",
+          "to": "bo",
+          "detail": ""
+        }
+      }
+    ],
+    "Read team": [
+      {
+        "json": {
+          "login": "bo",
+          "slackId": "U02"
+        }
+      },
+      {
+        "json": {
+          "login": "chen",
+          "slackId": "U03"
+        }
+      },
+      {
+        "json": {
+          "login": "amara",
+          "slackId": "U01"
+        }
+      }
+    ],
+    "Remind the person": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log reminders": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Escalate to lead": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask lead to close": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Explain the close": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Close the pull request": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log closed": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log kept open": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post the digest": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

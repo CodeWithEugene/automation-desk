@@ -1,0 +1,67 @@
+title: Call notes to CRM, applying only what the notes say
+summary: When a call ends it writes a note and follow-up task to HubSpot, updates the deal only where a quote from the notes supports the value, and asks the representative before changing money, skipping stages or closing.
+effort: M
+tags: [sales, crm, hubspot, calls, claude, webhook]
+problem: >
+  Representatives write a few lines after a call and the CRM stays stale, or an assistant fills fields from a
+  transcript and nobody can tell which values were heard and which were guessed. A wrong amount or stage goes
+  straight into the forecast.
+who: [Account executives, Sales operations, Sales managers]
+bottlenecks:
+  - {before: The note is typed into the CRM later or never, after: "The call tool posts the notes and the record is updated in the same run"}
+  - {before: An extracted value overwrites the deal with no check, after: "Each value needs a quote that is in the notes; an amount also needs the figure in the quote"}
+  - {before: One wrong extraction changes the forecast, after: "Changing an amount, a long date move, skipping a stage or closing needs the representative's yes"}
+  - {before: The agreed next step is forgotten, after: "A dated task is created once, and not again if it is already open"}
+trigger: {type: webhook, detail: "A dialer or notes tool posts callId, ownerEmail, contactEmail, startedAt, durationSec and notes. Repeated deliveries, calls under 60 seconds and notes under 40 characters are logged as skipped."}
+inputs:
+  - {name: call, type: "{id, contactEmail, owner, startedAt, notes}", source: Webhook, required: true}
+  - {name: contact, type: "{id, name}", source: HubSpot search by email, required: true}
+  - {name: "deals, stages, openTasks", type: arrays, source: HubSpot, required: true}
+  - {name: ai, type: "extracted fields with quotes, or {error}", source: Claude, required: true, notes: Checked before use}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: outcome, type: "deal, contact or manual", destination: Routing}
+  - {name: properties, type: object, destination: HubSpot deal, notes: Applied without asking}
+  - {name: heldProperties, type: object, destination: HubSpot deal after approval}
+  - {name: task, type: "{subject, due, agreed} or null", destination: HubSpot task}
+  - {name: note, type: text, destination: HubSpot note, notes: Includes the original notes}
+steps:
+  - {name: Screen the call, kind: decision, detail: Skips repeated webhooks and calls with nothing in them., make: Webhook and Filter, zapier: Webhooks and Filter}
+  - {name: Match the records, kind: fetch, detail: "Finds the contact, open deals, open tasks and pipeline stages. An unknown contact goes back to the representative.", make: HubSpot, zapier: HubSpot}
+  - {name: Extract fields, kind: ai, detail: "Claude returns a summary and values, each with a quote.", make: HTTP to Claude, zapier: AI by Zapier}
+  - {name: Check against the notes, kind: logic, detail: Drops unsupported values and sorts the rest into apply or ask., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Write the record, kind: action, detail: "Adds the note, creates the task and applies safe deal changes.", make: HubSpot, zapier: HubSpot}
+  - {name: Confirm the rest, kind: human, detail: The representative approves or refuses the held changes in Slack., make: Slack, zapier: Slack}
+  - {name: Log, kind: store, detail: Records the call id so a repeat delivery does nothing., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - A value is used only if its quote, at least 10 characters, is in the notes. Case and spacing are ignored.
+  - "An amount must appear in its quote as a figure, such as 64,000 or 64k."
+  - An empty amount is filled. Changing an existing amount needs approval.
+  - A close date must be a real date on or after the call. A move of up to 30 days applies, a longer one needs approval.
+  - One stage forward into an open stage applies. Skips, steps back and closing need approval.
+  - Without an agreed date a task is due two working days after the call. A task with the same subject that is still open is not repeated.
+  - With no open deal, or more than one, the note goes on the contact and no deal field changes.
+  - With no usable summary, a person gets a task holding the original notes.
+ai:
+  role: Summarises the notes and extracts next step, amount, close date, stage and objections
+  guardrail: Notes are labelled as data, every value needs a verbatim quote, stages must be real ids, and money, skips and closing need a person
+failure_modes:
+  - {what: Claude refuses or fails, handling: A task with the original notes is created and the representative is told}
+  - {what: No contact has that email, handling: "The representative is asked to add it. The call can be sent again"}
+  - {what: Nobody answers the approval, handling: "In n8n the run waits, then treats it as no if you set a limit. Held changes are not applied"}
+  - {what: A HubSpot write fails, handling: "The run stops before the log row, so redelivery repeats it. A note may then appear twice"}
+idempotency: The call id is logged last. A logged or skipped id is ignored; an unmatched one may be retried. Open tasks are compared by subject.
+security: "The webhook needs a header secret. Notes go to Claude and HubSpot; tell people if calls are summarised by AI, and do not send notes you may not share."
+limits: "A quote proves the words were written, not that they are true or were read in the right sense. Works on the notes or transcript you send; it does not transcribe audio. Quotes are matched as written, so a paraphrase is rejected. The Python and Rust versions stop at the approval and repeat earlier writes when rerun with --approve."
+metrics: [Share of calls logged the same day, Held changes approved, Values rejected for lack of support, Tasks completed by their due date]
+setup:
+  - "Create a Google Sheet tab Calls with the columns callId, status, detail, loggedAt."
+  - Connect HubSpot and Slack and set a header secret on the webhook.
+  - Point your dialer or notes form at the webhook with the six fields.
+  - "Check your pipeline stage order in HubSpot: the one-step rule uses it."
+sources:
+  - {title: "HubSpot deals API", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/objects/deals/guide", note: "Updating dealstage, amount and closedate"}
+  - {title: "HubSpot pipelines API (v3)", url: "https://developers.hubspot.com/docs/api-reference/legacy/crm/pipelines/guide", note: Deal pipelines and stages}
+  - {title: "HubSpot associations guide", url: "https://developers.hubspot.com/docs/guides/api/crm/associations/associations-v4", note: Association type ids}
+  - {title: "HubSpot CRM search API", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm", note: Search by associated contact}
+  - {title: "n8n template: AI call summary to HubSpot and follow-up task", url: "https://n8n.io/workflows/8966", note: "A common approach: summarise, create a task and update contact fields"}

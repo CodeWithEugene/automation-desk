@@ -222,6 +222,7 @@ recorded run: a fire that the wind drives to an estate, a distant fire, a kiln a
 4. Look at a month of detections around each site, and enter flares, kilns and smelters as heat sources with their usual maximum power.
 5. Connect Google Sheets, Slack, PagerDuty (Events API v2 routing key as a custom credential that adds routing_key to the body), Twilio and Gmail.
 6. Test with a site placed on a fire that the FIRMS map shows today.
+7. Open one map link from a test alert and check that it shows the last 24 hours at the right place. NASA does not document the link format.
 
 ### n8n
 

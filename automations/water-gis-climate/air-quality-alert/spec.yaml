@@ -1,0 +1,60 @@
+title: Air quality alerts per site, with persistence and a model cross-check
+summary: Every hour it computes a PM2.5 NowCast for each school, clinic or work site from a nearby monitor or the CAMS model, warns when it matters for that site, stands down only after calm persists, and asks before texting families or crews.
+effort: M
+tags: [air-quality, pm25, openaq, open-meteo, alerts, health]
+problem: >
+  A raw threshold on the latest reading fires on one smoky minute and clears on the next. Monitors go silent or
+  stick on one number, and a city-wide index says nothing about which of your sites should keep children indoors.
+who: [Schools and childcare, Clinics and care homes, Outdoor work supervisors, Facilities teams]
+bottlenecks:
+  - {before: Someone checks a public map when the sky looks bad, after: "Each site is checked every hour against its own action level"}
+  - {before: Alerts flap with every reading, after: "A NowCast over 12 hours, one message per worsening, and three calm checks before all clear"}
+  - {before: A broken sensor reads as clean or dirty air, after: "Stuck and impossible values are dropped and the model is used, and the message says so"}
+  - {before: Warnings arrive after the activity has started, after: "A forecast heads-up gives hours of notice"}
+trigger: {type: schedule, detail: "Hourly at 20 past."}
+inputs:
+  - {name: sites, type: "array of {id, name, sensitive, channel, email, phone, monitor, model, forecast, previous}", source: "Sites and State tabs, OpenAQ, Open-Meteo", required: true, notes: "monitor and model hold 12 hourly values, newest first"}
+  - {name: settings, type: object, source: Settings, required: true}
+  - {name: now, type: text, source: Clock, required: true}
+outputs:
+  - {name: results, type: "array of {siteId, value, level, source}", destination: Run record}
+  - {name: messages, type: array, destination: "Slack and Gmail", notes: "Advice, severe, all clear or no data"}
+  - {name: sms, type: array, destination: Twilio after approval}
+  - {name: states, type: array, destination: State tab}
+steps:
+  - {name: Read sites and memory, kind: fetch, detail: "Site list with sensor ids, and what each site was last told.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Measure, kind: fetch, detail: "Hourly averages from OpenAQ and modelled PM2.5 with a six-hour forecast from Open-Meteo.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge each site, kind: logic, detail: "Cleans the readings, computes NowCast and applies the persistence rules.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell the site, kind: action, detail: "Posts advice to the site channel and emails the manager for severe levels.", make: "Slack, Gmail", zapier: "Slack, Gmail"}
+  - {name: Approve texts, kind: human, detail: A duty manager approves mass texts., make: Slack, zapier: Slack}
+  - {name: Save state, kind: store, detail: Appends one row per site., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "NowCast follows the US EPA method: 12 hours, weight min/max but at least 0.5, truncated to 0.1, and needs 2 of the last 3 hours."
+  - "Categories use the 2024 PM2.5 breakpoints: 9.0, 35.4, 55.4, 125.4 and 225.4."
+  - Sensitive sites act from Unhealthy for sensitive groups; others from Unhealthy.
+  - "Readings below 0 or above 1,000 are dropped. Six identical hours mark the sensor stuck."
+  - Without a usable monitor the model is used and the message says so. With neither, the problem is reported once.
+  - A model two or more categories away from the monitor is mentioned in the message.
+  - A message is sent when the category rises, and a reminder after 6 hours at an action level.
+  - All clear needs 3 checks in a row below the action level.
+  - "A heads-up is sent when the forecast reaches the action level within 6 hours, at most every 12 hours."
+  - Very unhealthy or worse emails the manager and drafts a text, which waits for approval.
+failure_modes:
+  - {what: OpenAQ is down or the site has no sensor, handling: The model is used and labelled}
+  - {what: Both sources are missing, handling: "The ops channel is told once, and the old alert state is kept"}
+  - {what: The duty manager does not answer, handling: "No texts are sent. Channel and email warnings have already gone"}
+  - {what: The model call fails, handling: The run stops and the next hour tries again}
+idempotency: The last state row per site decides what is sent, so a rerun in the same hour sends nothing new.
+security: "Phone numbers stay in your sheet and Twilio. Only coordinates and sensor ids go to the data services. Get consent before texting people."
+limits: "PM2.5 only. A distant monitor may not reflect a site. The global model grid is about 45 km, so it misses local smoke. NowCast and categories are US ones; use your own authority's where they differ. Guidance, not medical advice. The command-line versions send the texts only when rerun with --approve."
+metrics: [Hours of notice before a site crosses its level, Alerts per site per week, Share of hours on model estimate]
+setup:
+  - "Create tabs Sites (siteId, name, latitude, longitude, sensorId, sensitive, channel, email, phone) and State (siteId, alerted, below, sentAt, headsUpAt, dataDown, updatedAt)."
+  - "Find a PM2.5 sensor id near each site on OpenAQ, and set an OpenAQ API key as a header credential named X-API-Key."
+  - Connect Google Sheets, Slack, Gmail and Twilio.
+  - Credit CAMS and Open-Meteo where you show model figures.
+sources:
+  - {title: "AirNow forum: NowCast for PM2.5", url: "https://forum.airnowtech.org/t/the-nowcast-for-pm2-5-and-pm10/172", note: The calculation steps}
+  - {title: "US EPA AQI update fact sheet", url: "https://www.epa.gov/system/files/documents/2024-02/pm-naaqs-air-quality-index-fact-sheet.pdf", note: 2024 PM2.5 breakpoints}
+  - {title: "OpenAQ hourly measurements", url: "https://docs.openaq.org/api/operations/sensor_hourly_measurements_get_v3_sensors__sensors_id__hours_get", note: "Endpoint, parameters and key header"}
+  - {title: "Open-Meteo Air Quality API", url: "https://open-meteo.com/en/docs/air-quality-api", note: "Model PM2.5, resolution and attribution"}

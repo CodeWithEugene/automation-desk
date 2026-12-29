@@ -1,0 +1,63 @@
+title: Terraform drift report with secrets removed
+summary: Takes each workspace's plan from CI, removes sensitive values, sorts real drift from noise and unapplied code, keeps one GitHub issue per workspace and offers a revert only when applying is safe.
+effort: L
+tags: [terraform, drift, infrastructure-as-code, github, security]
+problem: >
+  A nightly plan that says "changes present" is soon ignored. It mixes someone's manual firewall change with timestamp noise,
+  accepted autoscaling values and code that was merged but never applied. The raw plan JSON also holds passwords in plain text,
+  so pasting it into a ticket or a chat is a leak of its own, and "just apply it" can destroy things.
+who: [Platform engineers, Cloud security teams, Teams running Terraform in CI]
+bottlenecks:
+  - {before: Every plan difference looks the same, after: "Drift is ranked by severity and separated from unapplied code"}
+  - {before: Known and accepted differences alert every night, after: "Exceptions with an expiry date are left out, and reported when they lapse"}
+  - {before: A new ticket or message for the same drift every run, after: "One issue per workspace, commented on change, reminded weekly, closed when clean"}
+  - {before: Reverting means checking the whole plan by hand, after: "A revert is offered only when the plan can do nothing but undo the risky drift"}
+trigger: {type: webhook, detail: "A scheduled CI job runs terraform plan for each workspace and posts {workspace, exitCode, plan} where plan is terraform show -json."}
+inputs:
+  - {name: items, type: "array of {address, type, kind, actions, attributes, opened}", source: The plan, required: true, notes: "kind is drift or pending. Sensitive values are already masked"}
+  - {name: exceptions, type: "array of {workspace, address, attribute, expires}", source: Exceptions tab, required: false, notes: "An address may end in *"}
+  - {name: state, type: "{status, fingerprint, issueNumber, openedAt, remindedAt} or null", source: Drift tab, required: false, notes: The open issue}
+  - {name: analysis, type: "{summary, risks} or null", source: Claude, required: false, notes: Only for security-relevant or destructive changes}
+  - {name: destructive, type: boolean, source: The plan, required: true, notes: Whether applying would delete or replace anything}
+outputs:
+  - {name: "action, title and body", type: text, destination: GitHub issues}
+  - {name: message and page, type: text, destination: "Slack and PagerDuty"}
+  - {name: offerRevert, type: boolean, destination: Slack approval and GitHub Actions}
+ai:
+  role: Says what each risky change could expose or break.
+  guardrail: "It sees masked values only. Its notes are dropped if they name a resource that is not in the findings. Severity, paging and reverting are decided by rules."
+steps:
+  - {name: Receive the plan, kind: trigger, detail: "Checks the token, the workspace name and the plan format version.", make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Mask and extract, kind: logic, detail: "Removes sensitive values and lists changed attributes and exposures.", make: Code, zapier: Code by Zapier}
+  - {name: Explain risk, kind: ai, detail: Claude describes what risky changes could do., make: Anthropic Claude, zapier: Anthropic Claude}
+  - {name: Judge, kind: logic, detail: "Applies exceptions and noise, grades severity and decides the issue action.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Keep one issue, kind: action, detail: "Opens, comments on or closes the workspace's GitHub issue and records it.", make: "GitHub, Google Sheets", zapier: "GitHub, Google Sheets"}
+  - {name: Tell people, kind: action, detail: "Slack for drift; security channel and PagerDuty for exposures.", make: "Slack, PagerDuty", zapier: "Slack, PagerDuty"}
+  - {name: Offer a revert, kind: human, detail: "Asks in Slack; a yes starts the apply workflow. No answer in 4 hours counts as no.", make: Slack and GitHub, zapier: Slack and GitHub}
+decision_rules:
+  - "Critical: ingress newly open to 0.0.0.0/0 or ::/0, an S3 public access block switched off, or a data store deleted outside Terraform."
+  - "High: other IAM, security group, KMS or bucket policy changes, and any delete or replace. Medium: other drift. Low: unapplied code."
+  - "An unexpired exception must cover every changed attribute. It never hides a critical finding."
+  - "Changes only to tags_all, last_modified, etag or updated_at are noise."
+  - "A failed plan changes nothing and closes nothing."
+  - "One issue per workspace: a comment when the findings change or every 7 days, closed when none remain. Page only when critical findings are new."
+  - "Offer a revert only for high or critical drift when nothing would be deleted, no code is unapplied and no accepted change would be undone."
+failure_modes:
+  - {what: The plan fails, handling: "Slack is told drift is unknown. The open issue stays as it is"}
+  - {what: "A workspace stops sending plans", handling: This flow does not notice. Watch the CI job with a heartbeat monitor}
+  - {what: A secret is not marked sensitive by its provider, handling: "It would appear in the issue. Mark such variables and outputs sensitive in your code"}
+  - {what: The code changed between the question and the apply, handling: "The apply workflow must plan again and stop on any delete or unexpected change"}
+  - {what: Claude fails or names unknown resources, handling: The issue says there is no checked summary and lists the raw changes}
+idempotency: A fingerprint of the findings is stored with the issue number. The same plan twice sends one issue and no second message.
+security: "The plan JSON contains secrets. Send it only over HTTPS with a token, turn off saved execution data in n8n for this workflow, and use a GitHub token limited to issues and actions on one repository."
+limits: "Severity rules cover AWS resource types. Only resources Terraform already manages can drift, so things created by hand are invisible. Only top-level attributes are listed."
+metrics: [Days from a manual change to a decision, Share of drift issues that were real, Exceptions that expired unreviewed]
+setup:
+  - "Create a sheet with tabs Exceptions (workspace, address, attribute, expires, reason, approver), Drift (workspace, status, fingerprint, issueNumber, openedAt, remindedAt, at) and Decisions (workspace, decision, fingerprint, at)."
+  - "In CI, nightly: terraform plan -out=tfplan -detailed-exitcode, then terraform show -json tfplan, and post it with the exit code."
+  - "Add terraform-apply.yml with a workflow_dispatch input workspace that plans again and refuses deletes."
+  - "Set the repository and channels in Settings and connect GitHub, Slack, PagerDuty, Anthropic and Google Sheets."
+sources:
+  - {title: "Terraform JSON output format", url: "https://developer.hashicorp.com/terraform/internals/json-format", note: "resource_drift, resource_changes and the sensitive value markers"}
+  - {title: "Terraform tutorial: manage resource drift", url: "https://developer.hashicorp.com/terraform/tutorials/state/resource-drift", note: "How drift is found and reconciled by hand"}
+  - {title: "GitHub REST API: create a workflow dispatch event", url: "https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event", note: Starting the apply workflow}

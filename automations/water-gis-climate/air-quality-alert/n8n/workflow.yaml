@@ -1,0 +1,165 @@
+nodes:
+  - name: Every hour
+    section: 1. Sites and memory
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: hours, hoursInterval: 1, triggerAtMinute: 20}]}}
+    note: After the hour's average is published
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, opsChannel: "#air-ops", smsFrom: "+15550100000", reminderHours: 6, clearHours: 3, headsUpHours: 12, stuckHours: 6}
+  - name: Read sites
+    type: googleSheets
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Sites}
+  - name: Plan run
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const hour = Math.floor(Date.parse(now) / 3600000) * 3600000;
+      return [{ json: { now, hour, from: new Date(hour - 12 * 3600000).toISOString(), sites: $input.all().map((i) => i.json) } }];
+  - name: Read site state
+    type: googleSheets
+    always: true
+    params: {documentId: *sheet, sheetName: &state {__rl: true, mode: name, value: State}}
+  - name: Fetch model forecast
+    section: 2. Measure the air
+    type: httpRequest
+    note: CAMS model, all sites at once
+    params:
+      url: https://air-quality-api.open-meteo.com/v1/air-quality
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: latitude, value: "={{ $('Plan run').first().json.sites.map((s) => s.latitude).join(',') }}"}
+          - {name: longitude, value: "={{ $('Plan run').first().json.sites.map((s) => s.longitude).join(',') }}"}
+          - {name: hourly, value: pm2_5}
+          - {name: past_hours, value: "12"}
+          - {name: forecast_hours, value: "7"}
+  - name: List sites
+    type: code
+    code: |
+      return [{ json: { sites: $('Plan run').first().json.sites } }];
+  - name: One item per site
+    type: splitOut
+    params: {fieldToSplitOut: sites, options: {}}
+  - name: Read monitor
+    type: httpRequest
+    onError: continue
+    note: A dead sensor does not stop the run
+    params:
+      url: "=https://api.openaq.org/v3/sensors/{{ $json.sensorId || 0 }}/hours"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: datetime_from, value: "={{ $('Plan run').first().json.from }}"}
+          - {name: limit, value: "24"}
+      options: {batching: {batch: {batchSize: 1, batchInterval: 1100}}}
+  - name: Build input
+    section: 3. Judge each site
+    type: code
+    code: |
+      const { now, hour, sites } = $('Plan run').first().json;
+      const monitors = $input.all().map((i) => i.json);
+      const answer = $('Fetch model forecast').all().map((i) => i.json);
+      const models = Array.isArray(answer[0]) ? answer[0] : answer;
+      const last = new Map();
+      for (const r of $('Read site state').all().map((i) => i.json)) if (r.siteId) last.set(r.siteId, r);
+      const s = $('Settings').first().json;
+      const number = (v) => (typeof v === 'number' ? v : null);
+      return [{ json: { now, settings: { reminderHours: s.reminderHours, clearHours: s.clearHours, headsUpHours: s.headsUpHours, stuckHours: s.stuckHours },
+        sites: sites.map((site, i) => {
+          // Slot 0 is the newest complete hour.
+          const monitor = Array(12).fill(null);
+          for (const r of monitors[i].results ?? []) {
+            const ago = (hour - 3600000 - Date.parse(r.period.datetimeFrom.utc)) / 3600000;
+            if (ago >= 0 && ago < 12 && Number.isInteger(ago)) monitor[ago] = number(r.value);
+          }
+          const model = Array(12).fill(null), forecast = Array(6).fill(null);
+          models[i].hourly.time.forEach((t, k) => {
+            const ago = (hour - Date.parse(`${t}:00Z`)) / 3600000;
+            if (ago >= 0 && ago < 12) model[ago] = number(models[i].hourly.pm2_5[k]);
+            if (ago < 0 && ago >= -6) forecast[-ago - 1] = number(models[i].hourly.pm2_5[k]);
+          });
+          const p = last.get(site.siteId);
+          return { id: site.siteId, name: site.name, sensitive: String(site.sensitive).toLowerCase() === 'true', channel: site.channel, email: site.email, phone: String(site.phone ?? ''), monitor, model, forecast,
+            previous: p ? { alerted: Number(p.alerted) || 0, below: Number(p.below) || 0, sentAt: p.sentAt || null, headsUpAt: p.headsUpAt || null, dataDown: String(p.dataDown).toLowerCase() === 'true' } : null };
+        }) } }];
+  - {name: Judge the air, type: logic}
+
+  - name: "Anything to tell?"
+    section: 4. Tell each site
+    type: if
+    when: "$json.messages.length > 0"
+  - name: One item per message
+    type: splitOut
+    after: "Anything to tell?:true"
+    params: {fieldToSplitOut: messages, options: {}}
+  - {name: Route message, type: switch, route: "$json.route", outputs: 4, labels: [advice, severe, all clear, no data]}
+  - name: Post advice
+    type: slack
+    after: "Route message:0"
+    params: &post {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}"}
+  - name: Post severe warning
+    type: slack
+    after: "Route message:1"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "=:rotating_light: {{ $json.text }}"}
+  - name: Email site manager
+    type: gmail
+    after: "Route message:1"
+    params: {sendTo: "={{ $json.email }}", subject: "=Severe air quality at {{ $json.site }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Post all clear
+    type: slack
+    after: "Route message:2"
+    params: *post
+  - name: Report missing data
+    type: slack
+    after: "Route message:3"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: "={{ $json.text }}"}
+
+  - name: "Texts to approve?"
+    section: 5. Text families and crews
+    type: if
+    after: Judge the air
+    when: "$json.sms.length > 0"
+  - name: Ask duty manager
+    type: slack
+    after: "Texts to approve?:true"
+    note: Mass texts need a person
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}
+      message: "=Send these text messages?\n{{ $json.sms.map((m) => m.phone + ': ' + m.text).join('\\n') }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Texts approved?", type: if, when: "$json.data?.approved === true"}
+  - name: List texts
+    type: code
+    after: "Texts approved?:true"
+    code: |
+      return [{ json: { sms: $('Judge the air').first().json.sms } }];
+  - name: One item per text
+    type: splitOut
+    params: {fieldToSplitOut: sms, options: {}}
+  - name: Send text
+    type: twilio
+    params: {from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $json.phone }}", message: "={{ $json.text }}"}
+  - name: Note texts not sent
+    type: slack
+    after: "Texts approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: "=Text messages were not approved. Site channels and emails were still sent."}
+
+  - name: One row per site
+    section: 6. Remember
+    type: splitOut
+    after: Judge the air
+    params: {fieldToSplitOut: states, options: {}}
+  - name: Save site state
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *state
+      columns: {mappingMode: autoMapInputData, value: {}}

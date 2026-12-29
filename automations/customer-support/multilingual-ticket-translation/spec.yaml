@@ -1,0 +1,68 @@
+title: Two-way ticket translation with checks
+summary: Translates customer messages into a private note and agent replies back to the customer, and holds anything that fails its checks.
+effort: M
+tags: [translation, multilingual, zendesk, claude]
+problem: >
+  A support team reads English, but customers write in many languages. Pasting into a translator loses order numbers,
+  drops a "not" now and then, and leaves no record of what the customer was actually sent.
+who: [Support teams that sell abroad, Agents who answer in one language]
+bottlenecks:
+  - {before: Agents copy text into a translator and back, after: The translation appears on the ticket as a private note}
+  - {before: A dropped negation or wrong number is found by the customer, after: A second reading and exact-copy checks hold the reply}
+  - {before: Promises about money go out unseen in another language, after: Sensitive replies wait for a yes with a back-translation}
+  - {before: Nobody knows what was sent, after: Each translated message is noted on the ticket and logged}
+trigger: {type: webhook, detail: "A Zendesk trigger when a comment is added. Agents write /reply in an internal note to answer the customer."}
+inputs:
+  - {name: message, type: "{id, ticketId, direction, text, cut}", source: Zendesk comments, required: true}
+  - {name: target, type: language code, source: Customer locale or settings, required: true}
+  - {name: translation, type: "{sourceLanguage, text} or {error}", source: Claude, required: true}
+  - {name: check, type: "{backTranslation, meaningChanged, issues} or {error} or null", source: Claude, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: action, type: "note, send, approve, hold or none", destination: Routing}
+  - {name: note, type: text, destination: Private comment}
+  - {name: reply, type: text, destination: Public comment}
+  - {name: reasons, type: array, destination: "Slack and log"}
+  - {name: review, type: text, destination: Approver}
+steps:
+  - {name: Comment added, kind: trigger, detail: Receives the ticket ID., make: Zendesk webhook, zapier: Zendesk}
+  - {name: Find the message, kind: fetch, detail: "The newest customer message or /reply without a translation note, and the customer's locale.", make: Zendesk, zapier: Zendesk}
+  - {name: Translate, kind: ai, detail: Claude translates and names the source language., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Check, kind: ai, detail: A second call translates back and lists changes in meaning., make: Anthropic Claude, zapier: Anthropic}
+  - {name: Judge, kind: logic, detail: "Exact copies, length, language list and sensitive words.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Note or send, kind: action, detail: Private note for agents or public reply for the customer., make: Zendesk, zapier: Zendesk}
+  - {name: Approve sensitive replies, kind: human, detail: "Shows the original, the translation and the back-translation.", make: Slack, zapier: Slack}
+  - {name: Log, kind: store, detail: One row per message., make: Google Sheets, zapier: Google Sheets}
+ai:
+  role: Translates, then in a separate call reads the translation back.
+  guardrail: Numbers, addresses and links must be copied exactly, the checker's findings are shown, and nothing doubtful is sent to a customer. Customer text is data.
+decision_rules:
+  - "A failed translation, a cut message or a language off the list is held for a person."
+  - "A customer already writing the agents' language needs nothing. A customer who reads it gets the agent's text unchanged."
+  - "Numbers, email addresses and links must appear unchanged in the translation."
+  - "For messages of 40 characters or more, the translation must be 0.4 to 2.5 times as long."
+  - "A customer message that fails a check is still noted, with a warning."
+  - "An agent reply that fails a check is not sent."
+  - "A reply about refunds, compensation, legal, contracts, cancellation, guarantees or liability needs approval."
+failure_modes:
+  - {what: Claude is unavailable or refuses, handling: "The message is marked as not translated or not sent, and the team is alerted"}
+  - {what: "A number is written differently in the other language, such as 1,50 for 1.50", handling: The check flags it and a person decides}
+  - {what: The customer profile has the wrong locale, handling: "The reply goes out in that language. Correct the profile; the note shows which language was used"}
+  - {what: Two comments arrive together, handling: "The newest is handled first. Writing the note fires the trigger again for the other"}
+  - {what: Another comment arrives while an approval is waiting, handling: "The same reply can be put up for approval again. Approve only one, or set a time limit on the Slack node"}
+idempotency: "Each handled message leaves a private note with its ID, so later triggers skip it. A failure between the reply and its note can send a reply twice."
+security: Message text goes to Claude. Only internal notes written by agents can send anything, so a customer cannot trigger a reply. Protect the webhook with a header secret.
+limits: >
+  The second reading is by the same model family and can miss the same mistake. One message per run. Only plain text is translated.
+  Zendesk's docs do not say that include=users on ticket comments returns the authors with their roles; check one ticket, or agent replies are not recognised.
+metrics: [Share of replies held, Approval rate of sensitive replies, Time to first answer for non-English customers]
+setup:
+  - Add a Zendesk trigger for new comments that posts ticket_id with a header secret.
+  - "Create a Google Sheet tab named Translations (ticketId, commentId, direction, language, action, reasons, at)."
+  - Set the agent language and the supported list, and connect Zendesk, Anthropic and Slack.
+  - "Tell agents to start an internal note with /reply to send a translated answer."
+sources:
+  - {title: Zendesk Ticket Comments API, url: "https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_comments/", note: "Public flag, plain_body and users side-load"}
+  - {title: Critical translation error categories (WMT 2021), url: "https://statmt.org/wmt21/quality-estimation-task_critical-error-examples.html", note: "Why negation, numbers and names are checked"}
+  - {title: Smartling Zendesk translation, url: "https://help.smartling.com/hc/en-us/articles/1260804037789", note: How inbound ticket translation is done with a plugin}
+  - {title: "n8n template: multilingual support tickets with Claude", url: "https://n8n.io/workflows/13940", note: A triage-and-reply approach}

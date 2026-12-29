@@ -220,7 +220,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO incident_events (event_id, incident_id, event_type) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING RETURNING event_id AS \"eventId\"",
+        "query": "WITH done AS (INSERT INTO incident_events (event_id, incident_id, event_type) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING RETURNING event_id AS \"eventId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.event.id, $json.incident.id, $json.event.type] }}"
         }
@@ -280,6 +280,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "This incident, and open channels for the same service",
       "notesInFlow": true
     },
@@ -299,7 +300,8 @@
           "queryReplacement": "={{ [$('Read event').first().json.serviceId] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "d82f1978-3394-50e7-a844-136e9d422486",
@@ -343,7 +345,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "executeOnce": true
     },
     {
       "id": "828d4442-0267-5c77-a1af-47a3d047dc89",
@@ -381,6 +384,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "A missing alert list never stops the channel",
       "notesInFlow": true
     },
@@ -434,7 +438,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE incident_events SET action = $2, reason = $3 WHERE event_id = $1 RETURNING event_id",
+        "query": "WITH done AS (UPDATE incident_events SET action = $2, reason = $3 WHERE event_id = $1 RETURNING event_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.event.id, $json.action, $json.reason] }}"
         }
@@ -534,11 +538,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE incident_events SET action = 'declined' WHERE event_id = $1 RETURNING event_id",
+        "query": "WITH done AS (UPDATE incident_events SET action = 'declined' WHERE event_id = $1 RETURNING event_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.event.id] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "0a258140-5ad4-5b37-b919-bcc47286de1e",
@@ -551,12 +556,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO incident_channels AS c (incident_id, service_id, priority, claimed_at) VALUES ($1, $2, $3, now())\nON CONFLICT (incident_id) DO UPDATE SET claimed_at = now(), priority = EXCLUDED.priority, parent_id = NULL, channel_id = NULL\nWHERE c.parent_id IS NOT NULL OR (c.channel_id IS NULL AND c.claimed_at < now() - interval '2 minutes')\nRETURNING incident_id AS \"incidentId\"",
+        "query": "WITH done AS (INSERT INTO incident_channels AS c (incident_id, service_id, priority, claimed_at) VALUES ($1, $2, $3, now())\nON CONFLICT (incident_id) DO UPDATE SET claimed_at = now(), priority = EXCLUDED.priority, parent_id = NULL, channel_id = NULL\nWHERE c.parent_id IS NOT NULL OR (c.channel_id IS NULL AND c.claimed_at < now() - interval '2 minutes')\nRETURNING incident_id AS \"incidentId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.serviceId, $('Read event').first().json.incident.priority] }}"
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Two events for one incident can arrive together",
       "notesInFlow": true
     },
@@ -612,6 +618,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ name: $('Choose action').first().json.channelName, is_private: false }) }}"
       },
+      "executeOnce": true,
       "notes": "Raw API, so that a taken name is an answer and not a crash",
       "notesInFlow": true
     },
@@ -667,6 +674,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ name: $('Choose action').first().json.channelName + '-b', is_private: false }) }}"
       },
+      "executeOnce": true,
       "notes": "Left over from a run that crashed before saving",
       "notesInFlow": true
     },
@@ -734,7 +742,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE incident_channels SET channel_id = $2, channel_name = $3, opened_at = now(), closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\"",
+        "query": "WITH done AS (UPDATE incident_channels SET channel_id = $2, channel_name = $3, opened_at = now(), closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.incident.id, $json.channel.id, $json.channel.name] }}"
         }
@@ -751,11 +759,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE incident_channels SET priority = $2, closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\"",
+        "query": "WITH done AS (UPDATE incident_channels SET priority = $2, closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.incident.priority] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "185a7bb7-9b64-59ff-bdf9-a56192f4020c",
@@ -901,7 +910,8 @@
         "otherOptions": {
           "includeLinkToWorkflow": false
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "48a2bbff-edca-5133-a6e1-057c01ff4236",
@@ -921,7 +931,8 @@
           "value": "={{ $('Match people').first().json.channelId }}"
         },
         "topic": "={{ $('Choose action').first().json.topic }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "c916223d-4fb1-5101-9de1-feaca31c4e98",
@@ -974,7 +985,8 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ channel: $('Match people').first().json.channelId, timestamp: $('Post brief').first().json.message.ts }) }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "ec4ee92a-defc-50bd-a75d-5bbb2a7a99cb",
@@ -997,6 +1009,7 @@
           "includeLinkToWorkflow": false
         }
       },
+      "executeOnce": true,
       "notes": "One line for each incident, for everyone else",
       "notesInFlow": true
     },
@@ -1031,6 +1044,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ note: { content: 'Slack channel: #' + $('Match people').first().json.channelName } }) }}"
       },
+      "executeOnce": true,
       "notes": "Phone responders see where to go",
       "notesInFlow": true
     },
@@ -1067,11 +1081,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO incident_channels (incident_id, parent_id, service_id, priority, channel_id, channel_name, claimed_at, opened_at)\nSELECT $1, incident_id, service_id, $2, channel_id, channel_name, now(), now() FROM incident_channels WHERE channel_id = $3 AND parent_id IS NULL\nON CONFLICT (incident_id) DO NOTHING RETURNING incident_id",
+        "query": "WITH done AS (INSERT INTO incident_channels (incident_id, parent_id, service_id, priority, channel_id, channel_name, claimed_at, opened_at)\nSELECT $1, incident_id, service_id, $2, channel_id, channel_name, now(), now() FROM incident_channels WHERE channel_id = $3 AND parent_id IS NULL\nON CONFLICT (incident_id) DO NOTHING RETURNING incident_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.incident.priority, $('Choose action').first().json.channelId] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "210777b8-2845-585f-a0f3-bfea9ed38245",
@@ -1113,7 +1128,8 @@
           "value": "={{ $('Choose action').first().json.channelId }}"
         },
         "topic": "={{ $('Choose action').first().json.topic }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "41c926a8-9e43-54f0-950c-f961cfb4586e",
@@ -1126,11 +1142,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE incident_channels SET closed_at = now() WHERE incident_id = $1 RETURNING incident_id",
+        "query": "WITH done AS (UPDATE incident_channels SET closed_at = now() WHERE incident_id = $1 RETURNING incident_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Read event').first().json.incident.id] }}"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "d9580d6d-4314-571d-a4f7-8cb9154ebd8d",

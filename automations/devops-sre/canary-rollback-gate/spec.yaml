@@ -1,0 +1,62 @@
+title: Canary gate that rolls back on evidence
+summary: After each canary step, compares the new version with the running one route by route, answers promote, hold or rollback, aborts a bad Argo Rollout and asks a person when the data cannot decide.
+effort: L
+tags: [progressive-delivery, argo-rollouts, prometheus, kubernetes, release]
+problem: >
+  A canary only protects users if somebody reads it correctly. Teams glance at a total error graph, where one broken route disappears
+  among healthy ones, promote on a quiet night with a handful of requests, or roll back on a single noisy minute.
+  When the metrics are missing, silence often passes for health.
+who: [Release engineers, Service owners, Platform teams]
+bottlenecks:
+  - {before: Someone watches dashboards after every step, after: "The pipeline calls the gate and gets promote, hold or rollback with the reasons"}
+  - {before: One broken route hides in a healthy total, after: "Every route is tested against the same route on the stable version"}
+  - {before: Low traffic looks like success, after: "Too few requests means hold, and after three holds a person decides"}
+  - {before: A failed rollback is noticed by customers, after: "If the abort is refused, on-call is paged"}
+trigger: {type: webhook, detail: "The deploy pipeline posts service, namespace, rollout, canaryHash, stableHash, step and finalStep after each step has soaked."}
+inputs:
+  - {name: request, type: object, source: Pipeline webhook, required: true, notes: "Names are limited to lowercase letters, digits and dashes because they go into queries"}
+  - {name: rollout, type: "{currentHash, stableHash, aborted} or null", source: Kubernetes API, required: false, notes: Guards against acting on a replaced rollout}
+  - {name: routes, type: "array of {route, canary, baseline}", source: Prometheus, required: true, notes: Requests and 5xx errors over 10 minutes}
+  - {name: latency, type: "{canaryMs, baselineMs}", source: Prometheus, required: false, notes: p99}
+  - {name: alerts, type: array of names, source: Alertmanager, required: false, notes: Active and not silenced}
+  - {name: history, type: "array of {verdict, breach}", source: Postgres, required: false, notes: Earlier answers for this step}
+outputs:
+  - {name: verdict, type: "promote, hold, ask, rollback or stale", destination: Pipeline and Argo Rollouts, notes: "The pipeline sees ask as hold while a person decides"}
+  - {name: reasons and stats, type: object, destination: "Pipeline, Slack and Jira"}
+steps:
+  - {name: Receive the step, kind: trigger, detail: Checks the token and rejects unsafe values., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Collect evidence, kind: fetch, detail: "Reads the rollout, earlier checks, request and error counts per route, p99 and firing alerts.", make: HTTP and Postgres, zapier: Webhooks and Postgres}
+  - {name: Judge the canary, kind: logic, detail: "Applies the severe, breach and blocker rules in that order.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Record the answer, kind: store, detail: Keeps each verdict so a second breach and repeated holds can be seen., make: Postgres, zapier: Postgres}
+  - {name: Answer the pipeline, kind: decision, detail: "Replies with the verdict and when to ask again.", make: Webhook response, zapier: Webhooks by Zapier}
+  - {name: Ask the release owner, kind: human, detail: "For the last step, or after repeated holds. No answer in 4 hours aborts.", make: Slack, zapier: Slack}
+  - {name: Abort and report, kind: action, detail: "Sets status.abort on the Rollout, then posts and opens a ticket, or pages if the abort fails.", make: "HTTP, Slack, Jira, PagerDuty", zapier: "Webhooks, Slack, Jira, PagerDuty"}
+decision_rules:
+  - "A rollout that is aborted, finished or running another hash is stale. Nothing is changed."
+  - "Severe: at least 100 canary requests, 20 errors, a 5% error rate and three times the baseline. Rollback at once."
+  - "Total breach: 500 requests on each side, at least 0.5 points worse and z of 2.58 or more."
+  - "Route breach: 100 requests on each side, 10 errors, at least 2 points worse and z of 3.29 or more, stricter because many routes are tested."
+  - "Latency breach: p99 at least 1.3 times the baseline and 100 ms slower."
+  - "The first breach holds. A second in a row rolls back."
+  - "Missing metrics, little traffic, a failing baseline or a firing alert hold. After three holds a person decides."
+  - "The last step needs a person even when every check passes."
+failure_modes:
+  - {what: Prometheus or Alertmanager is unreachable, handling: "The answer is hold, never promote. After three holds a person is asked"}
+  - {what: The abort request is refused, handling: "On-call is paged with the verdict. The pipeline has already been told to roll back"}
+  - {what: The same step is checked twice at once, handling: "Both may record a row and a warning can be sent twice. Call the gate from one pipeline job"}
+  - {what: Nobody answers the question, handling: "After 4 hours it counts as no and the rollout is aborted"}
+  - {what: Request totals are very different between versions, handling: "Rates and z scores account for size. A canary with under 1% of traffic will mostly hold"}
+idempotency: Each answer is a new row. A pending question is not asked again, and a check for an aborted or replaced rollout changes nothing.
+security: The webhook needs a token. Request values are matched against strict patterns before they reach a URL or query. The Kubernetes account needs only get on rollouts and patch on rollouts/status in the namespaces it guards.
+limits: "Compares error counts and p99 latency. It does not see wrong answers with status 200, slow leaks that appear after the step, or business metrics. Rollbacks do not undo database migrations."
+metrics: [Bad releases stopped before full traffic, Rollbacks later judged unnecessary, Time from step to verdict, Share of steps that needed a person]
+setup:
+  - "Create the table: CREATE TABLE canary_checks (id bigserial PRIMARY KEY, release_id text, verdict text, breach boolean, reasons text, at timestamptz DEFAULT now());"
+  - "Export http_requests_total with code and route labels and a request duration histogram, both labelled rollouts_pod_template_hash."
+  - "Add a Rollout pause after each weight and have the pipeline call the gate, then promote only on the promote answer."
+  - "Give the gate a Kubernetes token limited to the rollouts it guards, and set the addresses in Settings."
+sources:
+  - {title: "Argo Rollouts: analysis and progressive delivery", url: "https://argo-rollouts.readthedocs.io/en/stable/features/analysis/", note: "How analysis gates canaries today, including inconclusive runs and pod template hashes"}
+  - {title: "Argo Rollouts abort command source", url: "https://raw.githubusercontent.com/argoproj/argo-rollouts/master/pkg/kubectl-argo-rollouts/cmd/abort/abort.go", note: "The merge patch on the status subresource"}
+  - {title: "Prometheus HTTP API", url: "https://prometheus.io/docs/prometheus/latest/querying/api/", note: Instant query responses}
+  - {title: "PagerDuty: send an alert event", url: "https://docs.pagerduty.com/developer/send-alert-event", note: Page when the abort fails}

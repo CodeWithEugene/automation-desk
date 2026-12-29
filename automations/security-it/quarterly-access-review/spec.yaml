@@ -1,0 +1,63 @@
+title: Run the quarterly access review as a tracked campaign
+summary: Opens a review each quarter from live Okta data, asks each application owner about each account, removes what they reject, confirms it is gone and sends the evidence.
+effort: L
+tags: [security, compliance, access-review, okta, audit]
+problem: >
+  Access reviews are exported to spreadsheets, mailed around and chased by hand. Reviewers see a list of names with no
+  context, approve their own access, or never answer. Rejected accounts are not removed, and at audit time there is no
+  record showing who decided what and whether it happened.
+who: [Security and compliance teams, IT managers preparing for SOC 2 or ISO 27001, Application owners]
+bottlenecks:
+  - {before: Exports from each system are pasted into one sheet, after: "Accounts and recent sign-ins are read from Okta for every listed app"}
+  - {before: Reviewers approve long lists with no context, after: "Each line carries flags for leavers, unknown accounts, unused access, privileged roles and conflicts"}
+  - {before: Somebody chases reviewers by hand, after: "A reminder on day 7, the backup on day 14, and closure with listed exceptions on day 21"}
+  - {before: A revoke decision is never carried out, after: "It is removed from the app and counted only once the account is really gone"}
+trigger: {type: schedule, detail: "Every weekday. Each run works out whether to open, follow up, close or do nothing."}
+inputs:
+  - {name: "apps", type: "array of {app, appId, reviewer, backup}", source: Apps tab, required: true}
+  - {name: "accounts, lastUse, truncated", type: arrays, source: Okta application users and System Log, required: true}
+  - {name: roster, type: "array of {email, status}", source: Roster tab, required: true}
+  - {name: "items, events", type: arrays, source: Items and Events tabs, required: false, notes: "Reviewers fill decision and decidedBy"}
+outputs:
+  - {name: phase, type: "open, followup, close or idle", destination: Routing}
+  - {name: newItems, type: array, destination: Items tab}
+  - {name: emails, type: array, destination: "Reviewers, backups or auditor"}
+  - {name: revocations, type: array, destination: Okta}
+  - {name: events, type: array, destination: Events tab}
+steps:
+  - {name: Wake each weekday, kind: trigger, detail: One schedule drives the whole campaign., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read state and access, kind: fetch, detail: "Campaign tabs, roster, app users and 90 days of sign-ins.", make: "Google Sheets, HTTP", zapier: "Google Sheets, Webhooks"}
+  - {name: Work out the phase, kind: logic, detail: "Flags accounts, or reads decisions and elapsed days.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Open, kind: action, detail: "Writes one line per account, mails each reviewer, alerts security about leavers.", make: "Google Sheets, Gmail, Slack", zapier: "Google Sheets, Gmail, Slack"}
+  - {name: Reviewers decide, kind: human, detail: "keep or revoke, signed with their address.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Remove rejected access, kind: action, detail: Unassigns the account from the Okta app and retries until it is gone., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Chase and escalate, kind: action, detail: "Day 7 reviewer, day 14 backup.", make: Gmail, zapier: Gmail}
+  - {name: Close with evidence, kind: store, detail: "Mails counts and exceptions and records closure.", make: "Gmail, Google Sheets", zapier: "Gmail, Google Sheets"}
+decision_rules:
+  - "A campaign is named after the quarter and opens once; a closed quarter does not reopen."
+  - "Unknown to HR or left: suggest revoke. No sign-in for 90 days on an account older than 90 days: suggest revoke."
+  - "Listed service accounts, admin or owner roles, conflicting app pairs and unknown usage: suggest check."
+  - "A sign-in list of 1000 or more is cut off, so missing use means unknown, not unused."
+  - "Nobody reviews their own access: the backup takes it, and a decision signed by the account's owner or unsigned does not count."
+  - "Reminder once from day 7 to day 13, escalation once from day 14, closure on day 21 or as soon as nothing is left."
+  - "A removal is confirmed only when the account no longer appears."
+failure_modes:
+  - {what: An app user list cannot be read or has 500 or more entries, handling: "The run stops. Guessing would mark accounts as removed. Add pagination before using larger apps"}
+  - {what: A removal fails or the app is group-assigned, handling: "The account stays, is retried daily and appears as an exception at closure"}
+  - {what: A run is missed, handling: The next run acts on elapsed days}
+  - {what: Accounts created outside Okta, handling: Not seen. List those systems separately}
+idempotency: Opening, reminder, escalation, confirmation and closure are recorded as events and not repeated. Removal is repeated only while the account still exists.
+security: Sheet editors can write decisions, so limit who can edit and check the sheet's version history; decidedBy is not authenticated. The Okta token can remove app assignments.
+limits: >
+  Reviews Okta application assignments only, not permissions inside an app. Sign-in data shows single sign-on use, not use through API keys or local passwords.
+  Roles come from the app profile field "role", which not every app sends.
+metrics: [Days to close a campaign, Share of accounts removed, Exceptions at closure, Leaver accounts found per quarter]
+setup:
+  - "Create a Google Sheet with tabs Apps (app, appId, reviewer, backup), Roster (email, status), Items (campaign, itemId, app, appId, userId, username, role, flags, suggestion, reviewer, decision, decidedBy) and Events (campaign, event, itemId, at)."
+  - "Create an Okta API token and set the header value to SSWS followed by the token."
+  - "Set service accounts, conflicting app pairs, auditor address and Slack channel in Settings."
+  - "Run the first campaign with removals disabled and compare the list with the apps."
+sources:
+  - {title: "Okta API: list application users", url: "https://developer.okta.com/docs/api/openapi/okta-management/management/tags/applicationusers/other/listapplicationusers", note: "Paging limit of 500 and the unassign operation"}
+  - {title: "Okta System Log query", url: "https://developer.okta.com/docs/reference/system-log-query/", note: "Filters, paging and 90 day retention"}
+  - {title: "Zluri: user access review pain points", url: "https://www.zluri.com/eye-on-identity/user-access-reviews-pain-points-how-to-fix", note: How teams run reviews today}

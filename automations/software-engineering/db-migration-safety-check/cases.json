@@ -1,0 +1,770 @@
+[
+ {
+  "name": "recorded run: large table locks block, a small table warns, a new table is free",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "db/migrations/0042_orders_search.sql",
+     "status": "added",
+     "sql": "-- speed up order search; DROP TABLE orders; is only a comment\nCREATE INDEX idx_orders_email ON public.orders (email);\nALTER TABLE orders\n  ADD COLUMN source text NOT NULL DEFAULT 'web; truncate orders',\n  ALTER COLUMN total TYPE numeric(12,2);\n"
+    },
+    {
+     "path": "db/migrations/0043_coupons.sql",
+     "status": "added",
+     "sql": "CREATE TABLE coupon_uses (id bigint primary key);\nCREATE INDEX ON coupon_uses (id);\nALTER TABLE \"Coupons\" ADD CONSTRAINT coupons_code_key UNIQUE (code);\n"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "index-not-concurrent",
+     "level": "blocking",
+     "table": "orders"
+    },
+    {
+     "rule": "type-change",
+     "level": "blocking",
+     "table": "orders"
+    },
+    {
+     "rule": "no-lock-timeout",
+     "level": "warning",
+     "table": "orders"
+    },
+    {
+     "rule": "unique-without-index",
+     "level": "warning",
+     "table": "coupons"
+    }
+   ],
+   "verdict": "blocked",
+   "state": "failure",
+   "blocking": 2,
+   "warnings": 2
+  }
+ },
+ {
+  "name": "strings, comments and function bodies are not read as SQL",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "/* DROP TABLE orders; */\nINSERT INTO notes VALUES ('it''s; TRUNCATE orders');\nCREATE FUNCTION f() RETURNS void AS $body$ DELETE FROM orders; $body$ LANGUAGE sql;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [],
+   "verdict": "clean",
+   "state": "success",
+   "comment": "",
+   "description": "1 migration(s), no risky statements found."
+  }
+ },
+ {
+  "name": "small-table limit: 9999 rows warns, 10000 blocks",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "CREATE INDEX a ON small (x);\nCREATE INDEX b ON edge (x);"
+    }
+   ],
+   "tables": [
+    {
+     "name": "small",
+     "rows": 9999
+    },
+    {
+     "name": "edge",
+     "rows": 10000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "index-not-concurrent",
+     "level": "warning",
+     "table": "small"
+    },
+    {
+     "rule": "index-not-concurrent",
+     "level": "blocking",
+     "table": "edge"
+    }
+   ]
+  }
+ },
+ {
+  "name": "a never-analysed or unknown table is treated as large",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "VACUUM FULL ghost;\nREINDEX TABLE fresh;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "fresh",
+     "rows": -1
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "full-rewrite",
+     "level": "blocking",
+     "table": "ghost"
+    },
+    {
+     "rule": "full-rewrite",
+     "level": "blocking",
+     "table": "fresh"
+    }
+   ]
+  }
+ },
+ {
+  "name": "lost data and renames block even on a small table",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "SET lock_timeout = '5s';\nDROP TABLE IF EXISTS coupons;\nTRUNCATE TABLE coupons;\nALTER TABLE coupons DROP COLUMN code, RENAME TO deals;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "drop-table",
+     "level": "blocking",
+     "table": "coupons"
+    },
+    {
+     "rule": "truncate",
+     "level": "blocking",
+     "table": "coupons"
+    },
+    {
+     "rule": "drop-column",
+     "level": "blocking",
+     "table": "coupons"
+    },
+    {
+     "rule": "rename",
+     "level": "blocking",
+     "table": "coupons"
+    }
+   ]
+  }
+ },
+ {
+  "name": "writes need a WHERE clause",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "UPDATE orders SET a = 1;\nDELETE FROM orders;\nUPDATE orders SET a = 1 WHERE id < 100;\nDELETE FROM coupons;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "write-without-where",
+     "level": "blocking",
+     "table": "orders"
+    },
+    {
+     "rule": "write-without-where",
+     "level": "blocking",
+     "table": "orders"
+    },
+    {
+     "rule": "write-without-where",
+     "level": "warning",
+     "table": "coupons"
+    }
+   ]
+  }
+ },
+ {
+  "name": "adding columns: required and volatile are risky, a constant default is not",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "SET lock_timeout = '5s';\nALTER TABLE orders ADD COLUMN a int NOT NULL;\nALTER TABLE orders ADD COLUMN b uuid DEFAULT gen_random_uuid();\nALTER TABLE orders ADD COLUMN c int NOT NULL DEFAULT 0;\nALTER TABLE orders ADD d bigserial;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "required-column",
+     "level": "blocking",
+     "table": "orders"
+    },
+    {
+     "rule": "volatile-default",
+     "level": "blocking",
+     "table": "orders"
+    },
+    {
+     "rule": "volatile-default",
+     "level": "blocking",
+     "table": "orders"
+    }
+   ]
+  }
+ },
+ {
+  "name": "constraints need NOT VALID, and SET NOT NULL scans",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "SET lock_timeout = '5s';\nALTER TABLE orders ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES coupons (id);\nALTER TABLE orders ADD CONSTRAINT ok CHECK (total > 0) NOT VALID;\nALTER TABLE orders VALIDATE CONSTRAINT ok;\nALTER TABLE orders ALTER COLUMN email SET NOT NULL;\nALTER TABLE orders ADD CONSTRAINT u UNIQUE USING INDEX idx_u;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "constraint-without-not-valid",
+     "level": "blocking",
+     "table": "orders"
+    },
+    {
+     "rule": "set-not-null",
+     "level": "blocking",
+     "table": "orders"
+    }
+   ]
+  }
+ },
+ {
+  "name": "concurrent index work is safe outside a transaction",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "CREATE INDEX CONCURRENTLY a ON orders (x);\nDROP INDEX CONCURRENTLY idx_orders_old;\nREINDEX TABLE CONCURRENTLY orders;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [],
+   "verdict": "clean"
+  }
+ },
+ {
+  "name": "but fails inside one",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "BEGIN;\nCREATE INDEX CONCURRENTLY a ON orders (x);\nCOMMIT;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "concurrently-in-transaction",
+     "level": "blocking",
+     "table": null
+    }
+   ]
+  }
+ },
+ {
+  "name": "a plain DROP INDEX is sized by the table it belongs to",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "DROP INDEX idx_orders_old;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "drop-index-not-concurrent",
+     "level": "blocking",
+     "table": "orders"
+    }
+   ]
+  }
+ },
+ {
+  "name": "lock_timeout silences the lock warning",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "SET lock_timeout = '5s';\nALTER TABLE orders ADD COLUMN note text;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [],
+   "verdict": "clean"
+  }
+ },
+ {
+  "name": "without it a harmless ALTER on a large table still warns",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "ALTER TABLE orders ADD COLUMN note text;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "no-lock-timeout",
+     "level": "warning",
+     "table": "orders"
+    }
+   ],
+   "verdict": "warn",
+   "state": "success",
+   "description": "1 warning(s), nothing blocking."
+  }
+ },
+ {
+  "name": "editing an existing migration blocks",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "modified",
+     "sql": "SELECT 1;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": false
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "edited-migration",
+     "level": "blocking",
+     "table": null
+    }
+   ]
+  }
+ },
+ {
+  "name": "a reviewer approval for this commit is honoured",
+  "input": {
+   "now": "2026-12-29T11:00:00.000Z",
+   "pr": {
+    "repo": "acme/shop",
+    "number": 88,
+    "sha": "d00d88"
+   },
+   "settings": {
+    "smallRows": 10000
+   },
+   "files": [
+    {
+     "path": "m0.sql",
+     "status": "added",
+     "sql": "DROP TABLE orders;"
+    }
+   ],
+   "tables": [
+    {
+     "name": "coupons",
+     "rows": 420
+    },
+    {
+     "name": "orders",
+     "rows": 2400000
+    }
+   ],
+   "indexes": [
+    {
+     "index": "idx_orders_old",
+     "table": "orders"
+    }
+   ],
+   "approved": true
+  },
+  "expect": {
+   "findings": [
+    {
+     "rule": "drop-table",
+     "level": "blocking",
+     "table": "orders"
+    }
+   ],
+   "verdict": "approved",
+   "state": "success"
+  }
+ }
+]

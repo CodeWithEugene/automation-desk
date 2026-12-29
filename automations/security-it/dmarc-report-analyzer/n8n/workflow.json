@@ -244,7 +244,8 @@
           "value": "={{ $('Settings').first().json.emailChannel }}"
         },
         "text": ":warning: A DMARC report could not be read and was not counted. Check the mail rule that forwards reports."
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "6d79b773-15ac-5c7d-a150-41ead8986845",
@@ -262,7 +263,8 @@
           "queryReplacement": "={{ [$('Parse report').first().json.key] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "ab648ec6-9433-5f88-8c23-bd504973f167",
@@ -330,6 +332,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "Only reports under the same policy count",
       "notesInFlow": true
     },
@@ -349,7 +352,8 @@
           "queryReplacement": "={{ [$('Parse report').first().json.report.domain] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "d8477cec-5005-5cf2-9c42-0ed61f2e9b0a",
@@ -379,6 +383,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "What is in DNS now, not what the receiver saw",
       "notesInFlow": true
     },
@@ -403,7 +408,8 @@
           "value": "Senders"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "422f1140-1e74-554c-8e4b-c54ccc8e15ab",
@@ -615,7 +621,8 @@
           "value": "={{ $('Settings').first().json.emailChannel }}"
         },
         "text": "={{ $('Judge the report').first().json.brokenText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "b6caec41-3eb8-51e6-8001-59171480df6b",
@@ -778,6 +785,7 @@
         "emailType": "text",
         "message": "=Please set the TXT record at _dmarc.{{ $('Judge the report').first().json.domain }} to:\n\n{{ $('Judge the report').first().json.proposal }}"
       },
+      "executeOnce": true,
       "notes": "A person edits DNS",
       "notesInFlow": true
     },
@@ -798,7 +806,8 @@
           "value": "={{ $('Settings').first().json.securityChannel }}"
         },
         "text": "=DMARC policy for {{ $('Judge the report').first().json.domain }} stays as it is."
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "fa1053f7-7844-5b86-911e-bb57551ee37f",
@@ -811,7 +820,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO dmarc_sources (domain, ip, service, first_seen, last_seen, failed) SELECT $1, ip, service, $3::timestamptz, $3::timestamptz, failed FROM jsonb_to_recordset($2::jsonb) AS x(ip text, service text, failed int) ON CONFLICT (domain, ip) DO UPDATE SET service = excluded.service, last_seen = excluded.last_seen, failed = dmarc_sources.failed + excluded.failed RETURNING ip",
+        "query": "WITH done AS (INSERT INTO dmarc_sources (domain, ip, service, first_seen, last_seen, failed) SELECT $1, ip, service, $3::timestamptz, $3::timestamptz, failed FROM jsonb_to_recordset($2::jsonb) AS x(ip text, service text, failed int) ON CONFLICT (domain, ip) DO UPDATE SET service = excluded.service, last_seen = excluded.last_seen, failed = dmarc_sources.failed + excluded.failed RETURNING ip) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.domain, JSON.stringify($json.sources.map((s) => ({ ip: s.ip, service: s.service, failed: s.failed }))), $('Build input').first().json.now] }}"
         }
@@ -828,11 +837,12 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO dmarc_reports (report_key, domain, policy, end_at, total, known_failed) VALUES ($1, $2, $3, to_timestamp($4), $5, $6) ON CONFLICT (report_key) DO NOTHING RETURNING report_key",
+        "query": "WITH done AS (INSERT INTO dmarc_reports (report_key, domain, policy, end_at, total, known_failed) VALUES ($1, $2, $3, to_timestamp($4), $5, $6) ON CONFLICT (report_key) DO NOTHING RETURNING report_key) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ (() => { const o = $('Judge the report').first().json; return [o.key, o.domain, o.policy, o.end, o.total, o.knownFailed]; })() }}"
         }
       },
+      "executeOnce": true,
       "notes": "Saved last, so a failed run is repeated",
       "notesInFlow": true
     }

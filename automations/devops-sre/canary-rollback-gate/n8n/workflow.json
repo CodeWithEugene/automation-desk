@@ -1,0 +1,1417 @@
+{
+  "name": "Canary gate that rolls back on evidence",
+  "nodes": [
+    {
+      "id": "df5253a2-9f5d-5e5a-998e-cf8f32a3b906",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Canary gate that rolls back on evidence\nAfter each canary step, compares the new version with the running one route by route, answers promote, hold or rollback, aborts a bad Argo Rollout and asks a person when the data cannot decide.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the table: CREATE TABLE canary_checks (id bigserial PRIMARY KEY, release_id text, verdict text, breach boolean, reasons text, at timestamptz DEFAULT now());\n2. Export http_requests_total with code and route labels and a request duration histogram, both labelled rollouts_pod_template_hash.\n3. Add a Rollout pause after each weight and have the pipeline call the gate, then promote only on the promote answer.\n4. Give the gate a Kubernetes token limited to the rollouts it guards, and set the addresses in Settings.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 500
+      }
+    },
+    {
+      "id": "71257642-2968-5033-a42f-181cbac8cd00",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "a6550246-62f1-5782-8c31-9a55e3123fa1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect evidence",
+        "width": 940,
+        "height": 890,
+        "color": 3
+      }
+    },
+    {
+      "id": "84981fb1-1da7-5061-96d2-90c3c4c2346f",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Judge",
+        "width": 1180,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "ffe1d280-4d8d-5406-abf1-f67874f259af",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Hold",
+        "width": 700,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "2c3abe3f-f91e-500b-afda-b64d33ed40de",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Ask a person",
+        "width": 700,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "0502614c-e19e-5cdb-8f1b-f0ed40023bda",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5030,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Roll back",
+        "width": 700,
+        "height": 690,
+        "color": 7
+      }
+    },
+    {
+      "id": "10c8142f-d0ba-56bc-854a-7248dcade65b",
+      "name": "Canary check requested",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "canary-gate",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "6f68b179-8430-5761-82ff-5d53b8906cf1",
+      "notes": "The pipeline calls after each canary step",
+      "notesInFlow": true
+    },
+    {
+      "id": "387d9b51-2c7c-5fb1-89ce-33ffc27d9750",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"prometheusUrl\": \"https://prometheus.example.com\",\n  \"alertmanagerUrl\": \"https://alertmanager.example.com\",\n  \"kubernetesUrl\": \"https://kube.example.com\",\n  \"slackChannel\": \"#releases\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"minRequests\": 500,\n  \"severeMinRequests\": 100,\n  \"severeMinErrors\": 20,\n  \"severeErrorPct\": 5,\n  \"maxErrorGapPct\": 0.5,\n  \"maxLatencyRatio\": 1.3,\n  \"minLatencyGapMs\": 100,\n  \"maxHolds\": 3,\n  \"retryAfterSeconds\": 600\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "b923f9f4-caff-521f-96d7-09bb251dbae4",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst b = $('Canary check requested').first().json.body ?? {};\n// These values go into URLs and PromQL, so only plain names are accepted.\nconst name = /^[a-z0-9][a-z0-9-]{0,62}$/;\nconst hash = /^[a-z0-9]{5,16}$/;\nconst ok = [b.service, b.namespace, b.rollout].every((v) => typeof v === 'string' && name.test(v)) && typeof b.canaryHash === 'string' && hash.test(b.canaryHash)\n  && typeof b.stableHash === 'string' && hash.test(b.stableHash) && Number.isInteger(b.step) && b.step >= 0 && typeof b.finalStep === 'boolean';\nconst request = ok ? { service: b.service, namespace: b.namespace, rollout: b.rollout, canaryHash: b.canaryHash, stableHash: b.stableHash, step: b.step, finalStep: b.finalStep } : null;\nreturn [{ json: { ok, request, releaseId: ok ? `${b.namespace}/${b.rollout}/${b.canaryHash}/${b.step}` : null, now: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "63bc2cfc-65ef-5119-858f-7b418c3b747c",
+      "name": "Valid request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f8a72f97-0aae-544b-9559-3aab853568d5",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e01906ab-6bce-52df-8a51-73c9e8def7ab",
+      "name": "Reject request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { verdict: 'hold', reasons: ['The request is missing a field or has an unsafe value.'] } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "a8b44dde-d8de-5d6f-ad28-1de4d4655066",
+      "name": "Read rollout",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.kubernetesUrl }}/apis/argoproj.io/v1alpha1/namespaces/{{ $('Check request').first().json.request.namespace }}/rollouts/{{ $('Check request').first().json.request.rollout }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notes": "Is this still the live canary?",
+      "notesInFlow": true
+    },
+    {
+      "id": "70ace2d9-106a-53d8-bc8d-dec7757bb0c1",
+      "name": "Read earlier checks",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT verdict, breach FROM canary_checks WHERE release_id = $1 ORDER BY id",
+        "options": {
+          "queryReplacement": "={{ [$('Check request').first().json.releaseId] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "d8f8f728-605d-5f3d-89b8-acacec7f5b91",
+      "name": "Query request counts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=sum by (rollouts_pod_template_hash, route) (increase(http_requests_total{service=\"{{ $('Check request').first().json.request.service }}\"}[10m]))"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "af79677f-9323-5b82-ae2c-df3a337fde40",
+      "name": "Query error counts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=sum by (rollouts_pod_template_hash, route) (increase(http_requests_total{service=\"{{ $('Check request').first().json.request.service }}\",code=~\"5..\"}[10m]))"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "26cac1a3-2d15-5108-9d04-c7c412071cdf",
+      "name": "Query p99 latency",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=histogram_quantile(0.99, sum by (rollouts_pod_template_hash, le) (increase(http_request_duration_seconds_bucket{service=\"{{ $('Check request').first().json.request.service }}\"}[10m])))"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true
+    },
+    {
+      "id": "257f41b8-f4fc-5a65-8e56-8565511c66b2",
+      "name": "Fetch firing alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        600
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.alertmanagerUrl }}/api/v2/alerts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=service=\"{{ $('Check request').first().json.request.service }}\""
+            },
+            {
+              "name": "active",
+              "value": "true"
+            },
+            {
+              "name": "silenced",
+              "value": "false"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "27a7ba7c-983d-539e-91f9-eb4f7e2d4bbf",
+      "name": "Wait for evidence",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "64321542-1fb4-5fae-a853-0ec93031ed76",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Check request').first().json;\nconst settings = $('Settings').first().json;\nconst names = ['Query request counts', 'Query error counts', 'Query p99 latency'];\nconst replies = names.map((n) => $(n).first().json);\nconst bad = replies.findIndex((r) => r.status !== 'success');\nconst deaf = $('Fetch firing alerts').all().some((i) => i.json.error);\nconst metricsError = bad >= 0 ? `${names[bad]} failed` : deaf ? 'Fetch firing alerts failed' : null;\nconst [counts, errors, p99] = replies.map((r) => (bad < 0 ? r.data.result : []));\nconst { canaryHash, stableHash } = plan.request;\nconst hash = (s) => s.metric.rollouts_pod_template_hash;\nconst side = (h, route) => {\n  const get = (list) => Math.round(Number(list.find((s) => hash(s) === h && s.metric.route === route)?.value[1] ?? 0));\n  return { requests: get(counts), errors: get(errors) };\n};\nconst names2 = [...new Set(counts.filter((s) => [canaryHash, stableHash].includes(hash(s))).map((s) => s.metric.route))].sort();\nconst routes = names2.map((route) => ({ route, canary: side(canaryHash, route), baseline: side(stableHash, route) }));\nconst ms = (h) => {\n  const seconds = Number(p99.find((s) => hash(s) === h)?.value[1] ?? NaN);\n  return Number.isFinite(seconds) ? Math.round(seconds * 1000) : null;\n};\nconst r = $('Read rollout').first().json;\nconst rollout = r.status?.currentPodHash ? { currentHash: r.status.currentPodHash, stableHash: r.status.stableRS ?? '', aborted: r.status.abort === true } : null;\nconst alerts = [...new Set($('Fetch firing alerts').all().map((i) => i.json.labels?.alertname).filter(Boolean))].sort();\nconst history = $('Read earlier checks').all().map((i) => i.json).filter((h) => h.verdict).map((h) => ({ verdict: h.verdict, breach: h.breach === true }));\nconst { minRequests, severeMinRequests, severeMinErrors, severeErrorPct, maxErrorGapPct, maxLatencyRatio, minLatencyGapMs, maxHolds, retryAfterSeconds } = settings;\nreturn [{ json: {\n  now: plan.now, request: plan.request, rollout, metricsError, routes, latency: { canaryMs: ms(canaryHash), baselineMs: ms(stableHash) }, alerts, history,\n  settings: { minRequests, severeMinRequests, severeMinErrors, severeErrorPct, maxErrorGapPct, maxLatencyRatio, minLatencyGapMs, maxHolds, retryAfterSeconds },\n} }];"
+      }
+    },
+    {
+      "id": "88bec147-5fb3-5c8d-a706-baa132674f9c",
+      "name": "Judge canary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 2) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst rate = (s) => (s.requests > 0 ? s.errors / s.requests : 0);\n\n// Two-proportion z score: how many standard errors the canary's error rate sits above the baseline's.\nfunction zScore(c, b) {\n  if (!(c.requests > 0 && b.requests > 0)) return 0;\n  const p = (c.errors + b.errors) / (c.requests + b.requests);\n  const se = Math.sqrt(p * (1 - p) * (1 / c.requests + 1 / b.requests));\n  return se > 0 ? round((rate(c) - rate(b)) / se) : 0;\n}\n\nmodule.exports = function run({ request, rollout, metricsError, routes, latency, alerts, history, settings }) {\n  const sum = (side) => routes.reduce((t, r) => ({ requests: t.requests + r[side].requests, errors: t.errors + r[side].errors }), { requests: 0, errors: 0 });\n  const [canary, baseline] = [sum('canary'), sum('baseline')];\n  const pct = (s) => round(rate(s) * 100);\n  const releaseId = `${request.namespace}/${request.rollout}/${request.canaryHash}/${request.step}`;\n  const stats = { canaryRequests: canary.requests, canaryErrorPct: pct(canary), baselineRequests: baseline.requests, baselineErrorPct: pct(baseline), z: zScore(canary, baseline) };\n  const answer = (verdict, reasons, breach = false, waiting = false) => ({\n    verdict, reasons, breach, waiting, releaseId, stats, retryAfterSeconds: verdict === 'hold' || verdict === 'ask' ? settings.retryAfterSeconds : 0,\n    message: `Canary ${request.service} step ${request.step}: ${verdict.toUpperCase()}. ${reasons.join(' ')} Canary ${stats.canaryErrorPct}% errors of ${canary.requests} requests, baseline ${stats.baselineErrorPct}% of ${baseline.requests}.`,\n  });\n\n  if (rollout && (rollout.aborted || rollout.currentHash !== request.canaryHash || rollout.stableHash === request.canaryHash)) {\n    return answer('stale', ['The rollout was aborted, finished or replaced since this check was requested.']);\n  }\n\n  // A canary that is clearly broken goes back at once, without waiting for more traffic or a second look.\n  if (canary.requests >= settings.severeMinRequests && canary.errors >= settings.severeMinErrors && rate(canary) * 100 >= settings.severeErrorPct && rate(canary) >= 3 * rate(baseline)) {\n    return answer('rollback', ['Severe error rate.'], true);\n  }\n\n  const breaches = [];\n  const enough = canary.requests >= settings.minRequests && baseline.requests >= settings.minRequests;\n  if (enough && (rate(canary) - rate(baseline)) * 100 >= settings.maxErrorGapPct && stats.z >= 2.58) breaches.push(`Errors are higher than baseline (z ${stats.z}).`);\n  // One broken route can hide inside a healthy total. Many routes are tested, so the bar is higher.\n  for (const r of routes) {\n    const z = zScore(r.canary, r.baseline);\n    if (r.canary.requests >= 100 && r.baseline.requests >= 100 && r.canary.errors >= 10 && (rate(r.canary) - rate(r.baseline)) * 100 >= 2 && z >= 3.29) {\n      breaches.push(`Route ${r.route} fails ${pct(r.canary)}% against ${pct(r.baseline)}% (z ${z}).`);\n    }\n  }\n  const { canaryMs, baselineMs } = latency;\n  if (enough && canaryMs !== null && baselineMs !== null && canaryMs >= settings.maxLatencyRatio * baselineMs && canaryMs - baselineMs >= settings.minLatencyGapMs) {\n    breaches.push(`p99 latency is ${canaryMs} ms against ${baselineMs} ms.`);\n  }\n\n  const judged = history.filter((h) => !['approved', 'declined', 'waiting'].includes(h.verdict));\n  if (breaches.length) {\n    // Noise rarely repeats. A second breach in a row is acted on.\n    return judged.at(-1)?.breach ? answer('rollback', [...breaches, 'Second breach in a row.'], true) : answer('hold', breaches, true);\n  }\n\n  const approved = history.some((h) => h.verdict === 'approved');\n  if (approved) return answer('promote', ['A person approved this step and no check is failing.']);\n  if (history.some((h) => h.verdict === 'ask') && !history.some((h) => h.verdict === 'declined')) return answer('hold', ['Waiting for a person to decide.'], false, true);\n\n  const blockers = [];\n  if (metricsError) blockers.push(`Metrics could not be read: ${metricsError}.`);\n  if (!rollout) blockers.push('The rollout could not be read.');\n  if (!metricsError && !enough) blockers.push(`Not enough traffic yet: ${settings.minRequests} requests are needed on each side.`);\n  if (rate(baseline) * 100 >= settings.severeErrorPct) blockers.push('The baseline is failing too, so this is not a fair comparison.');\n  if (alerts.length) blockers.push(`Alerts are firing: ${alerts.join(', ')}.`);\n  if (blockers.length) {\n    let holds = 0;\n    for (let i = judged.length - 1; i >= 0 && judged[i].verdict === 'hold'; i -= 1) holds += 1;\n    return holds >= settings.maxHolds ? answer('ask', [...blockers, `Held ${holds} times already.`]) : answer('hold', blockers);\n  }\n  if (request.finalStep) return answer('ask', ['All checks pass. This is the last step before full traffic.']);\n  return answer('promote', ['All checks pass.']);\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "833eb247-5b1b-52b0-82a0-3683ca9c074b",
+      "name": "Record check",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO canary_checks (release_id, verdict, breach, reasons) VALUES ($1, $2, $3, $4) RETURNING id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$json.releaseId, $json.waiting ? 'waiting' : $json.verdict, $json.breach, $json.reasons.join(' ')] }}"
+        }
+      }
+    },
+    {
+      "id": "89d4c09c-fc2e-58bb-af79-2d714cd4b230",
+      "name": "Route verdict",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 5,
+        "output": "={{ ['promote', 'hold', 'ask', 'rollback', 'stale'].indexOf($('Judge canary').first().json.verdict) }}"
+      }
+    },
+    {
+      "id": "0b40c7de-cb8d-5caf-9c1a-cace857dd94e",
+      "name": "Answer promote",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { verdict: $('Judge canary').first().json.verdict, reasons: $('Judge canary').first().json.reasons, retryAfterSeconds: $('Judge canary').first().json.retryAfterSeconds } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "99d8da34-3641-5b7a-9e6c-4bce7513ccf3",
+      "name": "Breach seen?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "928e67cf-d324-5032-a97a-5f96dac380d1",
+              "leftValue": "={{ $('Judge canary').first().json.breach === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "089349fa-2348-5542-a5d9-9502b715327e",
+      "name": "Warn release channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $('Judge canary').first().json.message }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "c4c960b2-6a15-5e8b-9d38-d7fd1ecf9e18",
+      "name": "Answer hold",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { verdict: $('Judge canary').first().json.verdict, reasons: $('Judge canary').first().json.reasons, retryAfterSeconds: $('Judge canary').first().json.retryAfterSeconds } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "33a7037b-28f4-522d-8c10-be8debd523e3",
+      "name": "Answer stale",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { verdict: $('Judge canary').first().json.verdict, reasons: $('Judge canary').first().json.reasons, retryAfterSeconds: $('Judge canary').first().json.retryAfterSeconds } }}",
+        "options": {
+          "responseCode": 409
+        }
+      }
+    },
+    {
+      "id": "861fecc0-4ca7-5137-8be9-c9339df135dd",
+      "name": "Answer pending",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3540,
+        400
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { verdict: 'hold', reasons: $('Judge canary').first().json.reasons, retryAfterSeconds: $('Judge canary').first().json.retryAfterSeconds } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "85f47089-726e-5af9-bd9d-7c277c53c6f7",
+      "name": "Ask release owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $('Judge canary').first().json.message }}\n\nContinue the rollout? Declining aborts it.",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "resumeUnit": "hours",
+              "resumeAmount": 4
+            }
+          }
+        }
+      },
+      "executeOnce": true,
+      "notes": "No answer counts as no",
+      "notesInFlow": true
+    },
+    {
+      "id": "59c7a304-bb5b-557b-94bc-bc72f512e758",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "86f7ae53-80a3-5e5c-bd89-a9f6344e6c79",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b39852a1-02c3-5111-b74e-5255233ff1b8",
+      "name": "Record approval",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO canary_checks (release_id, verdict, breach, reasons) VALUES ($1, $2, $3, $4) RETURNING id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Judge canary').first().json.releaseId, 'approved', false, $('Judge canary').first().json.reasons.join(' ')] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "5436cab0-08a8-5930-ae53-8ee01a682771",
+      "name": "Record decline",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO canary_checks (release_id, verdict, breach, reasons) VALUES ($1, $2, $3, $4) RETURNING id) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [$('Judge canary').first().json.releaseId, 'declined', false, $('Judge canary').first().json.reasons.join(' ')] }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "a23f10f6-a3f3-5597-b90d-472ac3d1de0b",
+      "name": "Answer rollback",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4320,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { verdict: $('Judge canary').first().json.verdict, reasons: $('Judge canary').first().json.reasons, retryAfterSeconds: $('Judge canary').first().json.retryAfterSeconds } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "dec89cf3-6b80-50ec-9fe0-9e4c0f7806c0",
+      "name": "Abort rollout",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Settings').first().json.kubernetesUrl }}/apis/argoproj.io/v1alpha1/namespaces/{{ $('Check request').first().json.request.namespace }}/rollouts/{{ $('Check request').first().json.request.rollout }}/status",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/merge-patch+json",
+        "body": "={{ JSON.stringify({ status: { abort: true } }) }}"
+      },
+      "onError": "continueRegularOutput",
+      "executeOnce": true,
+      "notes": "Same patch as kubectl argo rollouts abort",
+      "notesInFlow": true
+    },
+    {
+      "id": "3f0a9ba1-365d-5800-90fe-ec1aa13fa6f4",
+      "name": "Abort worked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5a33b57c-2ec7-5b3c-8419-d0323c7b8785",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3107bfcc-6477-5dee-b0c5-9e0a65b03d27",
+      "name": "Report rollback",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $('Judge canary').first().json.message }} The rollout is aborted."
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "5ce5bf8a-6c67-5ed1-a4b3-cfcdb3881559",
+      "name": "Open follow-up ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5580,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Canary rolled back: {{ $('Check request').first().json.request.service }} {{ $('Check request').first().json.request.canaryHash }}",
+        "additionalFields": {
+          "description": "={{ $('Judge canary').first().json.message }}"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "8829b82c-ac85-5b5f-be1f-419151dbf400",
+      "name": "Page: abort failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5580,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'trigger', dedup_key: 'canary:' + $('Judge canary').first().json.releaseId, payload: { summary: 'Canary abort failed: ' + $('Check request').first().json.request.service, source: $('Check request').first().json.request.rollout, severity: 'critical', custom_details: { verdict: $('Judge canary').first().json.message } } }) }}",
+        "options": {}
+      },
+      "executeOnce": true,
+      "notes": "A bad canary is still taking traffic",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Canary check requested": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Valid request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid request?": {
+      "main": [
+        [
+          {
+            "node": "Read rollout",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read rollout": {
+      "main": [
+        [
+          {
+            "node": "Read earlier checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier checks": {
+      "main": [
+        [
+          {
+            "node": "Query request counts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query error counts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query p99 latency",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch firing alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query request counts": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query error counts": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Query p99 latency": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Fetch firing alerts": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for evidence": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge canary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge canary": {
+      "main": [
+        [
+          {
+            "node": "Record check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record check": {
+      "main": [
+        [
+          {
+            "node": "Route verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route verdict": {
+      "main": [
+        [
+          {
+            "node": "Answer promote",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Breach seen?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer pending",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer rollback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer stale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Breach seen?": {
+      "main": [
+        [
+          {
+            "node": "Warn release channel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer hold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warn release channel": {
+      "main": [
+        [
+          {
+            "node": "Answer hold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer pending": {
+      "main": [
+        [
+          {
+            "node": "Ask release owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask release owner": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Record approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record decline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer rollback": {
+      "main": [
+        [
+          {
+            "node": "Abort rollout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record decline": {
+      "main": [
+        [
+          {
+            "node": "Abort rollout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Abort rollout": {
+      "main": [
+        [
+          {
+            "node": "Abort worked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Abort worked?": {
+      "main": [
+        [
+          {
+            "node": "Report rollback",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open follow-up ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Page: abort failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Canary check requested": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "service": "checkout",
+            "namespace": "shop",
+            "rollout": "checkout",
+            "canaryHash": "7d9f8b6c5d",
+            "stableHash": "5b6c7d8e9f",
+            "step": 1,
+            "finalStep": false
+          }
+        }
+      }
+    ],
+    "Read rollout": [
+      {
+        "json": {
+          "metadata": {
+            "name": "checkout",
+            "namespace": "shop"
+          },
+          "status": {
+            "currentPodHash": "7d9f8b6c5d",
+            "stableRS": "5b6c7d8e9f"
+          }
+        }
+      }
+    ],
+    "Read earlier checks": [
+      {
+        "json": {
+          "verdict": "hold",
+          "breach": true
+        }
+      }
+    ],
+    "Query request counts": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "7d9f8b6c5d",
+                  "route": "/cart"
+                },
+                "value": [
+                  1767600000,
+                  "20000.4"
+                ]
+              },
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "5b6c7d8e9f",
+                  "route": "/cart"
+                },
+                "value": [
+                  1767600000,
+                  "180000"
+                ]
+              },
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "7d9f8b6c5d",
+                  "route": "/pay"
+                },
+                "value": [
+                  1767600000,
+                  "600"
+                ]
+              },
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "5b6c7d8e9f",
+                  "route": "/pay"
+                },
+                "value": [
+                  1767600000,
+                  "5400"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Query error counts": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "7d9f8b6c5d",
+                  "route": "/cart"
+                },
+                "value": [
+                  1767600000,
+                  "40"
+                ]
+              },
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "5b6c7d8e9f",
+                  "route": "/cart"
+                },
+                "value": [
+                  1767600000,
+                  "360"
+                ]
+              },
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "7d9f8b6c5d",
+                  "route": "/pay"
+                },
+                "value": [
+                  1767600000,
+                  "30"
+                ]
+              },
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "5b6c7d8e9f",
+                  "route": "/pay"
+                },
+                "value": [
+                  1767600000,
+                  "27"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Query p99 latency": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "7d9f8b6c5d"
+                },
+                "value": [
+                  1767600000,
+                  "0.41"
+                ]
+              },
+              {
+                "metric": {
+                  "rollouts_pod_template_hash": "5b6c7d8e9f"
+                },
+                "value": [
+                  1767600000,
+                  "0.4"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Fetch firing alerts": [],
+    "Record check": [
+      {
+        "json": {
+          "id": 12
+        }
+      }
+    ],
+    "Warn release channel": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask release owner": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Record approval": [
+      {
+        "json": {
+          "id": 13
+        }
+      }
+    ],
+    "Record decline": [
+      {
+        "json": {
+          "id": 14
+        }
+      }
+    ],
+    "Abort rollout": [
+      {
+        "json": {
+          "kind": "Rollout",
+          "status": {
+            "abort": true
+          }
+        }
+      }
+    ],
+    "Report rollback": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open follow-up ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page: abort failed": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

@@ -1,0 +1,171 @@
+nodes:
+  - name: Every 15 minutes
+    section: 1. Collect
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: minutes, minutesInterval: 15}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, zendeskUrl: "https://example.zendesk.com", supportChannel: "#support", leadChannel: "#support-leads", oncallChannel: "#on-call", windowHours: 6, strongMatch: 0.5, weakMatch: 0.3, sameIssue: 0.4, minRequesters: 4, majorRequesters: 10, surgePerHour: 5, surgeQuietHours: 4, askAgainHours: 24}
+  - name: Read open problems
+    type: httpRequest
+    always: true
+    params:
+      url: "={{ $json.zendeskUrl }}/api/v2/search"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: query, value: "type:ticket ticket_type:problem status<solved"}
+  - name: Read recent tickets
+    type: httpRequest
+    params:
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/search"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: query, value: "=type:ticket status<solved created>{{ new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.windowHours * 3600000).toISOString().slice(0, 19) }}Z"}
+          - {name: sort_by, value: created_at}
+          - {name: sort_order, value: desc}
+  - name: Read earlier questions
+    type: googleSheets
+    always: true
+    executeOnce: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Clusters}
+  - name: Build input
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const slim = (t) => ({ id: t.id, subject: t.subject ?? '', description: String(t.description ?? '').slice(0, 2000) });
+      return [{ json: {
+        now: new Date().toISOString(),
+        tickets: $('Read recent tickets').first().json.results.map((t) => ({ ...slim(t), requesterId: t.requester_id, createdAt: t.created_at, type: t.type ?? null, problemId: t.problem_id ?? null })),
+        problems: $('Read open problems').first().json.results.map(slim),
+        memory: $('Read earlier questions').all().map((i) => i.json).filter((m) => m.kind).map((m) => ({ kind: m.kind, ids: String(m.ids).split(' ').map(Number), size: m.size, at: m.at })),
+        settings: { windowHours: s.windowHours, strongMatch: s.strongMatch, weakMatch: s.weakMatch, sameIssue: s.sameIssue, minRequesters: s.minRequesters, majorRequesters: s.majorRequesters, surgePerHour: s.surgePerHour, surgeQuietHours: s.surgeQuietHours, askAgainHours: s.askAgainHours },
+      } }];
+  - {name: Match and group, section: 2. Decide, type: logic}
+
+  - {name: "Matches a known problem?", section: 3. Link to known problems, type: if, after: Match and group, when: "Boolean($json.link)"}
+  - name: Remember link question
+    type: googleSheets
+    after: "Matches a known problem?:true"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Clusters}
+      columns: {mappingMode: defineBelow, value: {kind: link, ids: "={{ $json.link.ids.join(' ') }}", size: "={{ $json.link.ids.length }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Ask to link them
+    type: slack
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}
+      message: "=Link {{ $('Match and group').first().json.link.ids.length }} ticket(s) to problem {{ $('Match and group').first().json.link.problemId }} \"{{ $('Match and group').first().json.link.subject }}\"? Tickets: {{ $('Match and group').first().json.link.ids.join(', ') }}. Solving the problem later solves them too."
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Link approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Link to the problem
+    type: httpRequest
+    after: "Link approved?:true"
+    params:
+      method: PUT
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/update_many?ids={{ $('Match and group').first().json.link.ids.join(',') }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ticket: { type: 'incident', problem_id: $('Match and group').first().json.link.problemId, additional_tags: ['known-issue'] } }) }}"
+  - name: Confirm the link job
+    type: httpRequest
+    params:
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/job_statuses/{{ $json.job_status.id }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+  - name: Report the link
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.supportChannel }}"}, text: "=Linking {{ $('Match and group').first().json.link.ids.length }} ticket(s) to problem {{ $('Match and group').first().json.link.problemId }}: job {{ $json.job_status.status }}."}
+
+  - name: One per surge
+    section: 4. Surges and doubtful matches
+    type: splitOut
+    after: Match and group
+    params: {fieldToSplitOut: surges, options: {}}
+  - name: Page the on-call channel
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.oncallChannel }}"}, text: "=:rotating_light: {{ $json.text }}"}
+  - name: Remember surge
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Clusters}
+      columns: {mappingMode: defineBelow, value: {kind: surge, ids: "={{ $('One per surge').item.json.ids.join(' ') }}", size: "={{ $('One per surge').item.json.ids.length }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - {name: "Doubtful matches?", type: if, after: Match and group, when: "Boolean($json.suggestions)"}
+  - name: List doubtful matches
+    type: slack
+    after: "Doubtful matches?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.supportChannel }}"}, text: "={{ $json.suggestions.text }}"}
+  - name: Remember suggestions
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Clusters}
+      columns: {mappingMode: defineBelow, value: {kind: suggest, ids: "={{ $('Match and group').first().json.suggestions.ids.join(' ') }}", size: "={{ $('Match and group').first().json.suggestions.ids.length }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - {name: "New cluster?", section: 5. Propose a new problem, type: if, after: Match and group, when: "Boolean($json.cluster)"}
+  - name: Remember cluster question
+    type: googleSheets
+    after: "New cluster?:true"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Clusters}
+      columns: {mappingMode: defineBelow, value: {kind: new, ids: "={{ $json.cluster.ids.join(' ') }}", size: "={{ $json.cluster.size }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - {name: "Major outage?", type: if, when: "$('Match and group').first().json.cluster.major"}
+  - name: Warn on-call now
+    type: slack
+    after: "Major outage?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.oncallChannel }}"}, text: "=:rotating_light: Possible outage: {{ $('Match and group').first().json.cluster.subject }}"}
+  - name: Ask to open a problem
+    type: slack
+    after: [Warn on-call now, "Major outage?:false"]
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}
+      message: "={{ $('Match and group').first().json.cluster.subject }}\n{{ $('Match and group').first().json.cluster.body }}\n\nOpen a problem ticket and link these?"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Problem approved?", section: 6. Open it, type: if, when: "$json.data?.approved === true"}
+  - name: Create problem ticket
+    type: httpRequest
+    after: "Problem approved?:true"
+    params:
+      method: POST
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ticket: { subject: $('Match and group').first().json.cluster.subject, type: 'problem', priority: $('Match and group').first().json.cluster.major ? 'urgent' : 'high', tags: ['known-issue'], comment: { public: false, body: $('Match and group').first().json.cluster.body } } }) }}"
+  - name: Link the cluster
+    type: httpRequest
+    params:
+      method: PUT
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/update_many?ids={{ $('Match and group').first().json.cluster.ids.join(',') }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ticket: { type: 'incident', problem_id: $json.ticket.id, additional_tags: ['known-issue'] } }) }}"
+  - name: Tell the support team
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.supportChannel }}"}, text: "=Known issue opened as problem {{ $('Create problem ticket').first().json.ticket.id }}: {{ $('Match and group').first().json.cluster.subject }}. Link new reports to it."}
+  - name: Note the refusal
+    type: slack
+    after: "Problem approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "=Not opened: {{ $('Match and group').first().json.cluster.subject }}. This group is asked about again only if it grows by half."}

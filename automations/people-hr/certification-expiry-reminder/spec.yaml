@@ -1,0 +1,63 @@
+title: Certificate expiry reminders that protect the roster
+summary: Reminds people at 90, 60, 30, 14 and 7 days, has new uploads verified and, with approval, marks shifts that nobody is certified to work.
+effort: M
+tags: [compliance, certifications, roster, hr, safety]
+problem: >
+  Licences and safety cards expire on different dates for different people. A calendar reminder says a card is expiring,
+  but not that its holder is rostered to drive the forklift next week, and an uploaded renewal is often taken as proof
+  before anyone has checked it.
+who: [Compliance officers, Shift leads, Operations managers in warehousing, care and construction]
+bottlenecks:
+  - {before: Somebody filters a spreadsheet for dates now and then, after: Every record is checked each morning}
+  - {before: The same warning repeats until it is ignored, after: Each stage is sent once and only the most urgent}
+  - {before: An uploaded scan counts as renewed, after: It counts after a person has verified it}
+  - {before: Rostered shifts are not compared with expiry dates, after: Uncovered shifts are listed for compliance to block}
+trigger: {type: schedule, detail: Every morning at 06:00.}
+inputs:
+  - {name: people, type: array, source: People tab, required: true, notes: "role, email, leadName"}
+  - {name: requirements, type: "array of {role, type, graceDays, blocksShifts}", source: Requirements tab, required: true, notes: "role * applies to everyone"}
+  - {name: certificates, type: array, source: Certificates tab, required: true, notes: "expires as YYYY-MM-DD, verified yes or no"}
+  - {name: shifts, type: "array of {shiftId, employeeId, date, requires}", source: Shifts tab, required: false}
+  - {name: sent and blocks, type: array, source: Sent and Blocks tabs, required: false, notes: Memory of earlier runs}
+outputs:
+  - {name: notices, type: array, destination: Email to the holder}
+  - {name: leadAlerts, type: array, destination: Slack shift leads, notes: From 30 days out}
+  - {name: verify, type: array, destination: Jira}
+  - {name: blockShifts, type: array, destination: "Compliance approval, then the Blocks tab"}
+  - {name: missing and problems, type: array, destination: Compliance}
+steps:
+  - {name: Daily schedule, kind: trigger, detail: Runs before the first shift., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read the records, kind: fetch, detail: "People, requirements, certificates, roster and what was already sent.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Check certificates, kind: logic, detail: "Picks the newest verified certificate, the stage and the uncovered shifts.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Remind, kind: action, detail: "Emails holders and tells shift leads.", make: "Gmail and Slack", zapier: "Gmail and Slack"}
+  - {name: Verify uploads, kind: action, detail: Opens a task to check each new certificate with its issuer., make: Jira, zapier: Jira}
+  - {name: Approve blocks, kind: human, detail: Compliance sees the uncovered shifts and decides., make: Slack, zapier: Slack}
+  - {name: Block and find cover, kind: action, detail: Records blocked shifts and asks rostering for cover., make: "Google Sheets and Slack", zapier: "Google Sheets and Slack"}
+  - {name: Remember, kind: store, detail: Logs each message so it is sent once., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "A certificate is valid through its expiry date. Only a verified one counts, and the latest verified one wins."
+  - "Stages are 90, 60, 30, 14 and 7 days and expired. Each is sent once per certificate and date, and only the current one."
+  - "Shift leads are told from 30 days out. A newer unverified upload stops reminders until expiry, but not after it."
+  - "A shift is uncovered when it falls after expiry plus any grace days, or when there is no verified certificate at all."
+  - "Shifts are blocked only after a person approves. Without an answer the leads are alerted and it is asked again tomorrow."
+  - "A required certificate with no verified record, or an unreadable date, is reported."
+failure_modes:
+  - {what: The job does not run for some days, handling: The next run sends only the current stage}
+  - {what: Nobody answers the block request, handling: Shift leads get the list and it returns the next morning}
+  - {what: An issuer revokes a certificate early, handling: "Not detected. Set verified to no, which blocks the shifts on the next run"}
+  - {what: The sheet write fails after sending, handling: "The reminder is sent again next run, which is safer than not at all"}
+idempotency: Every message has a key from the certificate, its expiry date and the stage. A renewed certificate has a new date and starts over. Blocked shifts are not asked about twice.
+security: Certificate numbers and evidence links are personal data. Email goes to the holder; Slack messages carry names, types and dates only.
+limits: >-
+  The roster block is a row in a sheet that your rostering process has to read; the flow does not edit a scheduling system. It does not check
+  registers with issuers. Which certificates are required, and whether a grace period exists, is for you to decide from the law that applies. As one
+  example, OSHA requires forklift operator evaluation at least every three years, which is not the same as a card's printed date.
+metrics: [Shifts found without cover, Days before expiry that renewals are verified, Lapsed certificates per month]
+setup:
+  - "Create a Google Sheet with tabs People (employeeId, name, email, role, leadName), Requirements (role, type, graceDays, blocksShifts), Certificates (certId, employeeId, type, expires, verified, evidence), Shifts (shiftId, employeeId, date, requires), Sent (date, key) and Blocks (shiftId, date, employeeId, type, blockedOn)."
+  - Write dates as text, YYYY-MM-DD.
+  - "Set channels and the Jira project in Settings and connect Google Sheets, Gmail, Slack and Jira."
+  - "Make your rostering step skip shifts listed in Blocks."
+sources:
+  - {title: "OSHA 1910.178, powered industrial trucks", url: "https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.178", note: "Operator evaluation at least once every three years"}
+  - {title: "n8n template 3493: SSL expiry monitor with a sheet", url: "https://n8n.io/workflows/3493", note: "The usual shape of expiry alerts: read dates from a sheet and notify"}

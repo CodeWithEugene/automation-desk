@@ -1,0 +1,1377 @@
+{
+  "name": "Public Cloud Storage bucket detector",
+  "nodes": [
+    {
+      "id": "44c70bec-350c-5487-b498-5e9b35d4f610",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Public Cloud Storage bucket detector\nEvery six hours finds Cloud Storage buckets that outsiders can reach, rates them by what is at risk, asks before blocking the critical ones, and tracks the rest until closed.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create table bucket_findings(bucket text primary key, severity text, first_seen timestamptz, last_alerted timestamptz).\n2. Add an Exceptions tab with bucket, expires (YYYY-MM-DD as text) and reason.\n3. Create an OAuth2 credential for Google Cloud with storage read access, plus storage.buckets.update for blocking.\n4. List your projects in Settings and connect Slack and Jira.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 491
+      }
+    },
+    {
+      "id": "db5c469c-5189-5a88-b9fe-f0230fd74522",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Load memory",
+        "width": 940,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "f5bb79fa-c87e-52e2-a8d3-704d0fdc1437",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Inventory",
+        "width": 1420,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "b9758586-c44d-5694-920c-c1d4cae46ea0",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Read each bucket",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "6067f237-c0d7-5966-981e-0b17a0663baa",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Judge",
+        "width": 700,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "21fccdf0-c4ce-5701-8667-837096a77fbb",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Critical exposure",
+        "width": 940,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "3da77550-0e72-5390-9d0d-a0ff832ab6f2",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Follow up",
+        "width": 460,
+        "height": 690,
+        "color": 7
+      }
+    },
+    {
+      "id": "151f9538-56a3-5e01-8da0-1284d2d20e38",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5810,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Remember",
+        "width": 460,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "fb841eac-085d-52b6-bea3-2d88943133b4",
+      "name": "Every six hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "efe647b3-9ade-5db7-a477-53d0cb7ec15f",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"projects\": [\n    \"example-prod\",\n    \"example-data\"\n  ],\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"channel\": \"#cloud-security\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f5387069-3c36-5659-9bb5-33eda2e30ba0",
+      "name": "Read exceptions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Exceptions"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "cb970305-9316-51d1-8a25-a7f3f75fa0e4",
+      "name": "Read open findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(json_agg(json_build_object('bucket', bucket, 'severity', severity, 'lastAlerted', to_char(last_alerted AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))), '[]'::json) AS open FROM bucket_findings"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "5812b183-405e-5170-8594-b2170157d394",
+      "name": "Wait for memory",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "20fdb17b-cfaf-5722-889d-e270c3fc5f55",
+      "name": "Project list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { now: new Date().toISOString(), projects: $('Settings').first().json.projects } }];"
+      }
+    },
+    {
+      "id": "43fb92b5-5fb5-505c-b4e9-08b4cd7a602d",
+      "name": "One item per project",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "projects",
+        "options": {}
+      }
+    },
+    {
+      "id": "a07e0b08-48c4-5200-b654-3b370d750a22",
+      "name": "List buckets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "url": "https://storage.googleapis.com/storage/v1/b",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "project",
+              "value": "={{ $json.projects }}"
+            },
+            {
+              "name": "projection",
+              "value": "full"
+            },
+            {
+              "name": "maxResults",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "e2ee1275-9491-5867-9c2a-ab9125fe8d41",
+      "name": "Collect buckets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const projects = $('Project list').first().json.projects;\nconst pages = $input.all().map((i) => i.json);\nconst acl = (list) => (list ?? []).map((a) => ({ entity: a.entity, role: a.role }));\nconst buckets = pages.flatMap((page, i) => (page.items ?? []).map((b) => ({ name: b.name, project: projects[i], owner: b.labels?.owner ?? '', pap: b.iamConfiguration?.publicAccessPrevention ?? 'inherited',\n  uniform: b.iamConfiguration?.uniformBucketLevelAccess?.enabled === true, website: !!b.website, acl: acl(b.acl), defaultAcl: acl(b.defaultObjectAcl) })));\nreturn [{ json: { buckets, failedProjects: projects.filter((_, i) => pages[i].error) } }];"
+      }
+    },
+    {
+      "id": "3afd39c4-4954-51ac-aca9-705f65a352c8",
+      "name": "Any buckets?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c8fc3b3a-2c35-56b0-b8bc-17070a862b0c",
+              "leftValue": "={{ $json.buckets.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a6f13bd5-a453-53e1-8006-6eaf9c232626",
+      "name": "One item per bucket",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "buckets",
+        "options": {}
+      }
+    },
+    {
+      "id": "855a9280-9ef5-5cc1-9f18-aff54a474afc",
+      "name": "Read IAM policy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "url": "=https://storage.googleapis.com/storage/v1/b/{{ $json.name }}/iam",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "005554d8-3799-5b4a-b500-e91e8351ed06",
+      "name": "Sample object names",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "url": "=https://storage.googleapis.com/storage/v1/b/{{ $('One item per bucket').item.json.name }}/o?maxResults=200&fields=items(name)",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Names only, first 200",
+      "notesInFlow": true
+    },
+    {
+      "id": "291ef082-b874-55ca-9695-20ee51c78bc1",
+      "name": "Try it anonymously",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "url": "=https://storage.googleapis.com/storage/v1/b/{{ $('One item per bucket').item.json.name }}/o?maxResults=1&fields=items(name)"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "No credential on purpose",
+      "notesInFlow": true
+    },
+    {
+      "id": "23010bb2-6be6-5ba6-8372-bb93fa64a856",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = $('Collect buckets').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst iam = all('Read IAM policy'), objects = all('Sample object names'), anon = all('Try it anonymously');\nreturn [{ json: {\n  now: $('Project list').first().json.now, failedProjects: c.failedProjects,\n  buckets: c.buckets.map((b, i) => ({ ...b,\n    iam: iam[i].error ? null : (iam[i].bindings ?? []).map((x) => ({ role: x.role, members: x.members ?? [] })),\n    objects: objects[i].error ? null : (objects[i].items ?? []).map((o) => o.name),\n    anonymous: !anon[i].error })),\n  exceptions: $('Read exceptions').all().map((i) => i.json).filter((e) => e.bucket).map((e) => ({ bucket: String(e.bucket), expires: String(e.expires ?? ''), reason: String(e.reason ?? '') })),\n  open: $('Read open findings').first().json.open ?? [],\n} }];"
+      }
+    },
+    {
+      "id": "2e9fb7ed-798a-5643-9c93-e5bd28da1767",
+      "name": "Judge exposure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst PUBLIC = ['allUsers', 'allAuthenticatedUsers'];\nconst WRITE_ROLES = ['roles/storage.admin', 'roles/storage.objectAdmin', 'roles/storage.objectCreator', 'roles/storage.objectUser', 'roles/storage.legacyBucketWriter', 'roles/storage.legacyBucketOwner', 'roles/storage.legacyObjectOwner'];\nconst EXTENSIONS = ['.sql', '.bak', '.dump', '.env', '.pem', '.key', '.p12', '.pfx', '.tfstate'];\nconst WORDS = ['backup', 'credential', 'secret', 'passport', 'payroll'];\nconst RANK = { medium: 1, high: 2, critical: 3 };\n\nfunction sensitive(name) {\n  let n = name.toLowerCase();\n  if (n.endsWith('.gz')) n = n.slice(0, -3);\n  else if (n.endsWith('.zip')) n = n.slice(0, -4);\n  return EXTENSIONS.some((e) => n.endsWith(e)) || WORDS.some((w) => n.includes(w));\n}\n\n// Who outside the organisation can do what. IAM always counts; ACLs only without uniform access.\nfunction grants(bucket) {\n  const out = [];\n  for (const b of bucket.iam) for (const m of b.members) if (PUBLIC.includes(m)) out.push({ who: m, via: b.role, write: WRITE_ROLES.includes(b.role) });\n  if (!bucket.uniform) {\n    for (const a of bucket.acl) if (PUBLIC.includes(a.entity)) out.push({ who: a.entity, via: `bucket ACL ${a.role}`, write: a.role !== 'READER' });\n    for (const a of bucket.defaultAcl) if (PUBLIC.includes(a.entity)) out.push({ who: a.entity, via: `default object ACL ${a.role}`, write: false });\n  }\n  return out;\n}\n\nmodule.exports = function run({ now, buckets, failedProjects, exceptions, open }) {\n  const today = now.slice(0, 10);\n  const actions = [], state = [], closed = [], unread = [];\n  let allowed = 0, latent = 0, quiet = 0;\n  for (const b of buckets) {\n    if (b.iam === null) { unread.push(b.name); continue; }\n    const found = grants(b);\n    const before = open.find((o) => o.bucket === b.name);\n    const exception = exceptions.find((e) => e.bucket === b.name);\n    // Public access prevention overrides every public grant.\n    const exposed = found.length > 0 && b.pap !== 'enforced';\n    if (found.length && !exposed) latent += 1;\n    const files = (b.objects ?? []).filter(sensitive);\n    let severity = null;\n    if (exposed) {\n      if (found.some((g) => g.write) || files.length) severity = 'critical';\n      else if (exception && exception.expires >= today) allowed += 1;\n      else severity = exception ? 'medium' : 'high';\n    }\n    if (!severity) {\n      if (before) { closed.push(b.name); actions.push({ action: 'resolved', bucket: b.name, title: `${b.name} is no longer an open finding`, detail: '', question: '' }); }\n      continue;\n    }\n    const worse = !before || RANK[severity] > RANK[before.severity];\n    const due = worse || Date.parse(now) - Date.parse(before.lastAlerted) >= 86400000;\n    state.push({ bucket: b.name, severity, lastAlerted: due ? now : before.lastAlerted });\n    if (!due) { quiet += 1; continue; }\n    const title = `${severity.toUpperCase()}: gs://${b.name} is public (${b.project}, owner ${b.owner || 'unlabelled'})`;\n    const detail = [title, `Grants: ${found.map((g) => `${g.who} via ${g.via}`).join('; ')}`,\n      files.length ? `Sensitive names: ${files.slice(0, 5).join(', ')}` : 'No sensitive names in the first 200 objects',\n      b.objects === null ? 'Object names could not be read' : '',\n      b.anonymous ? 'Confirmed: listing works without a credential' : 'Anonymous listing was refused; single objects may still be readable',\n      b.website ? 'The bucket is set up as a website' : '', severity === 'medium' ? `The exception expired on ${exception.expires}: ${exception.reason}` : ''].filter(Boolean).join('\\n');\n    const action = severity === 'critical' ? 'lock' : worse ? 'ticket' : 'remind';\n    actions.push({ action, bucket: b.name, title, detail, question: action === 'lock' ? `${detail}\\n\\nEnforce public access prevention on this bucket now?` : '' });\n  }\n  // A bucket that vanished is closed only when every project could be listed.\n  if (!failedProjects.length) {\n    for (const o of open) {\n      if (!buckets.some((b) => b.name === o.bucket)) { closed.push(o.bucket); actions.push({ action: 'resolved', bucket: o.bucket, title: `${o.bucket} no longer exists; finding closed`, detail: '', question: '' }); }\n    }\n  }\n  const count = (a) => actions.filter((x) => x.action === a).length;\n  const lines = actions.length || unread.length || failedProjects.length\n    ? [`Bucket check of ${buckets.length}: ${count('lock')} critical, ${count('ticket')} new, ${count('remind')} reminders, ${count('resolved')} closed, ${allowed} allowed by exception, ${latent} blocked by prevention, ${quiet} already reported.`] : [];\n  if (unread.length) lines.push(`:warning: IAM policy unreadable, not judged: ${unread.join(', ')}`);\n  if (failedProjects.length) lines.push(`:warning: Projects not listed: ${failedProjects.join(', ')}`);\n  return { actions, state, closed, summary: lines.join('\\n') };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "d8a1f34b-1c87-537b-b3f8-019821296fa8",
+      "name": "Anything to say?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "18101511-ef19-5efd-917a-f0f60137db5c",
+              "leftValue": "={{ $json.summary !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3c462bd9-597c-5bf0-b7a7-8040a598b6bb",
+      "name": "Post summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.summary }}"
+      }
+    },
+    {
+      "id": "0936ed9a-7984-5bb0-9e0c-ffc4a6901485",
+      "name": "One item per action",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3780,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "actions",
+        "options": {}
+      }
+    },
+    {
+      "id": "5da1ee76-6ec6-525e-b867-43990ee1ac7d",
+      "name": "Route by action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        4020,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['lock', 'ticket', 'remind', 'resolved'].indexOf($json.action) }}"
+      }
+    },
+    {
+      "id": "df1a3524-b477-50be-a1cc-f667d471d488",
+      "name": "Ask to block public access",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "message": "={{ $json.question }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 30,
+              "resumeUnit": "minutes"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "c03639cb-8c7c-5e26-97d2-bd7c0875694d",
+      "name": "Block approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5350729d-6bd7-5ee7-9e3a-eeac325d90e2",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "44b4b555-9cd8-5f44-a9ad-d237d7ef9198",
+      "name": "Enforce public access prevention",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://storage.googleapis.com/storage/v1/b/{{ $('One item per action').item.json.bucket }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ iamConfiguration: { publicAccessPrevention: 'enforced' } }) }}"
+      }
+    },
+    {
+      "id": "55f37669-abb8-5ab2-ba9c-b8ade9800ae6",
+      "name": "Confirm blocked",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.iamConfiguration?.publicAccessPrevention === 'enforced' ? 'Public access is now prevented on ' + $('One item per action').item.json.bucket + '. Review who downloaded from it.' : ':warning: ' + $('One item per action').item.json.bucket + ' did not report enforced. Check it by hand.' }}"
+      }
+    },
+    {
+      "id": "25a8ee99-b555-5190-8710-0f56266e5d68",
+      "name": "Warn still exposed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ ':rotating_light: ' + $('One item per action').item.json.bucket + ' is still public. Nobody approved the block.' }}"
+      }
+    },
+    {
+      "id": "9b4fc079-d651-5b82-bcc6-50ef04e14173",
+      "name": "Open exposure ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.title }}",
+        "additionalFields": {
+          "description": "={{ $json.detail }}"
+        }
+      }
+    },
+    {
+      "id": "ac9c1400-622d-56d1-854e-ac27438e9fbd",
+      "name": "Tell channel about ticket",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ 'Ticket opened: ' + $('One item per action').item.json.title }}"
+      }
+    },
+    {
+      "id": "69091202-6d22-5816-9ec5-b284fc951bf1",
+      "name": "Remind owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5340,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ 'Still open: ' + $json.title }}"
+      }
+    },
+    {
+      "id": "6a4a8ab2-714f-55ac-971f-b43d09eddc4f",
+      "name": "Report closed finding",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5340,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.title }}"
+      }
+    },
+    {
+      "id": "e32de331-dc81-57d5-a91a-674e2f69ef19",
+      "name": "Save open findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5880,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (INSERT INTO bucket_findings (bucket, severity, first_seen, last_alerted) SELECT bucket, severity, $2::timestamptz, \"lastAlerted\"::timestamptz FROM jsonb_to_recordset($1::jsonb) AS x(bucket text, severity text, \"lastAlerted\" text) ON CONFLICT (bucket) DO UPDATE SET severity = excluded.severity, last_alerted = excluded.last_alerted RETURNING bucket) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.state), $('Build input').first().json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "5657f016-81ba-55f7-b941-0274d0e18518",
+      "name": "Forget closed findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6120,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH done AS (DELETE FROM bucket_findings WHERE bucket IN (SELECT jsonb_array_elements_text($1::jsonb)) RETURNING bucket) SELECT * FROM done",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Judge exposure').first().json.closed)] }}"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every six hours": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read exceptions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read open findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read exceptions": {
+      "main": [
+        [
+          {
+            "node": "Wait for memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open findings": {
+      "main": [
+        [
+          {
+            "node": "Wait for memory",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for memory": {
+      "main": [
+        [
+          {
+            "node": "Project list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Project list": {
+      "main": [
+        [
+          {
+            "node": "One item per project",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per project": {
+      "main": [
+        [
+          {
+            "node": "List buckets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List buckets": {
+      "main": [
+        [
+          {
+            "node": "Collect buckets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect buckets": {
+      "main": [
+        [
+          {
+            "node": "Any buckets?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any buckets?": {
+      "main": [
+        [
+          {
+            "node": "One item per bucket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per bucket": {
+      "main": [
+        [
+          {
+            "node": "Read IAM policy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read IAM policy": {
+      "main": [
+        [
+          {
+            "node": "Sample object names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sample object names": {
+      "main": [
+        [
+          {
+            "node": "Try it anonymously",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try it anonymously": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge exposure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge exposure": {
+      "main": [
+        [
+          {
+            "node": "Anything to say?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per action",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save open findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to say?": {
+      "main": [
+        [
+          {
+            "node": "Post summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per action": {
+      "main": [
+        [
+          {
+            "node": "Route by action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by action": {
+      "main": [
+        [
+          {
+            "node": "Ask to block public access",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open exposure ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Remind owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report closed finding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to block public access": {
+      "main": [
+        [
+          {
+            "node": "Block approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Block approved?": {
+      "main": [
+        [
+          {
+            "node": "Enforce public access prevention",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warn still exposed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enforce public access prevention": {
+      "main": [
+        [
+          {
+            "node": "Confirm blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open exposure ticket": {
+      "main": [
+        [
+          {
+            "node": "Tell channel about ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save open findings": {
+      "main": [
+        [
+          {
+            "node": "Forget closed findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every six hours": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read exceptions": [
+      {
+        "json": {
+          "bucket": "example-site",
+          "expires": "2026-12-31",
+          "reason": "Public website"
+        }
+      }
+    ],
+    "Read open findings": [
+      {
+        "json": {
+          "open": [
+            {
+              "bucket": "example-old",
+              "severity": "high",
+              "lastAlerted": "2026-01-05T00:00:00Z"
+            }
+          ]
+        }
+      }
+    ],
+    "List buckets": [
+      {
+        "json": {
+          "items": [
+            {
+              "name": "example-site",
+              "labels": {
+                "owner": "web"
+              },
+              "iamConfiguration": {
+                "publicAccessPrevention": "inherited",
+                "uniformBucketLevelAccess": {
+                  "enabled": true
+                }
+              },
+              "acl": [],
+              "defaultObjectAcl": [],
+              "website": {
+                "mainPageSuffix": "index.html"
+              }
+            },
+            {
+              "name": "example-exports",
+              "labels": {
+                "owner": ""
+              },
+              "iamConfiguration": {
+                "publicAccessPrevention": "inherited",
+                "uniformBucketLevelAccess": {
+                  "enabled": true
+                }
+              },
+              "acl": [],
+              "defaultObjectAcl": []
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "items": [
+            {
+              "name": "example-dumps",
+              "labels": {
+                "owner": "data"
+              },
+              "iamConfiguration": {
+                "publicAccessPrevention": "inherited",
+                "uniformBucketLevelAccess": {
+                  "enabled": true
+                }
+              },
+              "acl": [],
+              "defaultObjectAcl": []
+            },
+            {
+              "name": "example-old",
+              "labels": {
+                "owner": "web"
+              },
+              "iamConfiguration": {
+                "publicAccessPrevention": "inherited",
+                "uniformBucketLevelAccess": {
+                  "enabled": true
+                }
+              },
+              "acl": [],
+              "defaultObjectAcl": []
+            }
+          ]
+        }
+      }
+    ],
+    "Read IAM policy": [
+      {
+        "json": {
+          "bindings": [
+            {
+              "role": "roles/storage.objectViewer",
+              "members": [
+                "allUsers"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "bindings": [
+            {
+              "role": "roles/storage.objectViewer",
+              "members": [
+                "allUsers"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "bindings": [
+            {
+              "role": "roles/storage.objectViewer",
+              "members": [
+                "allUsers"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "bindings": [
+            {
+              "role": "roles/storage.admin",
+              "members": [
+                "projectOwner:example-prod"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "Sample object names": [
+      {
+        "json": {
+          "items": [
+            {
+              "name": "index.html"
+            },
+            {
+              "name": "app.js"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "items": [
+            {
+              "name": "report.pdf"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "items": [
+            {
+              "name": "2026/db.sql.gz"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "items": [
+            {
+              "name": "a.txt"
+            }
+          ]
+        }
+      }
+    ],
+    "Try it anonymously": [
+      {
+        "json": {
+          "items": [
+            {
+              "name": "index.html"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "items": [
+            {
+              "name": "report.pdf"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "items": [
+            {
+              "name": "2026/db.sql.gz"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "error": "401"
+        }
+      }
+    ],
+    "Post summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to block public access": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Enforce public access prevention": [
+      {
+        "json": {
+          "name": "example-dumps",
+          "iamConfiguration": {
+            "publicAccessPrevention": "enforced"
+          }
+        }
+      }
+    ],
+    "Confirm blocked": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Warn still exposed": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open exposure ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell channel about ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remind owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report closed finding": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save open findings": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Forget closed findings": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

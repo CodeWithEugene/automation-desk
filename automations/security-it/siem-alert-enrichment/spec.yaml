@@ -1,0 +1,58 @@
+title: SIEM alert enrichment and triage
+summary: Adds asset, identity, history and reputation context to each SIEM alert, scores it, and routes it to a page, a ticket, a review queue or a logged close.
+effort: M
+tags: [siem, soc, threat-intelligence, incident-response]
+problem: >
+  A SIEM alert arrives with a rule name and an address. The analyst opens four tabs to learn whether the
+  address is known bad, whether the host matters, whether the account is an administrator and whether this
+  already happened today. Most of that is the same lookup every time.
+who: [SOC analysts, IT security teams without a 24/7 SOC, Managed service providers]
+bottlenecks:
+  - {before: "The analyst looks up each address by hand", after: "VirusTotal and AbuseIPDB answers arrive with the alert"}
+  - {before: "Every alert looks equally urgent", after: "A score with written reasons decides between page, ticket, queue and close"}
+  - {before: "Blocking an address waits for someone with console access", after: "An analyst approves the block in Slack and it is placed at once"}
+trigger: {type: webhook, detail: "The SIEM posts one alert as JSON with id, rule (id, title, level), host, user and srcip."}
+inputs:
+  - {name: alert, type: object, source: SIEM, required: true, notes: "Level is informational, low, medium, high or critical"}
+  - {name: asset and identity, type: object, source: Postgres, required: false, notes: "Criticality crown, high or other; privileged flag"}
+  - {name: history, type: "{sameSource, hostRules}", source: Postgres, required: true, notes: Counts over 24 hours}
+  - {name: vt and abuse, type: object, source: "VirusTotal and AbuseIPDB", required: false, notes: Public addresses only}
+outputs:
+  - {name: priority, type: "p1, p2, p3 or closed", destination: Routing}
+  - {name: evidence, type: text, destination: "Jira and Slack"}
+  - {name: block, type: object, destination: Cloudflare IP access rules, notes: Only after approval}
+steps:
+  - {name: Receive and normalise, kind: trigger, detail: "Checks the fields and marks private addresses.", make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Drop repeats, kind: decision, detail: "Inserts the alert id; a second copy stops here.", make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Add context, kind: fetch, detail: "Asset, identity, 24 hour history, allowlist and reputation.", make: "PostgreSQL and HTTP", zapier: "PostgreSQL and Webhooks"}
+  - {name: Score, kind: logic, detail: Fixed points with a written reason for each., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route, kind: action, detail: "Page, ticket, review queue or closed log.", make: "PagerDuty, Jira, Slack, Google Sheets", zapier: "PagerDuty, Jira, Slack, Google Sheets"}
+  - {name: Approve a block, kind: human, detail: An analyst has 30 minutes to approve., make: Slack, zapier: Slack}
+  - {name: Block, kind: action, detail: Creates a Cloudflare IP access rule and reports whether it worked., make: HTTP, zapier: Webhooks by Zapier}
+decision_rules:
+  - "Base score by level: informational 0, low 10, medium 30, high 50, critical 70."
+  - "Malicious source (AbuseIPDB 75 or more, or 5 engines) +25. Some reports (25 or more, or 1 engine) +10."
+  - "Crown asset +20, high +10, unknown host +5, privileged account +15."
+  - "5 or more other alerts from the source in 24 hours +10. 3 or more rules on the host +10."
+  - "80 is p1, 55 is p2, 30 is p3, below is closed. An alert that could not be checked is never closed."
+  - "Allowlisted sources are closed unless the rule is critical."
+  - "A block is offered only for a p1 with a malicious source that neither your allowlist nor AbuseIPDB whitelists."
+failure_modes:
+  - {what: A reputation service is down or rate limited, handling: "The alert is scored without it, says so, and is never closed"}
+  - {what: "The same alert is sent twice", handling: The second copy is answered as duplicate}
+  - {what: The run fails after the alert was claimed, handling: "The row stays without a priority. Query siem_alerts for empty priority and resend with a new id"}
+  - {what: Nobody answers the block question, handling: No block is placed and the channel is told}
+idempotency: The alert id is inserted first with ON CONFLICT DO NOTHING. PagerDuty also receives a dedup key per host and rule.
+security: "Private addresses are never sent to VirusTotal or AbuseIPDB. API keys stay in credentials. Blocking needs a person."
+limits: "The points are a starting policy, not a measured model. Tune them on your own closed alerts. Map your SIEM's fields to the input shape; only source addresses are enriched, not files or domains. Wazuh alerts do not arrive in this shape: rule.level is a number from 0 to 15, the title is rule.description, the host is agent.name, and the address and user are under data (srcip, srcuser, dstuser). Convert them before the webhook and choose which numbers count as which level."
+metrics: [Median minutes from alert to first action, Share of alerts closed automatically, Closed alerts later found to be real, Approved and declined blocks]
+setup:
+  - "Create tables siem_alerts(alert_id text primary key, received_at timestamptz, host text, srcip text, rule_id text, priority text, score int), assets(hostname text primary key, criticality text, owner text), identities(username text primary key, privileged bool) and siem_allowlist(ip text, expires_at timestamptz)."
+  - "Add Queue and Closed tabs with columns alertId, priority, score, summary, reasons, loggedAt."
+  - "Add header credentials for VirusTotal (x-apikey), AbuseIPDB (Key) and Cloudflare (Authorization), and a custom credential that adds the PagerDuty routing_key."
+  - Point your SIEM at the webhook and mount a header secret.
+sources:
+  - {title: "n8n template: SIEM alert enrichment with MITRE ATT&CK", url: "https://n8n.io/workflows/2840", note: "A common approach: AI context added to a ticket, without scoring or containment"}
+  - {title: "VirusTotal IP address object", url: "https://docs.virustotal.com/reference/ip-object", note: last_analysis_stats fields}
+  - {title: "AbuseIPDB API v2", url: "https://docs.abuseipdb.com/", note: check endpoint and confidence score}
+  - {title: "Cloudflare API: create an IP access rule", url: "https://developers.cloudflare.com/api/resources/firewall/subresources/access_rules/methods/create/", note: Request body for a block}

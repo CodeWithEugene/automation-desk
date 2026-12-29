@@ -1,0 +1,75 @@
+title: Idle cloud resource finder with snapshot-first cleanup
+summary: Scans a Google Cloud project each week for unattached disks, unused static IPs and idle VMs, waits out a grace period, asks before removing anything, and snapshots every disk before deleting it.
+effort: M
+tags: [gcp, cloud-cost, cleanup, finops]
+problem: >
+  Disks and static IPs outlive the machines they were made for, and keep billing.
+  Listing them is easy. Removing them is the hard part: nobody knows whether a disk still matters, a released IP may
+  still be in DNS, a disk may be reattached while someone is reading the report, and Kubernetes owns some of them.
+  So the list is read, argued about and left alone.
+who: [Platform and DevOps teams, FinOps leads, Small companies with one shared cloud project]
+bottlenecks:
+  - {before: Someone runs a list command now and then and pastes it into chat, after: A weekly scan reports only what is new and remembers what it already said}
+  - {before: Nobody dares delete a disk, after: "Each disk is snapshotted, the snapshot is checked, and only then is the disk deleted"}
+  - {before: A released IP turns out to be in DNS, after: Addresses that a DNS record points to are never released}
+  - {before: The list is stale by the time it is approved, after: Each resource is read again after approval and skipped if it changed}
+trigger: {type: schedule, detail: Every Monday morning.}
+inputs:
+  - {name: disks, type: "array of {key, sizeGb, type, users, createdAt, lastDetachAt, labels}", source: Compute Engine aggregated disk list, required: true}
+  - {name: addresses, type: "array of {key, address, status, addressType, createdAt}", source: Compute Engine aggregated address list, required: true}
+  - {name: vms, type: "array of {key, status, lastStopAt, diskKeys, cpuPeaks}", source: "Compute Engine and Cloud Monitoring", required: true}
+  - {name: dns, type: "array of {ip, name}", source: One Cloud DNS managed zone, required: false, notes: "If it cannot be read, no address is released"}
+  - {name: prices, type: "map of disk type or 'address' to monthly USD", source: Google Sheet, required: false, notes: "Per GB for disks. A missing price is shown as not estimated"}
+  - {name: ledger, type: "array of {resource, status, at}", source: Google Sheet, required: true, notes: "What earlier runs reported, removed or were told to keep"}
+outputs:
+  - {name: findings, type: array, destination: "Slack, ledger and Jira", notes: Resources reported for the first time}
+  - {name: remove, type: array, destination: Approver, notes: "Resources past the grace period, most expensive first"}
+  - {name: status, type: "ok or partial", destination: Slack, notes: A partial scan removes nothing}
+steps:
+  - {name: Weekly schedule, kind: trigger, detail: Starts the scan., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Take inventory, kind: fetch, detail: "Lists disks, addresses, VMs, DNS records and daily CPU peaks, and reads the price list and ledger.", make: "HTTP, Google Sheets", zapier: "Webhooks by Zapier, Google Sheets"}
+  - {name: Judge resources, kind: logic, detail: Applies the idle rules and the grace period., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report new findings, kind: action, detail: Posts them with owner and cost and records them. Idle VMs get one ticket., make: "Slack, Jira", zapier: "Slack, Jira"}
+  - {name: Ask for approval, kind: human, detail: Lists what would be removed. A refusal is remembered for 90 days., make: Slack, zapier: Slack}
+  - {name: Check again, kind: decision, detail: Reads each approved resource again and drops any that changed., make: HTTP and Filter, zapier: Webhooks and Filter}
+  - {name: Snapshot and verify, kind: action, detail: Snapshots each disk and waits until the snapshot is ready and belongs to that disk., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Remove and record, kind: action, detail: "Deletes verified disks, releases free addresses and writes both to the ledger.", make: "HTTP, Google Sheets", zapier: "Webhooks by Zapier, Google Sheets"}
+decision_rules:
+  - A disk is a candidate when it is READY, has no users and has been unattached for at least 15 days. That is the window Google's idle recommender uses.
+  - A static IP is a candidate when it is external, RESERVED, has no users and was created at least 15 days ago.
+  - A keep-until label dated today or later protects any resource.
+  - Disks named pvc- or gke-, or described as made by Kubernetes, are reported and never removed.
+  - An address that a DNS record points to, or that could not be checked against DNS, is never released.
+  - A resource is offered for removal only when it was first reported at least 7 days ago. A report from before the disk was last detached does not count.
+  - A refusal keeps a resource off the list for 90 days.
+  - A VM stopped for 30 days or more, or with every daily CPU peak under 5% over at least 14 days, is reported once in 90 days and never touched.
+  - If any location or page was not read, nothing is removed in that run.
+  - At most 20 removals are asked for in one run, the most expensive first.
+failure_modes:
+  - {what: A disk is attached again between the report and the approval, handling: It is read again after approval and skipped if it has users or a new detach time}
+  - {what: The snapshot is slow or fails, handling: The disk is kept and the channel is told. A later run finds the same snapshot name and deletes once it is ready}
+  - {what: The DNS zone cannot be read, handling: Addresses are reported but none is released}
+  - {what: Nobody answers the approval message, handling: Nothing is removed. Set a time limit on the Slack node so the run does not wait for ever}
+  - {what: A delete call fails, handling: The run stops with an error and the resource stays listed for the next run}
+idempotency: The ledger holds what was reported, declined and removed, so a second run in the same week reports nothing twice. Snapshot names come from the disk ID and detach date.
+security: The service account needs read access to Compute, Monitoring and one DNS zone, plus permission to create snapshots, delete disks and delete addresses. Give the delete permissions to this account only, and keep the approval channel private.
+limits: >
+  One project and one DNS zone. It reads one page of each list and removes nothing if there are more.
+  DNS records at other providers and IPs written into firewall allow lists are not seen. The API gives no detach date
+  for an address, so its age is counted from creation. Low CPU does not prove a VM is idle. Snapshots cost money and are
+  never cleaned up here. Delete calls start an operation that is not polled; a resource that survives is offered again.
+metrics: [Monthly cost removed, Days from first report to removal, Share of findings declined, Disks restored from a snapshot]
+setup:
+  - "Create a Google Sheet with two tabs. Prices: key, monthlyUsd (disk type per GB, and one row named address). Ledger: resource, kind, name, status, monthlyUsd, at."
+  - Copy the prices for your region from Google's price list. Without them, costs show as not estimated.
+  - "Create a service account with the permissions under Security. In n8n, add it as a Google Service Account credential, turn on Set up for use in HTTP Request node, and enter the scopes https://www.googleapis.com/auth/compute, https://www.googleapis.com/auth/monitoring.read and https://www.googleapis.com/auth/ndev.clouddns.readonly. Then connect Sheets, Slack and Jira."
+  - "Set the project ID, sheet ID, DNS zone name, Slack channel and Jira project in Settings."
+  - Run it for two weeks and add keep-until labels before approving anything. The label value is a date such as 2027-03-31.
+sources:
+  - {title: "Google Cloud: view and apply idle resources recommendations", url: "https://docs.cloud.google.com/compute/docs/viewing-and-applying-idle-resources-recommendations", note: "The 15-day window for disks and addresses, and the built-in alternative"}
+  - {title: "DEV: orphaned disks left behind by deleted VMs", url: "https://dev.to/suhas_mallesh/your-deleted-vms-in-gcp-left-behind-500gb-of-orphaned-disks-theyre-still-on-your-bill-5875", note: "How teams do it today: list, report to Slack, review, snapshot or delete"}
+  - {title: "Compute Engine disks.aggregatedList", url: "https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks/aggregatedList", note: "Users, detach time and unreachable locations"}
+  - {title: "Compute Engine addresses.aggregatedList", url: "https://docs.cloud.google.com/compute/docs/reference/rest/v1/addresses/aggregatedList", note: Status and address type}
+  - {title: "Compute Engine disks.createSnapshot", url: "https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks/createSnapshot", note: Snapshot before delete}
+  - {title: "Cloud DNS resourceRecordSets.list", url: "https://docs.cloud.google.com/dns/docs/reference/rest/v1/resourceRecordSets/list", note: Records that may still point to an address}
+  - {title: "Cloud Monitoring timeSeries.list", url: "https://docs.cloud.google.com/monitoring/api/ref_v3/rest/v3/projects.timeSeries/list", note: Daily CPU peaks}

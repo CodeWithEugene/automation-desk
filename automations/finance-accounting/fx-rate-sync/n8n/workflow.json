@@ -221,7 +221,8 @@
         "query": "SELECT DISTINCT ON (currency) currency, as_of::text AS as_of, rate::float8 AS rate FROM fx_rates ORDER BY currency, as_of DESC",
         "options": {}
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "1f64aa05-a904-54a8-bcfa-f410814b161c",
@@ -237,7 +238,8 @@
         "query": "SELECT DISTINCT ON (currency) currency, published_on::text AS published_on, decision FROM fx_reviews ORDER BY currency, published_on DESC",
         "options": {}
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "437da27a-08a6-5350-9e76-30c467299740",
@@ -310,7 +312,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, 0, $2) RETURNING id",
+        "query": "WITH done AS (INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, 0, $2) RETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.now, $json.reason] }}"
         }
@@ -681,7 +683,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fx_rates (currency, as_of, rate, published_on, provider)\nSELECT currency, \"asOf\", rate, \"publishedOn\", provider FROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"asOf\" date, rate numeric, \"publishedOn\" date, provider text)\nON CONFLICT (currency, as_of) DO UPDATE SET rate = EXCLUDED.rate, published_on = EXCLUDED.published_on, provider = EXCLUDED.provider\nRETURNING currency",
+        "query": "WITH done AS (INSERT INTO fx_rates (currency, as_of, rate, published_on, provider)\nSELECT currency, \"asOf\", rate, \"publishedOn\", provider FROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"asOf\" date, rate numeric, \"publishedOn\" date, provider text)\nON CONFLICT (currency, as_of) DO UPDATE SET rate = EXCLUDED.rate, published_on = EXCLUDED.published_on, provider = EXCLUDED.provider\nRETURNING currency) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.rows] }}"
         }
@@ -719,7 +721,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, $2, $3) RETURNING id",
+        "query": "WITH done AS (INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, $2, $3) RETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Build input').first().json.now, $json.count, 'Rates written'] }}"
         }
@@ -820,7 +822,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fx_reviews (currency, published_on, rate, reasons, decision)\nSELECT currency, \"publishedOn\", rate, reasons, 'asked' FROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"publishedOn\" date, rate numeric, reasons text)\nON CONFLICT (currency, published_on) DO NOTHING RETURNING currency",
+        "query": "WITH done AS (INSERT INTO fx_reviews (currency, published_on, rate, reasons, decision)\nSELECT currency, \"publishedOn\", rate, reasons, 'asked' FROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"publishedOn\" date, rate numeric, reasons text)\nON CONFLICT (currency, published_on) DO NOTHING RETURNING currency) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.review)] }}"
         }
@@ -851,7 +853,8 @@
             "approvalType": "double"
           }
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "0e67464c-8292-5aa5-8f18-adee49aa4b7c",
@@ -864,7 +867,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE fx_reviews f SET decision = $2, decided_at = now()\nFROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"publishedOn\" date)\nWHERE f.currency = r.currency AND f.published_on = r.\"publishedOn\" RETURNING f.currency",
+        "query": "WITH done AS (UPDATE fx_reviews f SET decision = $2, decided_at = now()\nFROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"publishedOn\" date)\nWHERE f.currency = r.currency AND f.published_on = r.\"publishedOn\" RETURNING f.currency) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($('Check every rate').first().json.review), $json.data?.approved === true ? 'approved' : 'rejected'] }}"
         }
@@ -883,7 +886,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fx_problems (currency, day, problem)\nSELECT currency, $2::date, problem FROM jsonb_to_recordset($1::jsonb) AS r(currency text, problem text)\nON CONFLICT (currency, day) DO NOTHING RETURNING currency",
+        "query": "WITH done AS (INSERT INTO fx_problems (currency, day, problem)\nSELECT currency, $2::date, problem FROM jsonb_to_recordset($1::jsonb) AS r(currency text, problem text)\nON CONFLICT (currency, day) DO NOTHING RETURNING currency) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.blocked), $('Build input').first().json.today] }}"
         }
@@ -954,7 +957,8 @@
           "value": "={{ $('Settings').first().json.financeChannel }}"
         },
         "text": "=:warning: {{ $('Check every rate').first().json.blockedText }}"
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "23713265-7366-521f-b3db-b5a470caaffa",

@@ -1,0 +1,69 @@
+title: WhatsApp order status answers with a safe handover
+summary: Answers "where is my order" on WhatsApp from Shopify, only to the phone on the order, and hands late parcels and everything else to a person with a ticket.
+effort: M
+tags: [whatsapp, shopify, zendesk, order-status, ecommerce]
+problem: >
+  Customers ask where their parcel is on WhatsApp, often outside working hours. Agents look up the order and paste
+  a tracking link. Simple bots answer anybody who types an order number, repeat themselves when Meta redelivers a
+  webhook, and keep saying "on its way" about a parcel that stopped moving.
+who: [Small and mid-size online shops, Support teams with a WhatsApp number]
+bottlenecks:
+  - {before: An agent looks up each order by hand, after: The reply is built from the order and its fulfilments in seconds}
+  - {before: A bot reveals an order to whoever knows the number, after: An order is shown only when its phone matches the sender}
+  - {before: Late parcels are reported as on their way, after: An expired estimate or a silent parcel opens a ticket}
+  - {before: Redelivered webhooks send the same answer twice, after: Each message ID is handled once}
+trigger: {type: webhook, detail: The WhatsApp Cloud API messages webhook.}
+inputs:
+  - {name: message, type: "{id, from, type, text, at}", source: WhatsApp webhook, required: true}
+  - {name: history, type: "array of {from, at, outcome}", source: Messages tab, required: true, notes: Used for the hourly limit}
+  - {name: orders, type: "array of {name, createdAt, cancelledAt, phones, shipments}", source: Shopify Admin GraphQL, required: true}
+  - {name: settings, type: object, source: Settings, required: true}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: action, type: "reply, ask, handoff, optout or quiet", destination: Log}
+  - {name: channel, type: "text, template or none", destination: WhatsApp}
+  - {name: reply, type: text, destination: Customer}
+  - {name: escalate, type: boolean, destination: "Zendesk and Slack"}
+steps:
+  - {name: Receive the message, kind: trigger, detail: Answers Meta at once. A failed delivery receipt warns the team., make: WhatsApp webhook, zapier: Catch Hook}
+  - {name: Drop repeats, kind: decision, detail: A message ID already in the log ends the run., make: Google Sheets and Filter, zapier: Google Sheets and Filter}
+  - {name: Find orders, kind: fetch, detail: "One Shopify query, by the number in the text and by the sender's phone.", make: Shopify, zapier: Shopify}
+  - {name: Choose the answer, kind: logic, detail: "Checks ownership, delivery state, the reply window and the hourly limit.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Reply, kind: action, detail: "Free text inside 24 hours, an approved template after it.", make: WhatsApp Business Cloud, zapier: WhatsApp Business}
+  - {name: Hand over, kind: human, detail: Opens a ticket with what the customer wrote and what was answered., make: "Zendesk, Slack", zapier: "Zendesk, Slack"}
+  - {name: Record, kind: store, detail: "Logs the message, and the opt-out when asked.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "A message that is only STOP or UNSUBSCRIBE is recorded as an opt-out."
+  - "Five replies to one number within an hour is the limit. Later messages get no answer."
+  - "Anything but text, and words such as refund, cancel, address, damaged or missing, go to a person."
+  - "A message with no order number and no status word goes to a person."
+  - "An order is shown only if the last 9 digits of its phone equal the sender's. A wrong number and someone else's order get the same answer."
+  - "Without a number: one open order is used; several are listed for the customer to choose; with none open the newest is used."
+  - "Cancelled and delivered orders are reported as such."
+  - "Not shipped after 3 days goes to a person."
+  - "A parcel more than 24 hours past its estimate, or over 4 days in transit with no estimate, goes to a person."
+  - "After 24 hours only a status can be sent, as a template. A question that cannot be sent goes to a person."
+failure_modes:
+  - {what: Meta redelivers a webhook, handling: The logged message ID ends the run}
+  - {what: Shopify or WhatsApp is unreachable, handling: "The run fails before the message is logged. Meta does not resend once it has had a 200, so watch failed executions"}
+  - {what: Two copies arrive within the same second, handling: "Both can pass the log check. Use a database with a unique key if that matters"}
+  - {what: The customer writes in another language, handling: The status words are English. Unmatched messages go to a person}
+idempotency: The message ID is logged after the reply. A repeat delivery stops before any lookup or message.
+security: >
+  Verify Meta's X-Hub-Signature-256 header in a proxy in front of the webhook; this workflow does not. Without that
+  check anyone who finds the URL can send a forged message with another customer's number. Customer text is never
+  used as anything but search terms (digits only) and ticket text.
+limits: English keywords only. Phone matching by 9 digits can collide across countries. Shopify protected customer data access is needed for phones and tracking.
+metrics: [Share of messages answered without a ticket, Handovers for late parcels, Time to first answer]
+setup:
+  - "Create a Google Sheet with tabs Messages (messageId, from, at, outcome, order, reason) and OptOuts (from, at)."
+  - "Create and get approval for a utility template named order_status_update with two body variables."
+  - Point the Meta app's messages webhook at the workflow, behind a proxy that checks the signature.
+  - Set the phone number ID, shop URL, Zendesk URL and Slack channel in Settings.
+sources:
+  - {title: "WhatsApp Cloud API: send messages", url: "https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-messages", note: "Endpoint and the 24 hour customer service window"}
+  - {title: WhatsApp template overview, url: "https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview", note: Template send payload}
+  - {title: WhatsApp webhook payload examples, url: "https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/payload-examples", note: Inbound message fields}
+  - {title: Meta webhooks getting started, url: "https://developers.facebook.com/docs/graph-api/webhooks/getting-started", note: "Signature header, retries and duplicates"}
+  - {title: Shopify Fulfillment object, url: "https://shopify.dev/docs/api/admin-graphql/latest/objects/Fulfillment", note: "Estimate, transit and delivery times"}
+  - {title: "n8n template: AI-powered WhatsApp support for Shopify", url: "https://n8n.io/workflows/8323", note: An agent-style approach to the same questions}

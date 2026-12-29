@@ -1,0 +1,198 @@
+nodes:
+  - name: Every morning
+    section: 1. Read the sources
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 6 * * *"}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, oktaUrl: "https://example.okta.com", domain: example.com, leadDays: 7, itChannel: "#it-onboarding", jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Read joiners
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Joiners}
+  - name: Read role matrix
+    type: googleSheets
+    after: Settings
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Roles}
+  - name: Read provisioning log
+    type: googleSheets
+    after: Settings
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Provisioning}
+  - name: Wait for the sheets
+    type: merge
+    after: [Read joiners, Read role matrix, Read provisioning log]
+    params: {}
+
+  - name: Shortlist due joiners
+    section: 2. Look for existing accounts
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const settings = $('Settings').first().json;
+      const str = (v) => String(v ?? '').trim();
+      const joiners = $('Read joiners').all().map((i) => i.json).filter((j) => str(j.employeeId)).map((j) => Object.fromEntries(['employeeId', 'firstName', 'lastName', 'personalEmail', 'department', 'title', 'managerEmail', 'startDate', 'type', 'endDate'].map((k) => [k, str(j[k])])));
+      const log = $('Read provisioning log').all().map((i) => i.json).filter((r) => str(r.employeeId)).map((r) => ({ employeeId: str(r.employeeId), login: str(r.login), status: str(r.status), reason: str(r.reason) }));
+      const horizon = new Date(Date.parse(now.slice(0, 10)) + settings.leadDays * 86400000).toISOString().slice(0, 10);
+      const due = joiners.filter((j) => !log.some((r) => r.employeeId === j.employeeId && r.status === 'activated') && !(/^\d{4}-\d{2}-\d{2}$/.test(j.startDate) && j.startDate > horizon));
+      // One search finds old accounts, taken logins and the managers.
+      const clean = (v) => v.toLowerCase().replace(/["\\]/g, '');
+      const table = { a: 'àáâãäåāăą', c: 'çćč', d: 'đď', e: 'èéêëēėęě', g: 'ğ', i: 'ìíîïīįı', l: 'ł', n: 'ñńň', o: 'òóôõöøōő', r: 'ř', s: 'šśş', t: 'ťţ', u: 'ùúûüūůűų', y: 'ýÿ', z: 'žźż' };
+      const slug = (v) => [...v.toLowerCase()].map((ch) => Object.keys(table).find((k) => table[k].includes(ch)) ?? ({ ß: 'ss', æ: 'ae', œ: 'oe' })[ch] ?? ch).join('').replace(/[ '’.]/g, '');
+      const terms = due.flatMap((j) => [`profile.employeeNumber eq "${clean(j.employeeId).toUpperCase()}"`, `profile.login sw "${clean(`${slug(j.firstName)}.${slug(j.lastName)}`)}"`, `profile.login eq "${clean(j.managerEmail)}"`]);
+      return [{ json: { now, due, log, search: [...new Set(terms)].join(' or ') } }];
+  - {name: "Anyone due?", type: if, when: "$json.due.length > 0"}
+  - name: Search Okta
+    type: httpRequest
+    after: "Anyone due?:true"
+    always: true
+    params:
+      url: "={{ $('Settings').first().json.oktaUrl }}/api/v1/users"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: search, value: "={{ $json.search }}"}
+          - {name: limit, value: "200"}
+  - name: Build input
+    type: code
+    code: |
+      const s = $('Shortlist due joiners').first().json;
+      const settings = $('Settings').first().json;
+      const str = (v) => String(v ?? '').trim();
+      return [{ json: {
+        now: s.now, joiners: s.due, log: s.log,
+        roles: $('Read role matrix').all().map((i) => i.json).filter((r) => str(r.department)).map((r) => ({ department: str(r.department), title: str(r.title), groups: str(r.groups), privileged: str(r.privileged).toLowerCase() === 'yes' })),
+        accounts: $input.all().map((i) => i.json).filter((u) => u.id).map((u) => ({ id: u.id, status: u.status, login: str(u.profile?.login).toLowerCase(), employeeNumber: str(u.profile?.employeeNumber) })),
+        settings: { oktaUrl: settings.oktaUrl, domain: settings.domain, leadDays: settings.leadDays },
+      } }];
+
+  - {name: Plan each joiner, section: 3. Decide, type: logic}
+  - name: "Anything to report?"
+    type: if
+    when: "$json.summary !== ''"
+  - name: Post morning summary
+    type: slack
+    after: "Anything to report?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.itChannel }}"}, text: "={{ $json.summary }}"}
+  - name: One item per joiner
+    type: splitOut
+    after: Plan each joiner
+    params: {fieldToSplitOut: plans, options: {}}
+  - name: Route by action
+    type: switch
+    route: "['create', 'approve', 'activate', 'block'].indexOf($json.action)"
+    outputs: 4
+
+  - name: Create account
+    section: 4. Create
+    type: httpRequest
+    after: "Route by action:0"
+    note: Staged until the start date
+    params:
+      method: POST
+      url: "={{ $json.url }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.body) }}"
+  - name: Record account
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Provisioning}
+      columns: {mappingMode: defineBelow, value: {employeeId: "={{ $('One item per joiner').item.json.employeeId }}", login: "={{ $('One item per joiner').item.json.login }}", status: "={{ $('One item per joiner').item.json.status }}", oktaId: "={{ $json.id }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Tell manager
+    type: gmail
+    after: Create account
+    params: {sendTo: "={{ $('One item per joiner').item.json.manager }}", subject: "={{ $('One item per joiner').item.json.subject }}", emailType: text, message: "={{ $('One item per joiner').item.json.text }}"}
+  - name: Ask IT to approve
+    section: 5. Privileged roles need approval
+    type: slack
+    after: "Route by action:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.itChannel }}"}
+      message: "={{ $json.question }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Create privileged account
+    type: httpRequest
+    after: "Approved?:true"
+    params:
+      method: POST
+      url: "={{ $('One item per joiner').item.json.url }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($('One item per joiner').item.json.body) }}"
+  - name: Record privileged account
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Provisioning}
+      columns: {mappingMode: defineBelow, value: {employeeId: "={{ $('One item per joiner').item.json.employeeId }}", login: "={{ $('One item per joiner').item.json.login }}", status: "={{ $('One item per joiner').item.json.status }}", oktaId: "={{ $json.id }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Tell privileged manager
+    type: gmail
+    after: Create privileged account
+    params: {sendTo: "={{ $('One item per joiner').item.json.manager }}", subject: "={{ $('One item per joiner').item.json.subject }}", emailType: text, message: "={{ $('One item per joiner').item.json.text }}"}
+  - name: Record refusal
+    type: googleSheets
+    after: "Approved?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Provisioning}
+      columns: {mappingMode: defineBelow, value: {employeeId: "={{ $('One item per joiner').item.json.employeeId }}", login: "={{ $('One item per joiner').item.json.login }}", status: declined, reason: Privileged access not approved, at: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - name: Activate account
+    section: 6. Start day
+    type: httpRequest
+    after: "Route by action:2"
+    params:
+      method: POST
+      url: "={{ $json.url }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Record activation
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Provisioning}
+      columns: {mappingMode: defineBelow, value: {employeeId: "={{ $('One item per joiner').item.json.employeeId }}", login: "={{ $('One item per joiner').item.json.login }}", status: activated, at: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Tell manager it is live
+    type: gmail
+    after: Activate account
+    params: {sendTo: "={{ $('One item per joiner').item.json.manager }}", subject: "={{ $('One item per joiner').item.json.subject }}", emailType: text, message: "={{ $('One item per joiner').item.json.text }}"}
+  - name: Open HR ticket
+    section: 7. Blocked joiners
+    type: jira
+    after: "Route by action:3"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.subject }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - name: Record block
+    type: googleSheets
+    after: "Route by action:3"
+    note: Stops a second ticket for the same reason
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Provisioning}
+      columns: {mappingMode: defineBelow, value: {employeeId: "={{ $json.employeeId }}", login: "={{ $json.login }}", status: blocked, reason: "={{ $json.reason }}", at: "={{ $('Build input').first().json.now }}"}, schema: []}

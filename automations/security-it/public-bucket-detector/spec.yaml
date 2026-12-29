@@ -1,0 +1,56 @@
+title: Public Cloud Storage bucket detector
+summary: Every six hours finds Cloud Storage buckets that outsiders can reach, rates them by what is at risk, asks before blocking the critical ones, and tracks the rest until closed.
+effort: M
+tags: [cloud-security, google-cloud, storage, data-exposure]
+problem: >
+  A bucket is opened to the internet for a quick share and never closed. Listing public buckets is easy;
+  the hard part is knowing which are meant to be public, which hold data, whether a grant is actually in force,
+  and not raising the same alarm every run.
+who: [Cloud and platform engineers, Security teams]
+bottlenecks:
+  - {before: "Websites and leaks look the same in a scan", after: "Approved buckets have an exception with an expiry date"}
+  - {before: "Grants that are already blocked create noise", after: "Public access prevention is taken into account"}
+  - {before: "The same finding is posted every run", after: "Each finding is reported once a day until closed, and sooner if it gets worse"}
+trigger: {type: schedule, detail: Every six hours across the listed projects.}
+inputs:
+  - {name: buckets, type: array, source: Cloud Storage JSON API, required: true, notes: "Settings, ACLs, IAM policy, object names and an anonymous probe"}
+  - {name: exceptions, type: array, source: Exceptions tab, required: false, notes: "bucket, expires, reason"}
+  - {name: open, type: array, source: Postgres, required: false, notes: Findings not yet closed}
+outputs:
+  - {name: actions, type: array, destination: "Slack, Jira and Cloud Storage", notes: "lock, ticket, remind or resolved"}
+  - {name: state, type: array, destination: Postgres}
+steps:
+  - {name: Load memory, kind: trigger, detail: Exceptions and open findings., make: "Google Sheets, PostgreSQL", zapier: "Google Sheets, PostgreSQL"}
+  - {name: Inventory, kind: fetch, detail: Lists buckets in each project with their ACLs., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Read each bucket, kind: fetch, detail: "IAM policy, up to 200 object names and one request without a credential.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge, kind: logic, detail: Rates exposure and decides what is due., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Approve a block, kind: human, detail: Critical findings wait 30 minutes for a decision., make: Slack, zapier: Slack}
+  - {name: Block, kind: action, detail: Sets public access prevention to enforced., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Follow up, kind: action, detail: "Ticket for new findings, reminders, and closure notes.", make: "Jira, Slack", zapier: "Jira, Slack"}
+  - {name: Remember, kind: store, detail: Saves open findings and removes closed ones., make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "allUsers and allAuthenticatedUsers are public. IAM grants always count; ACLs only when uniform access is off."
+  - "Public access prevention set to enforced overrides every grant."
+  - "Public write access, or a sensitive object name, is critical even with an exception."
+  - "Otherwise an exception in date is allowed, an expired one is medium, none is high."
+  - "A finding is raised again after 24 hours, or at once if it gets worse."
+  - "A vanished bucket is closed only when every project was listed. An unreadable policy is never treated as private."
+failure_modes:
+  - {what: A project cannot be listed, handling: "The summary names it and no finding is closed for vanishing"}
+  - {what: An IAM policy cannot be read, handling: The bucket is named as not judged and its finding stays open}
+  - {what: Nobody approves the block, handling: After 30 minutes the channel is told the bucket is still public}
+  - {what: "Enforcing breaks a real website", handling: "Set the bucket back to inherited, then add an exception. Write access stays critical"}
+idempotency: Findings are keyed by bucket. A run inside 24 hours of the last alert says nothing new about it.
+security: "Use a service account that can read buckets and policies; give update rights only if you want the block step. Object contents are never downloaded."
+limits: "Sees bucket level grants, not single object ACLs, signed URLs or load balancer backends. Organisation policy that already blocks access is not read, so an inherited bucket may be reported although it is protected. Only the first 1,000 buckets per project and 200 names per bucket are read."
+metrics: [Open findings by severity, Hours from exposure to closure, Exceptions past expiry, Buckets with prevention enforced]
+setup:
+  - "Create table bucket_findings(bucket text primary key, severity text, first_seen timestamptz, last_alerted timestamptz)."
+  - "Add an Exceptions tab with bucket, expires (YYYY-MM-DD as text) and reason."
+  - "Create an OAuth2 credential for Google Cloud with storage read access, plus storage.buckets.update for blocking."
+  - List your projects in Settings and connect Slack and Jira.
+sources:
+  - {title: "Cloud Storage: public access prevention", url: "https://docs.cloud.google.com/storage/docs/public-access-prevention", note: "What enforced blocks, and inheritance from organisation policy"}
+  - {title: "Cloud Storage JSON API: buckets", url: "https://docs.cloud.google.com/storage/docs/json_api/v1/buckets", note: Bucket fields used}
+  - {title: "Cloud Storage JSON API: buckets.getIamPolicy", url: "https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/getIamPolicy", note: IAM bindings}
+  - {title: "Amazon S3 Block Public Access", url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html", note: "The same idea on AWS, where turning it on account-wide is the usual advice"}

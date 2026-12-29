@@ -1,0 +1,210 @@
+nodes:
+  - name: Schedule request
+    section: 1. Request
+    type: webhook
+    params: {httpMethod: POST, path: interview-scheduling, authentication: headerAuth, options: {}}
+    note: A recruiter or ATS stage change
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, calendarId: primary, recruitingChannel: "#recruiting", jiraProjectId: "10000", jiraIssueTypeId: "10001", noticeHours: 24, horizonDays: 10, bufferMinutes: 15, stepMinutes: 30, candidateStartHour: 9, candidateEndHour: 18, maxOptions: 3}
+  - name: Read stage plan
+    after: Settings
+    type: googleSheets
+    always: true
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Stages}
+  - name: Read interviewers
+    after: Settings
+    type: googleSheets
+    always: true
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Interviewers}}
+  - name: Read booking log
+    after: Settings
+    type: googleSheets
+    always: true
+    params: {documentId: *sheet, sheetName: &log {__rl: true, mode: name, value: Bookings}}
+  - name: Wait for reads
+    type: merge
+    after: [Read stage plan, Read interviewers, Read booking log]
+    params: {}
+  - name: Prepare search
+    section: 2. Calendars
+    type: code
+    code: |
+      const body = $('Schedule request').first().json.body;
+      const settings = $('Settings').first().json;
+      const now = new Date().toISOString();
+      const all = (name) => $(name).all().map((i) => i.json);
+      const list = (v) => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+      const row = all('Read stage plan').find((s) => s.jobId === body.jobId && s.stage === body.stage);
+      const stage = row ? { durationMinutes: Number(row.durationMinutes), skills: list(row.skills) } : null;
+      const interviewers = all('Read interviewers').filter((p) => p.email && stage && list(p.skills).some((s) => stage.skills.includes(s)))
+        .map((p) => ({ email: p.email, name: p.name, skills: list(p.skills), utcOffsetMinutes: Number(p.utcOffsetMinutes), startHour: Number(p.startHour), endHour: Number(p.endHour), dailyCap: Number(p.dailyCap), weeklyCap: Number(p.weeklyCap) }));
+      const log = all('Read booking log').filter((r) => r.applicationId);
+      const mine = log.filter((r) => r.applicationId === body.applicationId && r.stage === body.stage);
+      const existing = mine.filter((r) => r.status === 'booked' || r.status === 'cancelled').at(-1);
+      // A deterministic event id (hex is valid base32hex) makes a second insert fail instead of double booking.
+      const attempt = mine.filter((r) => r.status === 'cancelled').length;
+      const eventId = 'iv' + [...`${body.applicationId}|${body.stage}|${attempt}`].map((c) => c.codePointAt(0).toString(16).padStart(2, '0')).join('');
+      const email = String(body.candidate?.email ?? '').trim();
+      const request = { applicationId: body.applicationId, jobId: body.jobId, stage: body.stage, candidate: { name: String(body.candidate?.name ?? ''), email, emailOk: /^[^\s,;<>"]+@[^\s,;<>"]+\.[^\s,;<>"]+$/.test(email), utcOffsetMinutes: Number(body.candidate?.utcOffsetMinutes ?? 0) } };
+      const booked = log.filter((r) => r.status === 'booked' && !log.some((c) => c.status === 'cancelled' && c.eventId === r.eventId))
+        .map((r) => ({ start: r.start, interviewers: list(r.interviewers) }));
+      const at = (m) => new Date(Math.floor(Date.parse(now) / 60000) * 60000 + m * 60000).toISOString().slice(0, 19) + 'Z';
+      return [{ json: { now, eventId, already: existing?.status === 'booked' ? existing.start : null, request, stage, interviewers, booked,
+        query: { timeMin: at(0), timeMax: at(settings.horizonDays * 1440), items: interviewers.map((p) => ({ id: p.email })) } } }];
+  - {name: "Already booked?", type: if, when: "$json.already !== null"}
+  - name: Say it is booked
+    type: slack
+    after: "Already booked?:true"
+    params: {select: channel, channelId: &channel {__rl: true, mode: name, value: "={{ $('Settings').first().json.recruitingChannel }}"}, text: "=Application {{ $json.request.applicationId }} already has a {{ $json.request.stage }} interview at {{ $json.already }}. Cancel it in the Bookings tab before booking again."}
+  - name: Fetch free busy
+    type: httpRequest
+    after: "Already booked?:false"
+    retry: true
+    params:
+      method: POST
+      url: https://www.googleapis.com/calendar/v3/freeBusy
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleCalendarOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.query) }}"
+  - name: Build input
+    section: 3. Plan the panel
+    type: code
+    code: |
+      const p = $('Prepare search').first().json;
+      const { noticeHours, horizonDays, bufferMinutes, stepMinutes, candidateStartHour, candidateEndHour, maxOptions } = $('Settings').first().json;
+      const calendars = $input.first().json.calendars ?? {};
+      const calendarErrors = p.interviewers.filter((i) => !calendars[i.email] || (calendars[i.email].errors ?? []).length).map((i) => i.email);
+      const busy = Object.fromEntries(p.interviewers.map((i) => [i.email, calendars[i.email]?.busy ?? []]));
+      return [{ json: { now: p.now, request: p.request, stage: p.stage, interviewers: p.interviewers, busy, calendarErrors, booked: p.booked, eventId: p.eventId, query: p.query,
+        settings: { noticeHours, horizonDays, bufferMinutes, stepMinutes, candidateStartHour, candidateEndHour, maxOptions } } }];
+  - {name: Plan panel, type: logic}
+  - {name: Route by status, type: switch, route: "['proposed', 'no_slot', 'blocked'].indexOf($json.status)", outputs: 3}
+
+  - name: Ask recruiter
+    section: 4. Approve and re-check
+    type: slack
+    after: "Route by status:0"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: *channel
+      message: "={{ $json.message }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 4, resumeUnit: hours}}}
+  - {name: "Recruiter approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Recheck free busy
+    type: httpRequest
+    after: "Recruiter approved?:true"
+    retry: true
+    note: Calendars move while a person thinks
+    params:
+      method: POST
+      url: https://www.googleapis.com/calendar/v3/freeBusy
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleCalendarOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($('Prepare search').first().json.query) }}"
+  - name: Pick free slot
+    type: code
+    code: |
+      const { options } = $('Plan panel').first().json;
+      const { bufferMinutes, noticeHours } = $('Settings').first().json;
+      const calendars = $input.first().json.calendars ?? {};
+      const pad = bufferMinutes * 60000;
+      const earliest = Date.parse(new Date().toISOString()) + noticeHours * 3600000;
+      const free = (o) => Date.parse(o.startUtc) >= earliest && o.panel.every((p) => calendars[p.email] && !(calendars[p.email].errors ?? []).length
+        && !calendars[p.email].busy.some((b) => Date.parse(b.start) < Date.parse(o.endUtc) + pad && Date.parse(b.end) > Date.parse(o.startUtc) - pad));
+      return [{ json: { slot: options.find(free) ?? null } }];
+  - {name: "Still free?", type: if, when: "$json.slot !== null"}
+
+  - name: Create calendar event
+    section: 5. Book
+    type: httpRequest
+    after: "Still free?:true"
+    onError: continue
+    note: The invitation is the candidate's RSVP
+    params:
+      method: POST
+      url: "={{ 'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent($('Settings').first().json.calendarId) + '/events' }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleCalendarOAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: conferenceDataVersion, value: "1"}
+          - {name: sendUpdates, value: all}
+      sendBody: true
+      specifyBody: json
+      jsonBody: >-
+        ={{ JSON.stringify({ id: $('Prepare search').first().json.eventId, summary: $('Prepare search').first().json.request.stage + ' interview (' + $('Prepare search').first().json.request.applicationId + ')',
+        start: { dateTime: $json.slot.startUtc }, end: { dateTime: $json.slot.endUtc }, guestsCanSeeOtherGuests: false,
+        attendees: [...$json.slot.panel.map((p) => ({ email: p.email })), { email: $('Prepare search').first().json.request.candidate.email }],
+        conferenceData: { createRequest: { requestId: $('Prepare search').first().json.eventId, conferenceSolutionKey: { type: 'hangoutsMeet' } } } }) }}
+  - {name: "Event created?", type: if, when: "!!$json.id"}
+  - name: Email candidate
+    type: gmail
+    after: "Event created?:true"
+    params:
+      sendTo: "={{ $('Prepare search').first().json.request.candidate.email }}"
+      subject: "=Your {{ $('Prepare search').first().json.request.stage }} interview"
+      emailType: text
+      message: "=Hello {{ $('Prepare search').first().json.request.candidate.name }},\n\nYour interview is set for {{ $('Pick free slot').first().json.slot.candidateTime }}. You will also get a calendar invitation with the video link. If the time does not work, reply to this email."
+  - name: Tell the panel
+    type: slack
+    after: "Event created?:true"
+    params: {select: channel, channelId: *channel, text: "=Booked {{ $('Prepare search').first().json.request.stage }} for {{ $('Prepare search').first().json.request.applicationId }} at {{ $('Pick free slot').first().json.slot.startUtc }}: {{ $('Pick free slot').first().json.slot.panel.map((p) => p.name).join(', ') }}."}
+  - name: Log booking
+    type: googleSheets
+    after: "Event created?:true"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", applicationId: "={{ $('Plan panel').first().json.applicationId }}", stage: "={{ $('Plan panel').first().json.stage }}", status: booked, start: "={{ $('Pick free slot').first().json.slot.startUtc }}", interviewers: "={{ $('Pick free slot').first().json.slot.panel.map((p) => p.email).join(', ') }}", eventId: "={{ $('Prepare search').first().json.eventId }}"}, schema: []}
+  - name: Report booking failure
+    type: slack
+    after: "Event created?:false"
+    params: {select: channel, channelId: *channel, text: "=:warning: Google Calendar did not create the {{ $('Plan panel').first().json.stage }} event for {{ $('Plan panel').first().json.applicationId }}. Check the calendar before retrying."}
+  - name: Report slot taken
+    section: 6. Hand back to a person
+    type: slack
+    after: "Still free?:false"
+    params: {select: channel, channelId: *channel, text: "=All proposed times for {{ $('Plan panel').first().json.applicationId }} were taken or too close by the time of approval. Send the request again."}
+  - name: Report no approval
+    type: slack
+    after: "Recruiter approved?:false"
+    params: {select: channel, channelId: *channel, text: "=Nothing was booked for {{ $('Plan panel').first().json.applicationId }}: no approval. Schedule it by hand or send the request again."}
+  - name: Log not booked
+    type: googleSheets
+    after: ["Event created?:false", "Still free?:false", "Recruiter approved?:false"]
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", applicationId: "={{ $('Plan panel').first().json.applicationId }}", stage: "={{ $('Plan panel').first().json.stage }}", status: not_booked, eventId: "={{ $('Prepare search').first().json.eventId }}"}, schema: []}
+  - name: Ask candidate for times
+    type: gmail
+    after: "Route by status:1"
+    params:
+      sendTo: "={{ $('Prepare search').first().json.request.candidate.email }}"
+      subject: "=Finding a time for your {{ $json.stage }} interview"
+      emailType: text
+      message: "=Hello {{ $('Prepare search').first().json.request.candidate.name }},\n\nWe could not find a shared time yet. Please reply with a few times that suit you over the next two weeks, with your time zone."
+  - name: Open scheduling task
+    type: jira
+    after: "Route by status:1"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Find a time by hand: {{ $json.stage }} for {{ $json.applicationId }}"
+      additionalFields: {description: "={{ $json.message }}"}
+  - name: Report blocked request
+    type: slack
+    after: "Route by status:2"
+    params: {select: channel, channelId: *channel, text: "=:warning: {{ $json.message }}"}

@@ -1,0 +1,57 @@
+title: Joiner account provisioning
+summary: Turns the HR joiner list into staged Okta accounts with role groups, asks approval for privileged roles, and activates each account on its start day.
+effort: M
+tags: [identity, okta, onboarding, access-management]
+problem: >
+  New starters arrive to find no account, or an account with access copied from a colleague. The details
+  sit in an HR sheet, IT reads them by hand, and nobody can say later who approved administrator rights.
+who: [IT administrators, People operations, Security teams]
+bottlenecks:
+  - {before: "IT retypes names into the identity provider", after: "Accounts are created from the joiner row, with a free login chosen"}
+  - {before: "Access is copied from whoever sat nearby", after: "Groups come from a role matrix, and privileged roles need approval"}
+  - {before: "Accounts are live weeks early or missing on day one", after: "Accounts stay staged and are activated on the start date"}
+trigger: {type: schedule, detail: "Every day at 06:00."}
+inputs:
+  - {name: joiners, type: array, source: Joiners tab, required: true, notes: "Employee id, name, personal email, department, title, manager, start date, type, end date"}
+  - {name: roles, type: array, source: Roles tab, required: true, notes: "Department, title or *, group ids split by ;, privileged"}
+  - {name: log, type: array, source: Provisioning tab, required: false, notes: What earlier runs did}
+  - {name: accounts, type: array, source: Okta, required: true, notes: "Matches by employee number, login and manager"}
+outputs:
+  - {name: plans, type: array, destination: "Okta, Jira, Gmail and the log", notes: "create, approve, activate or block"}
+  - {name: summary, type: text, destination: Slack}
+steps:
+  - {name: Read the sheets, kind: trigger, detail: "Joiners, role matrix and log.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Search Okta, kind: fetch, detail: "One search for old accounts, taken logins and managers.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Plan, kind: logic, detail: "Decides per joiner what to do and why.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Approve privileged roles, kind: human, detail: IT confirms before the account exists., make: Slack, zapier: Slack}
+  - {name: Create or activate, kind: action, detail: "Creates staged, or activates on the start date.", make: HTTP, zapier: Okta}
+  - {name: Tell the manager, kind: action, detail: Email with the login and state., make: Gmail, zapier: Gmail}
+  - {name: Open a ticket, kind: action, detail: One ticket per blocked joiner and reason., make: Jira, zapier: Jira}
+  - {name: Log, kind: store, detail: "Every result, including refusals.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Joiners are handled from 7 days before the start date. Activated ones are skipped."
+  - "A start date more than 14 days past is blocked, and so is a date that does not exist."
+  - "Name, personal email, department, title and manager are required. Contractors also need an end date."
+  - "The role row matches department and title, else department and *. No row means blocked."
+  - "The manager must have an active account."
+  - "The login is first.last with accents removed; a taken login gets 2, 3 and so on. Other scripts go to a person."
+  - "An account with the same employee id is activated if staged and due, sent to a person if deactivated, and otherwise left alone."
+  - "Privileged roles need approval; a refusal is logged and not asked again."
+  - "A block is ticketed once per reason."
+failure_modes:
+  - {what: Okta or the sheets are unavailable, handling: The run fails before any change and the next morning repeats it}
+  - {what: "An account was created but the log write failed", handling: "The next run finds it by employee number and does not create a second one; the manager email is not resent"}
+  - {what: Nobody answers the approval, handling: "It counts as no and is logged as declined. Delete the log row to ask again"}
+  - {what: More than 200 accounts match the search, handling: "Only the first page is read. Run in smaller batches"}
+idempotency: Accounts are matched by employee number before anything is created, and the log records activated, declined and blocked joiners.
+security: "The Okta token needs user management only. Personal email addresses stay in the sheet and Okta. Privileged groups need a person."
+limits: "Creates Okta accounts and group memberships; downstream apps follow from Okta app assignments. Movers and leavers are not handled. Dates in the sheet must be text."
+metrics: [Accounts ready on the start date, Days from HR entry to account, Joiners blocked by reason, Privileged approvals refused]
+setup:
+  - "Create tabs Joiners (employeeId, firstName, lastName, personalEmail, department, title, managerEmail, startDate, type, endDate), Roles (department, title, groups, privileged) and Provisioning (employeeId, login, status, reason, oktaId, at)."
+  - "Add a header credential named Authorization with the value SSWS and your Okta API token."
+  - Set oktaUrl and domain in Settings and connect Google Sheets, Slack, Gmail and Jira.
+sources:
+  - {title: "Okta Lifecycle Management", url: "https://www.okta.com/products/lifecycle-management/", note: "The usual answer: HR system as source of truth, which smaller teams often do not have connected"}
+  - {title: "Okta Users API", url: "https://developer.okta.com/docs/api/openapi/okta-management/management/tag/User/", note: "Create with activate, and group ids at creation"}
+  - {title: "Okta user lifecycle API", url: "https://developer.okta.com/docs/api/openapi/okta-management/management/tag/UserLifecycle/", note: Activation}

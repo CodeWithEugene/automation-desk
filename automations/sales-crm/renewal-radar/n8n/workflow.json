@@ -239,6 +239,7 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000,
+      "executeOnce": true,
       "notes": "Shows who has left",
       "notesInFlow": true
     },
@@ -531,7 +532,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO renewal_alerts (company_id, end_date, milestone, level, alerted_on)\nSELECT \"companyId\", \"endDate\", milestone, level, \"alertedOn\" FROM jsonb_to_recordset($1::jsonb) AS r(\"companyId\" text, \"endDate\" date, milestone int, level text, \"alertedOn\" date)\nON CONFLICT (company_id, end_date) DO UPDATE SET milestone = EXCLUDED.milestone, level = EXCLUDED.level, alerted_on = EXCLUDED.alerted_on\nRETURNING company_id",
+        "query": "WITH done AS (INSERT INTO renewal_alerts (company_id, end_date, milestone, level, alerted_on)\nSELECT \"companyId\", \"endDate\", milestone, level, \"alertedOn\" FROM jsonb_to_recordset($1::jsonb) AS r(\"companyId\" text, \"endDate\" date, milestone int, level text, \"alertedOn\" date)\nON CONFLICT (company_id, end_date) DO UPDATE SET milestone = EXCLUDED.milestone, level = EXCLUDED.level, alerted_on = EXCLUDED.alerted_on\nRETURNING company_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($json.saves)] }}"
         }
@@ -662,6 +663,7 @@
           }
         }
       },
+      "executeOnce": true,
       "notes": "Asks again tomorrow if nobody answers",
       "notesInFlow": true
     },
@@ -742,12 +744,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE renewal_alerts AS a SET sponsor = $2\nFROM jsonb_to_recordset($1::jsonb) AS r(\"companyId\" text, \"endDate\" date)\nWHERE a.company_id = r.\"companyId\" AND a.end_date = r.\"endDate\" RETURNING a.company_id",
+        "query": "WITH done AS (UPDATE renewal_alerts AS a SET sponsor = $2\nFROM jsonb_to_recordset($1::jsonb) AS r(\"companyId\" text, \"endDate\" date)\nWHERE a.company_id = r.\"companyId\" AND a.end_date = r.\"endDate\" RETURNING a.company_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [JSON.stringify($('Judge every renewal').first().json.sponsor.accounts), $('Ask for a sponsor').first().json.data?.approved === true ? 'approved' : $('Ask for a sponsor').first().json.data?.approved === false ? 'declined' : 'no answer'] }}"
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "No answer is not a refusal",
       "notesInFlow": true
     }

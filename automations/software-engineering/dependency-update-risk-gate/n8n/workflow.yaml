@@ -1,0 +1,267 @@
+nodes:
+  - name: Dependency PR event
+    section: 1. Bot pull requests only
+    type: webhook
+    params: {httpMethod: POST, path: dependency-update-risk-gate, authentication: headerAuth, options: {}}
+    note: pull_request opened and synchronize
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, channel: "#dependencies", securityChannel: "#security", bots: ["renovate[bot]", "dependabot[bot]"], minAgeDays: 3}
+  - name: Read event
+    type: code
+    code: |
+      const event = $('Dependency PR event').first().json.body;
+      const p = event.pull_request;
+      return [{ json: {
+        now: new Date().toISOString(), bot: $('Settings').first().json.bots.includes(p.user.login),
+        repo: event.repository.full_name, number: p.number, sha: p.head.sha, url: p.html_url, base: `https://api.github.com/repos/${event.repository.full_name}`,
+      } }];
+  - {name: "From a dependency bot?", type: if, when: "$json.bot"}
+  - name: Log other author
+    type: googleSheets
+    after: "From a dependency bot?:false"
+    params:
+      operation: append
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &log {__rl: true, mode: name, value: Decisions}
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $json.now }}", repo: "={{ $json.repo }}", prNumber: "={{ $json.number }}", sha: "={{ $json.sha }}", outcome: ignored, detail: not a dependency bot}, schema: []}
+  - name: Read past decisions
+    section: 2. What changed
+    type: googleSheets
+    after: "From a dependency bot?:true"
+    always: true
+    params: {documentId: *sheet, sheetName: *log}
+  - name: Already judged?
+    type: code
+    code: |
+      const event = $('Read event').first().json;
+      return [{ json: { seen: $input.all().some((i) => i.json.sha === event.sha && i.json.outcome !== 'wait') } }];
+  - {name: "New commit?", type: if, when: "!$json.seen"}
+  - name: Fetch changed files
+    type: httpRequest
+    after: "New commit?:true"
+    params: &gh
+      url: "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/files?per_page=100"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+  - name: One item after files
+    type: code
+    code: |
+      return [{ json: { files: $input.all().map((i) => ({ filename: i.json.filename, patch: i.json.patch ?? '' })) } }];
+  - name: Fetch package.json
+    type: httpRequest
+    note: Tells runtime from dev dependencies
+    params:
+      <<: *gh
+      url: "={{ $('Read event').first().json.base }}/contents/package.json?ref={{ $('Read event').first().json.sha }}"
+      sendHeaders: true
+      headerParameters: {parameters: [{name: accept, value: application/vnd.github.raw+json}]}
+      options: {response: {response: {responseFormat: text}}}
+  - name: List changed packages
+    type: code
+    code: |
+      const reply = $input.first().json;
+      const manifest = typeof reply.data === 'string' ? JSON.parse(reply.data) : reply;
+      const old = {};
+      const next = {};
+      for (const f of $('One item after files').first().json.files) {
+        if (f.filename !== 'package.json') continue;
+        for (const line of f.patch.split('\n')) {
+          const m = /^([+-])\s*"([^"]+)":\s*"([^"]*)",?\s*$/.exec(line);
+          if (m) (m[1] === '-' ? old : next)[m[2]] = m[3];
+        }
+      }
+      const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+      const plain = (spec) => (spec ?? '').replace(/^[\^~>=v ]*/, '');
+      const changes = Object.keys(next).sort().flatMap((name) => {
+        const section = sections.find((s) => Object.hasOwn(manifest[s] ?? {}, name));
+        if (!section || old[name] === next[name]) return [];
+        return [{ name, dev: section === 'devDependencies', fromSpec: old[name] ?? null, toSpec: next[name] }];
+      });
+      const queries = changes.flatMap((c) => [c.fromSpec, c.toSpec].map((s) => ({ package: { name: c.name, ecosystem: 'npm' }, version: plain(s) })));
+      return [{ json: { changes, queries } }];
+  - {name: "Readable change?", type: if, when: "$json.changes.length > 0"}
+  - name: One per package
+    section: 3. Gather evidence
+    type: splitOut
+    after: "Readable change?:true"
+    params: {fieldToSplitOut: changes, options: {}}
+  - name: Fetch registry record
+    type: httpRequest
+    note: Publish time, scripts, publisher
+    params: {url: "=https://registry.npmjs.org/{{ encodeURIComponent($json.name) }}", options: {}}
+  - name: Extract release facts
+    type: code
+    code: |
+      const changes = $('List changed packages').first().json.changes;
+      const plain = (spec) => (spec ?? '').replace(/^[\^~>=v ]*/, '');
+      const packages = $input.all().map((item, i) => {
+        const doc = item.json;
+        const facts = (spec, published) => {
+          const v = doc.versions?.[plain(spec)];
+          if (!v) return null;
+          const out = { installScript: ['preinstall', 'install', 'postinstall'].some((s) => v.scripts?.[s] !== undefined), publisher: v._npmUser?.name ?? '', provenance: Boolean(v.dist?.attestations) };
+          return published ? { ...out, publishedAt: doc.time[plain(spec)], deprecated: Boolean(v.deprecated) } : out;
+        };
+        return { ...changes[i], old: facts(changes[i].fromSpec, false), new: facts(changes[i].toSpec, true) };
+      });
+      return [{ json: { packages } }];
+  - name: Query OSV
+    type: httpRequest
+    retry: true
+    note: Old and new version of each package
+    params:
+      method: POST
+      url: https://api.osv.dev/v1/querybatch
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ queries: $('List changed packages').first().json.queries }) }}"
+  - name: Fetch check runs
+    type: httpRequest
+    params: {<<: *gh, url: "={{ $('Read event').first().json.base }}/commits/{{ $('Read event').first().json.sha }}/check-runs?per_page=100"}
+  - name: Read package policy
+    type: googleSheets
+    always: true
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Policy}}
+  - name: Build input
+    section: 4. Judge
+    type: code
+    code: |
+      const e = $('Read event').first().json;
+      const ids = $('Query OSV').first().json.results.map((r) => (r.vulns ?? []).map((v) => v.id));
+      return [{ json: {
+        now: e.now, pr: { repo: e.repo, number: e.number, sha: e.sha, url: e.url },
+        packages: $('Extract release facts').first().json.packages.map((p, i) => ({ ...p, vulnsFrom: p.fromSpec ? ids[2 * i] : [], vulnsTo: ids[2 * i + 1] })),
+        checks: $('Fetch check runs').first().json.check_runs.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion })),
+        policy: Object.fromEntries($input.all().map((i) => i.json).filter((r) => r.package).map((r) => [r.package, r.rule])),
+        settings: { minAgeDays: $('Settings').first().json.minAgeDays },
+      } }];
+  - {name: Grade the update, type: logic}
+  - name: Set commit status
+    section: 5. Tell GitHub
+    type: httpRequest
+    note: Can be a required check
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/statuses/{{ $('Read event').first().json.sha }}"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: $json.state, context: 'dependency-risk-gate', description: $json.description }) }}"
+  - name: Label the risk
+    type: httpRequest
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/issues/{{ $('Read event').first().json.number }}/labels"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ labels: [$('Grade the update').first().json.label] }) }}"
+  - name: Explain the verdict
+    type: httpRequest
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/issues/{{ $('Read event').first().json.number }}/comments"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: $('Grade the update').first().json.comment }) }}"
+  - {name: Route by verdict, type: switch, route: "['approve', 'review', 'block', 'wait'].indexOf($('Grade the update').first().json.decision)", outputs: 4}
+  - name: Approve low risk
+    section: 6. Act on the verdict
+    type: httpRequest
+    after: "Route by verdict:0"
+    note: Approves only, never merges
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/reviews"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event: 'APPROVE', commit_id: $('Read event').first().json.sha, body: 'Low risk under the dependency policy.' }) }}"
+  - name: Ask a maintainer
+    type: slack
+    after: "Route by verdict:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      message: "={{ $('Grade the update').first().json.message }}\n\nApprove this update?"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Maintainer agreed?", type: if, when: "$json.data?.approved === true"}
+  - name: Approve after review
+    type: httpRequest
+    after: "Maintainer agreed?:true"
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/reviews"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event: 'APPROVE', commit_id: $('Read event').first().json.sha, body: 'Approved by a maintainer in Slack.' }) }}"
+  - name: Mark approved
+    type: httpRequest
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/statuses/{{ $('Read event').first().json.sha }}"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: 'success', context: 'dependency-risk-gate', description: 'Approved by a maintainer' }) }}"
+  - name: Request changes
+    type: httpRequest
+    after: "Maintainer agreed?:false"
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/reviews"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event: 'REQUEST_CHANGES', commit_id: $('Read event').first().json.sha, body: 'A maintainer did not approve this update.' }) }}"
+  - name: Mark rejected
+    type: httpRequest
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/statuses/{{ $('Read event').first().json.sha }}"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ state: 'failure', context: 'dependency-risk-gate', description: 'Not approved by a maintainer' }) }}"
+  - name: Alert on block
+    type: slack
+    after: "Route by verdict:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Grade the update').first().json.vulnerable ? $('Settings').first().json.securityChannel : $('Settings').first().json.channel }}"}, text: "={{ $('Grade the update').first().json.message }}"}
+  - name: Outcome
+    section: 7. Record
+    type: code
+    after: ["Approve low risk", "Mark approved", "Mark rejected", "Alert on block", "Route by verdict:3"]
+    code: |
+      const ran = { 'Mark approved': 'approved_by_person', 'Mark rejected': 'rejected_by_person' };
+      let outcome = $('Grade the update').first().json.decision;
+      if (outcome === 'review') {
+        const answer = $('Ask a maintainer').first().json.data?.approved === true;
+        outcome = answer ? ran['Mark approved'] : ran['Mark rejected'];
+      }
+      return [{ json: { loggedAt: $('Read event').first().json.now, repo: $('Read event').first().json.repo, prNumber: $('Read event').first().json.number, sha: $('Read event').first().json.sha, outcome, detail: $('Grade the update').first().json.description } }];
+  - name: Log decision
+    type: googleSheets
+    note: One verdict per commit
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: {mappingMode: autoMapInputData, value: {}}}
+  - name: Ask for a human look
+    section: 8. Lockfile-only changes
+    type: httpRequest
+    after: "Readable change?:false"
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/issues/{{ $('Read event').first().json.number }}/labels"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ labels: ['deps:review'] }) }}"
+  - name: Log unreadable change
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Read event').first().json.now }}", repo: "={{ $('Read event').first().json.repo }}", prNumber: "={{ $('Read event').first().json.number }}", sha: "={{ $('Read event').first().json.sha }}", outcome: review, detail: no package.json change}, schema: []}

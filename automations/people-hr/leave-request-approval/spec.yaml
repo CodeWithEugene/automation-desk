@@ -1,0 +1,63 @@
+title: Leave request checks and approval
+summary: Checks a leave request for balance, notice, team cover and blackout dates, sends it to the right approver, checks again before booking, and never declines on its own.
+effort: M
+tags: [leave, hr, approvals, google-calendar, scheduling]
+problem: >
+  A leave request is a short message that needs four lookups: how many days are left, who else is away, whether the dates are
+  closed, and who can decide while the manager is out. Managers approve from memory and find the gap in cover later.
+who: [Team managers, People operations, Small companies without an HR system]
+bottlenecks:
+  - {before: The manager opens a spreadsheet to count days, after: "The request arrives with working days, balance and public holidays already counted"}
+  - {before: Two people are approved for the same week, after: "Dates where too much of the team would be away are named"}
+  - {before: Requests sit while the manager is on holiday, after: "The manager's own manager or HR is asked instead"}
+  - {before: Two approvals use the same days, after: The log is read again before anything is booked}
+trigger: {type: webhook, detail: "A form or Slack shortcut posts requestId, employeeId, type, start, end and halfDay."}
+inputs:
+  - {name: request, type: object, source: Webhook, required: true, notes: "Dates as YYYY-MM-DD"}
+  - {name: employees, type: array, source: Employees tab, required: true, notes: "team, managerId, slack, vacationDays"}
+  - {name: policies, type: array, source: Policies tab, required: true, notes: "noticeDays, maxDays, needsBalance, needsApproval"}
+  - {name: blackouts, type: array, source: Blackouts tab, required: false, notes: "team or * for everyone"}
+  - {name: log, type: array, source: Leave tab, required: false, notes: "approved, recorded and waiting rows count against the balance"}
+  - {name: holidays, type: array of dates, source: Nager.Date, required: true, notes: Nationwide public holidays of the start year}
+outputs:
+  - {name: status, type: "decide, record, invalid or duplicate", destination: Routing}
+  - {name: days and remaining, type: number, destination: Approver message}
+  - {name: flags, type: array, destination: Approver message, notes: Policy points to weigh}
+  - {name: needsHr, type: boolean, destination: Second approval, notes: Set by a short balance or a blackout}
+  - {name: approverSlack, type: text, destination: Slack}
+steps:
+  - {name: Receive the request, kind: trigger, detail: One request from a form., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Read the context, kind: fetch, detail: "People, policies, blackouts, earlier leave and public holidays.", make: Google Sheets and HTTP, zapier: Google Sheets and Webhooks}
+  - {name: Check the request, kind: logic, detail: "Counts working days, balance and team cover and picks the approver.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route, kind: decision, detail: "Problems go back to the employee, sick leave is recorded, the rest is decided by a person.", make: Router, zapier: Paths}
+  - {name: Manager decides, kind: human, detail: "Sees days, balance and flags.", make: Slack, zapier: Slack}
+  - {name: HR decides exceptions, kind: human, detail: Only for a short balance or a blackout., make: Slack, zapier: Slack}
+  - {name: Check again, kind: decision, detail: Reads the log again for overlaps and spent days., make: Google Sheets, zapier: Google Sheets}
+  - {name: Book, kind: action, detail: "Adds an all-day calendar entry, emails the employee and tells the team the dates.", make: "Google Calendar, Gmail, Slack", zapier: "Google Calendar, Gmail, Slack"}
+  - {name: Log, kind: store, detail: "approved, recorded, waiting, held or invalid.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Leave days are weekdays that are not public holidays. A half day is 0.5 and must be a single date."
+  - "A balance is the yearly allowance minus approved, recorded and waiting days of that type in that year."
+  - "Flags: notice shorter than the policy, a block longer than maxDays, more than 40% of the team away on any day, or a blackout."
+  - "A short balance or a blackout needs HR after the manager."
+  - "Leave types that need no approval, such as sick leave, are recorded and never refused."
+  - "The manager decides unless away today, then their manager, then HR. Nobody approves their own leave."
+  - "A missing yes is not a no: the request stays open and HR takes it."
+failure_modes:
+  - {what: Two requests are approved at once, handling: "The second reading catches most cases; a true simultaneous write can still slip through"}
+  - {what: The holiday API is down, handling: The request is retried and the run fails before anyone is asked}
+  - {what: The calendar entry already exists, handling: "The event id is fixed per request, so Google rejects a second copy"}
+  - {what: The approver does not answer in two days, handling: The request is logged as waiting and passed to HR}
+idempotency: A request id that already has a log row other than invalid does nothing. The calendar event id is built from the request id.
+security: Leave type can reveal health information. The team channel and calendar get names and dates only. Restrict the sheet to HR.
+limits: >-
+  One country's nationwide holidays and a Saturday and Sunday weekend. No part-time patterns, accrual by month or carry-over. A request
+  may not cross a year end. Statutory leave rights differ by place and are not encoded here.
+metrics: [Hours from request to decision, Share of requests with flags, Requests passed to HR for no answer, Approved requests later changed]
+setup:
+  - "Create a Google Sheet with tabs Employees (employeeId, name, email, team, managerId, slack, vacationDays), Policies (type, noticeDays, maxDays, needsBalance, needsApproval), Blackouts (team, start, end, reason) and Leave (loggedAt, requestId, employeeId, type, start, end, days, status)."
+  - Write dates as text, YYYY-MM-DD.
+  - "Set the sheet, team calendar, country and channels in Settings and connect Google Sheets, Calendar, Slack and Gmail."
+sources:
+  - {title: "Google Calendar API: events.insert", url: "https://developers.google.com/workspace/calendar/api/v3/reference/events/insert", note: Client event ids}
+  - {title: "Nager.Date public holiday API", url: "https://date.nager.at/api/v3/PublicHolidays/2027/US", note: "Fields date, global and types"}

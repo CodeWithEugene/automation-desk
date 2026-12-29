@@ -1,0 +1,1131 @@
+{
+  "name": "Database migration safety check",
+  "nodes": [
+    {
+      "id": "83ae5711-aabf-53ee-93c7-d365162883b7",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Database migration safety check\nReads the SQL migrations in a pull request, flags statements that lock or destroy, grades them by the real size of each table and holds the merge until a database reviewer approves.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a read-only database role and set it as the Postgres credential.\n2. Create a Google Sheet with a Checks tab: at, pr, sha, decision, rules.\n3. Add a pull_request webhook, set the migrations folder in Settings and connect GitHub, Slack and Google Sheets.\n4. Make migration-safety a required status once the team trusts it.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 494
+      }
+    },
+    {
+      "id": "31c4ace2-7e41-55fd-b1b4-b7227430ce0c",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive",
+        "width": 940,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "4013c52b-fff6-5cd3-b0e7-5373947a0480",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Find the migrations",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "6a7b1ac3-1af4-548c-9b9a-8e327029d6d0",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Read the evidence",
+        "width": 2140,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "65b34166-dfce-582d-b984-47a03cc37e8c",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Judge",
+        "width": 700,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "ca44f731-02c4-5eb6-af78-d049fc28cbcf",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Database review",
+        "width": 940,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "9d586a9e-a61f-527c-8433-5e8a33ebe22f",
+      "name": "Pull request webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "migration-check",
+        "options": {}
+      },
+      "webhookId": "4feb8147-3963-51f5-a3a1-2fef126174e7"
+    },
+    {
+      "id": "7182cf08-af9b-5558-b056-5bfc4fca1ceb",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"dbaChannel\": \"#database\",\n  \"migrationsPath\": \"db/migrations/\",\n  \"smallRows\": 10000\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "16c854db-9d1a-536c-a3a3-48da72ce0407",
+      "name": "Read the event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const body = $('Pull request webhook').first().json.body;\nconst pr = body.pull_request ?? {};\nreturn [{ json: {\n  relevant: ['opened', 'synchronize', 'reopened', 'ready_for_review'].includes(body.action) && !pr.draft && pr.state !== 'closed',\n  pr: { repo: body.repository?.full_name ?? '', number: pr.number ?? 0, sha: pr.head?.sha ?? '' },\n} }];"
+      }
+    },
+    {
+      "id": "48334b48-998f-5813-88b6-81b032cda26a",
+      "name": "Worth checking?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1768380-d999-5213-a7ff-d6d8c387eb9b",
+              "leftValue": "={{ $json.relevant }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "aa2f04c8-9fce-51b9-bdbe-33d45560aca8",
+      "name": "List changed files",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $json.pr.repo }}/pulls/{{ $json.pr.number }}/files",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "9035defd-59f7-5aa1-b5ee-bf2a16e11784",
+      "name": "Keep migration files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const dir = $('Settings').first().json.migrationsPath;\nconst migrations = $input.all().map((i) => i.json)\n  .filter((f) => String(f.filename).startsWith(dir) && f.filename.endsWith('.sql'))\n  .map((f) => ({ path: f.filename, status: f.status }));\nreturn [{ json: { migrations } }];"
+      }
+    },
+    {
+      "id": "82f42e00-ba21-577f-9bed-1cfb4d74ce81",
+      "name": "Any migrations?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dfa88081-7142-52ee-a10e-c44089ddb14e",
+              "leftValue": "={{ $json.migrations.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dfbc52fa-4eae-5ba3-819b-ccfea5de5a42",
+      "name": "Pass pull requests without migrations",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Read the event').first().json.pr.repo }}/statuses/{{ $('Read the event').first().json.pr.sha }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'success', context: 'migration-safety', description: 'No migrations changed.' }) }}"
+      },
+      "executeOnce": true,
+      "notes": "Lets the check be required",
+      "notesInFlow": true
+    },
+    {
+      "id": "aa7355f3-8747-5d50-a66c-492d16d76dd1",
+      "name": "One item per migration",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "migrations",
+        "options": {}
+      }
+    },
+    {
+      "id": "77974c74-0c13-58ca-b30f-968be8bdac05",
+      "name": "Fetch migration",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Read the event').first().json.pr.repo }}/contents/{{ $json.path.split('/').map(encodeURIComponent).join('/') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "ref",
+              "value": "={{ $('Read the event').first().json.pr.sha }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "accept",
+              "value": "application/vnd.github.raw+json"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "b9a9709e-baf4-5081-9929-d6e00aa90c07",
+      "name": "Collect the SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const answers = $input.all().map((i) => i.json);\nconst files = $('One item per migration').all().map((item, i) => ({ path: item.json.path, status: item.json.status, sql: typeof answers[i].data === 'string' ? answers[i].data : null }));\n// A removed file has nothing to read. Any other unreadable file stops the run.\nconst lost = files.find((f) => f.sql === null && f.status !== 'removed');\nif (lost) throw new Error(`Could not read ${lost.path}`);\nreturn [{ json: { files } }];"
+      }
+    },
+    {
+      "id": "3e36eef6-f9de-5e50-85eb-af0b2b211682",
+      "name": "Read table sizes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT lower(CASE WHEN n.nspname = 'public' THEN c.relname ELSE n.nspname || '.' || c.relname END) AS name, c.reltuples::bigint AS rows FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') ORDER BY 1"
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "notes": "Production statistics, read-only role",
+      "notesInFlow": true
+    },
+    {
+      "id": "f8b2ea3c-911c-5175-8def-643bc2bfbc25",
+      "name": "Keep sizes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { tables: $input.all().map((i) => i.json).filter((t) => t.name) } }];"
+      }
+    },
+    {
+      "id": "7aa2cfd6-a44e-530e-8efd-edf5efadfd0d",
+      "name": "Read index owners",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT lower(CASE WHEN schemaname = 'public' THEN indexname ELSE schemaname || '.' || indexname END) AS index, lower(CASE WHEN schemaname = 'public' THEN tablename ELSE schemaname || '.' || tablename END) AS table FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1"
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "53dc4629-4632-5a52-818c-88d8035e10af",
+      "name": "Keep indexes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { indexes: $input.all().map((i) => i.json).filter((t) => t.index) } }];"
+      }
+    },
+    {
+      "id": "ff07f4ad-eadc-52bf-ba33-609c7f891794",
+      "name": "Read earlier decisions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "a61e4d47-38d8-5483-bc4f-4e2edeb83a3a",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { pr } = $('Read the event').first().json;\nconst { smallRows } = $('Settings').first().json;\nconst approved = $input.all().some((i) => i.json.sha === pr.sha && i.json.decision === 'approved');\nreturn [{ json: { now: new Date().toISOString(), pr, settings: { smallRows }, files: $('Collect the SQL').first().json.files,\n  tables: $('Keep sizes').first().json.tables, indexes: $('Keep indexes').first().json.indexes, approved } }];"
+      }
+    },
+    {
+      "id": "821ae8f4-e2bb-534e-8ec6-7cefedcd1149",
+      "name": "Lint the migrations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\n// Splits SQL into statements of lower-case tokens. Comments vanish and string bodies become ' so that no text inside them is read as SQL.\nfunction statements(sql) {\n  const out = [];\n  let tokens = [], word = '', line = 1, start = 1;\n  const flush = () => { if (word) { if (!tokens.length) start = line; tokens.push(word.toLowerCase()); word = ''; } };\n  const end = () => { flush(); if (tokens.length) out.push({ line: start, tokens }); tokens = []; };\n  const skipTo = (i, close) => {\n    const at = sql.indexOf(close, i);\n    const stop = at < 0 ? sql.length : at + close.length;\n    for (let k = i; k < stop; k += 1) if (sql[k] === '\\n') line += 1;\n    return stop - 1;\n  };\n  for (let i = 0; i < sql.length; i += 1) {\n    const c = sql[i], two = sql.slice(i, i + 2);\n    const tag = c === '$' ? /^\\$[A-Za-z_]*\\$/.exec(sql.slice(i)) : null;\n    if (two === '--') { flush(); i = skipTo(i + 2, '\\n'); }\n    else if (two === '/*') { flush(); i = skipTo(i + 2, '*/'); }\n    else if (c === \"'\") { flush(); if (!tokens.length) start = line; tokens.push(\"'\"); i = skipTo(i + 1, \"'\"); }\n    else if (tag) { flush(); if (!tokens.length) start = line; tokens.push(\"'\"); i = skipTo(i + tag[0].length, tag[0]); }\n    else if (c === '\"') { const stop = skipTo(i + 1, '\"'); word += sql.slice(i + 1, stop); i = stop; }\n    else if (c === ';') end();\n    else if (c === '(' || c === ')' || c === ',') { flush(); if (!tokens.length) start = line; tokens.push(c); }\n    else if (/\\s/.test(c)) { flush(); if (c === '\\n') line += 1; }\n    else word += c;\n  }\n  end();\n  return out;\n}\n\nconst has = (t, ...seq) => t.some((_, i) => seq.every((w, k) => t[i + k] === w));\nconst table = (name) => (name ?? '').replace(/^public\\./, '');\n// The first name after the keywords, skipping IF [NOT] EXISTS and ONLY.\nfunction after(t, ...skip) {\n  let i = 0;\n  while (i < t.length && ['if', 'not', 'exists', 'only', ...skip].includes(t[i])) i += 1;\n  return table(t[i]);\n}\n// ALTER TABLE takes several actions separated by commas outside parentheses.\nfunction actions(t) {\n  const parts = [[]];\n  let depth = 0;\n  for (const w of t) {\n    if (w === '(') depth += 1;\n    if (w === ')') depth -= 1;\n    if (w === ',' && depth === 0) parts.push([]); else parts.at(-1).push(w);\n  }\n  return parts;\n}\n\nconst VOLATILE = ['random', 'clock_timestamp', 'gen_random_uuid', 'uuid_generate_v4', 'nextval', 'timeofday'];\nconst RULES = {\n  'edited-migration': ['breaking', 'a migration that already exists was changed or removed, so databases that ran it will differ', 'add a new migration instead'],\n  'concurrently-in-transaction': ['breaking', 'CONCURRENTLY cannot run inside a transaction', 'run it outside BEGIN and COMMIT'],\n  'drop-table': ['breaking', 'dropping a table destroys its data', 'stop all reads and writes first and keep a backup'],\n  'drop-column': ['breaking', 'dropping a column destroys data and breaks running code that selects it', 'remove the code first, drop in a later release'],\n  'rename': ['breaking', 'running code still uses the old name', 'add the new name, move the code, then remove the old one'],\n  'truncate': ['breaking', 'TRUNCATE destroys every row', 'delete in batches, or confirm the data is disposable'],\n  'write-without-where': ['lock', 'an UPDATE or DELETE without WHERE rewrites the whole table in one transaction', 'work in batches with a WHERE clause'],\n  'index-not-concurrent': ['lock', 'building an index blocks writes until it finishes', 'use CREATE INDEX CONCURRENTLY'],\n  'drop-index-not-concurrent': ['lock', 'dropping an index takes an exclusive lock', 'use DROP INDEX CONCURRENTLY'],\n  'required-column': ['breaking', 'NOT NULL without a default fails when rows exist and breaks old inserts', 'add it nullable, backfill, then enforce'],\n  'volatile-default': ['lock', 'a volatile default rewrites the table under an exclusive lock', 'add the column without a default, then backfill in batches'],\n  'type-change': ['lock', 'changing a type usually rewrites the table and its indexes under an exclusive lock', 'add a new column and backfill'],\n  'set-not-null': ['lock', 'SET NOT NULL scans the table under an exclusive lock', 'add CHECK (col IS NOT NULL) NOT VALID, VALIDATE it, then SET NOT NULL'],\n  'constraint-without-not-valid': ['lock', 'adding the constraint scans the table while blocking writes', 'add it NOT VALID, then VALIDATE CONSTRAINT'],\n  'unique-without-index': ['lock', 'the index is built while the table is locked', 'CREATE UNIQUE INDEX CONCURRENTLY, then ADD CONSTRAINT USING INDEX'],\n  'full-rewrite': ['lock', 'VACUUM FULL, CLUSTER and plain REINDEX lock the table while rewriting it', 'use REINDEX CONCURRENTLY or an online repack tool'],\n};\n\n// Rules that apply to one statement: [rule, table name or null].\nfunction inspect(t, inTransaction, indexes) {\n  const found = [];\n  const head = `${t[0]} ${t[1] ?? ''}`;\n  if (t.includes('concurrently') && inTransaction) found.push(['concurrently-in-transaction', null]);\n  if (head === 'create index' || (head === 'create unique' && t[2] === 'index')) {\n    if (!t.includes('concurrently')) found.push(['index-not-concurrent', after(t.slice(t.indexOf('on') + 1))]);\n  } else if (head === 'drop index') {\n    if (!t.includes('concurrently')) found.push(['drop-index-not-concurrent', indexes.get(after(t.slice(2))) ?? after(t.slice(2))]);\n  } else if (head === 'drop table') found.push(['drop-table', after(t.slice(2))]);\n  else if (t[0] === 'truncate') found.push(['truncate', after(t.slice(1), 'table')]);\n  else if ((t[0] === 'update' || head === 'delete from') && !t.includes('where')) found.push(['write-without-where', after(t.slice(t[0] === 'update' ? 1 : 2))]);\n  else if ((t[0] === 'vacuum' && t.includes('full')) || t[0] === 'cluster' || (t[0] === 'reindex' && !t.includes('concurrently'))) found.push(['full-rewrite', t.length > 1 ? table(t.at(-1)) : null]);\n  else if (head === 'alter table') {\n    let i = 2;\n    while (['if', 'exists', 'only'].includes(t[i])) i += 1;\n    const name = table(t[i]);\n    for (const a of actions(t.slice(i + 1))) {\n      const add = (rule) => found.push([rule, name]);\n      const constraint = a[0] === 'add' && ['constraint', 'foreign', 'check', 'unique', 'primary'].includes(a[1]);\n      if (a[0] === 'rename') add('rename');\n      else if (constraint) {\n        if ((a.includes('references') || a.includes('check')) && !has(a, 'not', 'valid')) add('constraint-without-not-valid');\n        if ((a.includes('unique') || a.includes('primary')) && !has(a, 'using', 'index')) add('unique-without-index');\n      } else if (a[0] === 'add') {\n        if (has(a, 'not', 'null') && !a.includes('default') && !a.includes('generated')) add('required-column');\n        const value = a.includes('default') ? a.slice(a.indexOf('default') + 1) : [];\n        if (value.some((w) => VOLATILE.includes(w)) || a.some((w) => w === 'serial' || w === 'bigserial')) add('volatile-default');\n        if (a.includes('unique') || a.includes('primary')) add('unique-without-index');\n      } else if (a[0] === 'drop') {\n        if (!['constraint', 'default', 'not'].includes(a[1])) add('drop-column');\n      } else if (a[0] === 'alter') {\n        if (has(a, 'set', 'not', 'null')) add('set-not-null');\n        else if (a.includes('type')) add('type-change');\n      }\n    }\n  }\n  return found;\n}\n\nmodule.exports = function run({ pr, settings, files, tables, indexes, approved }) {\n  const rows = new Map(tables.map((x) => [x.name, x.rows]));\n  const onTable = new Map(indexes.map((x) => [x.index, x.table]));\n  const parsed = files.map((f) => ({ ...f, list: f.sql === null ? [] : statements(f.sql) }));\n  const created = new Set(parsed.flatMap((f) => f.list.filter((s) => has(s.tokens, 'create', 'table')).map((s) => after(s.tokens.slice(s.tokens.indexOf('table') + 1)))));\n  const findings = [];\n  for (const file of parsed) {\n    const report = (rule, name, line) => {\n      const [kind, why, fix] = RULES[rule];\n      // A table made in this pull request has no rows and no readers yet.\n      if (name && created.has(name)) return;\n      const size = name && rows.has(name) && rows.get(name) >= 0 ? rows.get(name) : null;\n      // Locks on a small table are over in moments. Lost data and broken code do not depend on size.\n      const level = kind === 'lock' && size !== null && size < settings.smallRows ? 'warning' : 'blocking';\n      findings.push({ file: file.path, line, rule, table: name, rows: size, level, why, fix });\n    };\n    if (file.status !== 'added') report('edited-migration', null, 1);\n    if (file.sql === null) continue;\n    let inTransaction = false, timeout = false;\n    for (const { line, tokens } of file.list) {\n      if (tokens[0] === 'begin' || has(tokens, 'start', 'transaction')) inTransaction = true;\n      if (tokens[0] === 'commit') inTransaction = false;\n      if (tokens[0] === 'set' && tokens.some((w) => w === 'lock_timeout' || w.startsWith('lock_timeout='))) timeout = true;\n      const found = inspect(tokens, inTransaction, onTable);\n      for (const [rule, name] of found) report(rule, name, line);\n      const locked = tokens[0] === 'alter' && tokens[1] === 'table' ? found[0]?.[1] ?? table(tokens[2]) : null;\n      if (locked && !timeout && !created.has(locked) && !(rows.get(locked) >= 0 && rows.get(locked) < settings.smallRows)) {\n        findings.push({ file: file.path, line, rule: 'no-lock-timeout', table: locked, rows: rows.get(locked) >= 0 ? rows.get(locked) : null, level: 'warning',\n          why: 'waiting for the lock makes every later query on the table queue behind it', fix: \"start with SET lock_timeout = '5s'\" });\n      }\n    }\n  }\n  const blocking = findings.filter((f) => f.level === 'blocking').length;\n  const warnings = findings.length - blocking;\n  const verdict = blocking ? (approved ? 'approved' : 'blocked') : warnings ? 'warn' : 'clean';\n  const description = verdict === 'approved' ? `Approved by a database reviewer despite ${blocking} blocking finding(s).`\n    : blocking ? `${blocking} blocking and ${warnings} other finding(s). A database reviewer must approve.`\n      : warnings ? `${warnings} warning(s), nothing blocking.` : `${files.length} migration(s), no risky statements found.`;\n  const size = (f) => (f.table === null ? '' : ` on \\`${f.table}\\` (${f.rows === null ? 'size unknown' : `about ${f.rows} rows`})`);\n  const comment = findings.length\n    ? `**Migration check:** ${description}\\n${findings.map((f) => `- ${f.level === 'blocking' ? '**Blocking**' : 'Warning'} \\`${f.file}\\` line ${f.line}, ${f.rule}${size(f)}: ${f.why}. Instead: ${f.fix}.`).join('\\n')}` : '';\n  return { repo: pr.repo, number: pr.number, sha: pr.sha, verdict, state: verdict === 'blocked' ? 'failure' : 'success', description, findings, blocking, warnings, comment };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "62284ea7-0faa-5646-abe5-075c45b606e6",
+      "name": "Set commit status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $json.repo }}/statuses/{{ $json.sha }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: $json.state, context: 'migration-safety', description: $json.description }) }}"
+      }
+    },
+    {
+      "id": "01fb5385-c1d4-5ab0-b4ce-7b8a960188f8",
+      "name": "Anything to say?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4500,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "63d285c6-014c-5e0c-b872-f8dd694b540a",
+              "leftValue": "={{ $json.comment !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "286e1638-ccf6-5893-b00e-75ad121cee80",
+      "name": "Comment findings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4740,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $json.repo }}/issues/{{ $json.number }}/comments",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $json.comment }) }}"
+      }
+    },
+    {
+      "id": "1def9402-13ec-550a-8ddf-dccbe2351e08",
+      "name": "Log check",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4500,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "pr": "={{ $json.repo }}#{{ $json.number }}",
+            "sha": "={{ $json.sha }}",
+            "decision": "={{ $json.verdict }}",
+            "rules": "={{ $json.findings.map((f) => f.rule).join(', ') }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "7c393c11-d7c0-5707-bafd-6b5617835a88",
+      "name": "Blocked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ba960ed1-c090-59f4-b4f0-0cfa195b5038",
+              "leftValue": "={{ $json.verdict === 'blocked' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6a6b9bc8-e5b3-5f4c-a8b2-905b5c798899",
+      "name": "Ask a database reviewer",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.dbaChannel }}"
+        },
+        "message": "={{ $json.repo }}#{{ $json.number }}\n{{ $json.comment }}\n\nAllow this migration to merge?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "89c088ff-5dc2-57f6-85ec-f2b016ab5e1d",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "65c0a30f-20ad-5b67-9783-79a7cb2bc603",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9a587af3-a8e2-55d5-85f0-fec0c064ae71",
+      "name": "Mark approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Lint the migrations').first().json.repo }}/statuses/{{ $('Lint the migrations').first().json.sha }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'success', context: 'migration-safety', description: 'Approved by a database reviewer.' }) }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "20801258-7a38-57f7-82c2-61d011738fea",
+      "name": "Remember the approval",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5760,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "pr": "={{ $('Lint the migrations').first().json.repo }}#{{ $('Lint the migrations').first().json.number }}",
+            "sha": "={{ $('Lint the migrations').first().json.sha }}",
+            "decision": "approved"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "0f8544c8-abcc-5ab0-9576-1436ea39ee40",
+      "name": "Tell the author",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5760,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Lint the migrations').first().json.repo }}/issues/{{ $('Lint the migrations').first().json.number }}/comments",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: 'The database review did not approve this migration. Please change it as described above and push again.' }) }}"
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Pull request webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read the event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the event": {
+      "main": [
+        [
+          {
+            "node": "Worth checking?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Worth checking?": {
+      "main": [
+        [
+          {
+            "node": "List changed files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List changed files": {
+      "main": [
+        [
+          {
+            "node": "Keep migration files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep migration files": {
+      "main": [
+        [
+          {
+            "node": "Any migrations?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any migrations?": {
+      "main": [
+        [
+          {
+            "node": "One item per migration",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pass pull requests without migrations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per migration": {
+      "main": [
+        [
+          {
+            "node": "Fetch migration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch migration": {
+      "main": [
+        [
+          {
+            "node": "Collect the SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect the SQL": {
+      "main": [
+        [
+          {
+            "node": "Read table sizes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read table sizes": {
+      "main": [
+        [
+          {
+            "node": "Keep sizes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep sizes": {
+      "main": [
+        [
+          {
+            "node": "Read index owners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read index owners": {
+      "main": [
+        [
+          {
+            "node": "Keep indexes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep indexes": {
+      "main": [
+        [
+          {
+            "node": "Read earlier decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier decisions": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Lint the migrations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lint the migrations": {
+      "main": [
+        [
+          {
+            "node": "Set commit status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to say?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log check",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Blocked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to say?": {
+      "main": [
+        [
+          {
+            "node": "Comment findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blocked?": {
+      "main": [
+        [
+          {
+            "node": "Ask a database reviewer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask a database reviewer": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Mark approved",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Remember the approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tell the author",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Pull request webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "action": "opened",
+            "repository": {
+              "full_name": "acme/shop"
+            },
+            "pull_request": {
+              "number": 88,
+              "draft": false,
+              "state": "open",
+              "head": {
+                "sha": "d00d88"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "List changed files": [
+      {
+        "json": {
+          "filename": "db/migrations/0042_orders_search.sql",
+          "status": "added"
+        }
+      },
+      {
+        "json": {
+          "filename": "src/orders.js",
+          "status": "modified"
+        }
+      },
+      {
+        "json": {
+          "filename": "db/migrations/0043_coupons.sql",
+          "status": "added"
+        }
+      }
+    ],
+    "Pass pull requests without migrations": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Fetch migration": [
+      {
+        "json": {
+          "data": "-- speed up order search; DROP TABLE orders; is only a comment\nCREATE INDEX idx_orders_email ON public.orders (email);\nALTER TABLE orders\n  ADD COLUMN source text NOT NULL DEFAULT 'web; truncate orders',\n  ALTER COLUMN total TYPE numeric(12,2);\n"
+        }
+      },
+      {
+        "json": {
+          "data": "CREATE TABLE coupon_uses (id bigint primary key);\nCREATE INDEX ON coupon_uses (id);\nALTER TABLE \"Coupons\" ADD CONSTRAINT coupons_code_key UNIQUE (code);\n"
+        }
+      }
+    ],
+    "Read table sizes": [
+      {
+        "json": {
+          "name": "coupons",
+          "rows": 420
+        }
+      },
+      {
+        "json": {
+          "name": "orders",
+          "rows": 2400000
+        }
+      }
+    ],
+    "Read index owners": [
+      {
+        "json": {
+          "index": "idx_orders_old",
+          "table": "orders"
+        }
+      }
+    ],
+    "Read earlier decisions": [],
+    "Set commit status": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Comment findings": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log check": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask a database reviewer": [
+      {
+        "json": {
+          "data": {
+            "approved": false
+          }
+        }
+      }
+    ],
+    "Mark approved": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Remember the approval": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell the author": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

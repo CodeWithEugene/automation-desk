@@ -1,0 +1,197 @@
+nodes:
+  - name: Upload webhook
+    section: 1. Receive the file
+    type: webhook
+    params: {httpMethod: POST, path: csv-import, authentication: headerAuth, options: {}}
+    note: "Body: fileId, dataset, uploader"
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, driveApi: "https://www.googleapis.com/drive/v3", slackChannel: "#data-imports", maxBytes: 5000000, maxRows: 50000, maxBadPct: 10, rejectBadPct: 40, sizeDropPct: 50}
+  - name: Check request
+    type: code
+    code: |
+      const body = $('Upload webhook').first().json.body;
+      const fileId = String(body.fileId);
+      if (!/^[A-Za-z0-9_-]{5,100}$/.test(fileId)) throw new Error('fileId is not a Drive file ID');
+      return [{ json: { now: new Date().toISOString(), fileId, dataset: String(body.dataset), uploader: String(body.uploader) } }];
+  - name: Get file details
+    type: httpRequest
+    note: Name, size and content hash
+    params:
+      url: "={{ $('Settings').first().json.driveApi }}/files/{{ $json.fileId }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleDriveOAuth2Api
+      sendQuery: true
+      queryParameters: {parameters: [{name: fields, value: "id,name,md5Checksum,size"}]}
+  - {name: "Small enough?", type: if, when: "Number($json.size) <= $('Settings').first().json.maxBytes"}
+  - name: Refuse large file
+    type: gmail
+    after: "Small enough?:false"
+    params: {sendTo: "={{ $('Check request').first().json.uploader }}", subject: "=Not imported: {{ $json.name }}", emailType: text, message: "The file is larger than the import limit. Split it into smaller files and upload them again."}
+
+  - name: Find earlier import
+    section: 2. Skip content already loaded
+    type: postgres
+    after: "Small enough?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT status, file_name FROM csv_imports WHERE dataset = $1 AND md5 = $2 AND status = 'loaded' LIMIT 1"
+      options: {queryReplacement: "={{ [$('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum] }}"}
+  - {name: "New content?", type: if, when: "!$('Find earlier import').all().some((i) => i.json.status)"}
+  - name: Record duplicate
+    type: postgres
+    after: "New content?:false"
+    params:
+      operation: executeQuery
+      query: &record "INSERT INTO csv_imports (file_id, dataset, md5, file_name, status, total_rows, loaded_rows, reasons, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING file_id"
+      options: {queryReplacement: "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'duplicate', 0, 0, 'Same content was already loaded', $('Check request').first().json.now] }}"}
+  - name: Tell uploader duplicate
+    type: gmail
+    after: "New content?:false"
+    params: {sendTo: "={{ $('Check request').first().json.uploader }}", subject: "=Already imported: {{ $('Get file details').first().json.name }}", emailType: text, message: "=A file with exactly this content was already loaded into {{ $('Check request').first().json.dataset }}. Nothing was changed."}
+
+  - name: Read contract
+    section: 3. Gather rules and data
+    type: googleSheets
+    after: "New content?:true"
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Contracts}
+  - name: Read recent sizes
+    type: postgres
+    after: "New content?:true"
+    always: true
+    note: Spots a cut-off export
+    params:
+      operation: executeQuery
+      query: "SELECT total_rows::int AS total_rows FROM csv_imports WHERE dataset = $1 AND status = 'loaded' ORDER BY created_at DESC LIMIT 5"
+      options: {queryReplacement: "={{ [$('Check request').first().json.dataset] }}"}
+  - name: Download file
+    type: httpRequest
+    after: "New content?:true"
+    params:
+      url: "={{ $('Settings').first().json.driveApi }}/files/{{ $('Check request').first().json.fileId }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleDriveOAuth2Api
+      sendQuery: true
+      queryParameters: {parameters: [{name: alt, value: media}]}
+      options: {response: {response: {responseFormat: text}}}
+  - name: Find existing keys
+    type: postgres
+    always: true
+    note: Only keys that appear in the file
+    params:
+      operation: executeQuery
+      query: "SELECT record_key FROM imported_records WHERE dataset = $1 AND strpos(lower($2), split_part(record_key, '|', 1)) > 0"
+      options: {queryReplacement: "={{ [$('Check request').first().json.dataset, $('Download file').first().json.data] }}"}
+  - name: Wait for rules and data
+    type: merge
+    after: [Read contract, Read recent sizes, Find existing keys]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const request = $('Check request').first().json;
+      const info = $('Get file details').first().json;
+      const settings = $('Settings').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const yes = (v) => String(v).trim().toLowerCase() === 'yes';
+      const number = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
+      const split = (v) => String(v).split('|').map((s) => s.trim()).filter(Boolean);
+      return [{ json: {
+        now: request.now,
+        file: { id: request.fileId, name: info.name, md5: info.md5Checksum, dataset: request.dataset, uploader: request.uploader },
+        text: $('Download file').first().json.data,
+        contract: all('Read contract').filter((c) => c.dataset === request.dataset).map((c) => ({ column: c.column, aliases: split(c.aliases), type: c.type, required: yes(c.required), unique: yes(c.unique), allowed: split(c.allowed), min: number(c.min), max: number(c.max) })),
+        existingKeys: all('Find existing keys').map((r) => r.record_key).filter(Boolean),
+        previousRows: all('Read recent sizes').map((r) => r.total_rows).filter((n) => n !== undefined && n !== null),
+        settings: { maxRows: settings.maxRows, maxBadPct: settings.maxBadPct, rejectBadPct: settings.rejectBadPct, sizeDropPct: settings.sizeDropPct },
+      } }];
+
+  - {name: Check file, section: 4. Decide, type: logic}
+  - {name: Route by outcome, type: switch, route: "['load', 'approve', 'reject'].indexOf($json.route)", outputs: 3}
+
+  - name: Ask data owner
+    section: 5. Approve a doubtful load
+    type: slack
+    after: "Route by outcome:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.message }}\n\n{{ $json.report }}\n\nLoad the good rows?"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Record refusal
+    type: postgres
+    after: "Approved?:false"
+    params:
+      operation: executeQuery
+      query: *record
+      options: {queryReplacement: "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'refused', $('Check file').first().json.totalRows, 0, $('Check file').first().json.reasons.join('; '), $('Check request').first().json.now] }}"}
+  - name: Email refusal
+    type: gmail
+    after: "Approved?:false"
+    params: {sendTo: "={{ $('Check request').first().json.uploader }}", subject: "=Not imported: {{ $('Get file details').first().json.name }}", emailType: text, message: "={{ $('Check file').first().json.message }}\nThe data owner declined the load.\n\n{{ $('Check file').first().json.report }}"}
+
+  - name: Load rows
+    section: 6. Load and report
+    type: postgres
+    after: ["Route by outcome:0", "Approved?:true"]
+    always: true
+    note: One statement, existing keys are left alone
+    params:
+      operation: executeQuery
+      query: "INSERT INTO imported_records (dataset, record_key, data, file_id) SELECT $1, r->>'key', r->'data', $2 FROM jsonb_array_elements($3::jsonb) AS r ON CONFLICT (dataset, record_key) DO NOTHING RETURNING record_key"
+      options: {queryReplacement: "={{ [$('Check request').first().json.dataset, $('Check request').first().json.fileId, JSON.stringify($('Check file').first().json.rows)] }}"}
+  - name: Count inserted
+    type: code
+    code: |
+      const out = $('Check file').first().json;
+      return [{ json: { inserted: $input.all().filter((i) => i.json.record_key !== undefined && i.json.record_key !== null).length, expected: out.rows.length, rejected: out.rejected } }];
+  - name: Record import
+    type: postgres
+    params:
+      operation: executeQuery
+      query: *record
+      options: {queryReplacement: "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'loaded', $('Check file').first().json.totalRows, $json.inserted, $('Check file').first().json.reasons.join('; '), $('Check request').first().json.now] }}"}
+  - {name: "Count mismatch?", type: if, after: Count inserted, when: "$json.inserted !== $json.expected"}
+  - name: Alert count mismatch
+    type: slack
+    after: "Count mismatch?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: {{ $('Get file details').first().json.name }}: {{ $json.expected }} rows were sent to {{ $('Check request').first().json.dataset }} but {{ $json.inserted }} were inserted. Another load may have added the same keys."}
+  - name: Post summary
+    type: slack
+    after: Count inserted
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $('Check file').first().json.message }} Inserted {{ $json.inserted }}."}
+  - name: Email import report
+    type: gmail
+    after: Count inserted
+    params: {sendTo: "={{ $('Check request').first().json.uploader }}", subject: "=Imported: {{ $('Get file details').first().json.name }}", emailType: text, message: "={{ $('Check file').first().json.message }}\nInserted {{ $json.inserted }} row(s) into {{ $('Check request').first().json.dataset }}.{{ $json.rejected.length ? '\\n\\nRows held back. Fix them and upload only those rows:\\n' + $('Check file').first().json.report : '' }}"}
+
+  - name: Record rejection
+    section: 7. Reject the file
+    type: postgres
+    after: "Route by outcome:2"
+    params:
+      operation: executeQuery
+      query: *record
+      options: {queryReplacement: "={{ [$('Check request').first().json.fileId, $('Check request').first().json.dataset, $('Get file details').first().json.md5Checksum, $('Get file details').first().json.name, 'rejected', $json.totalRows, 0, $json.reasons.join('; '), $('Check request').first().json.now] }}"}
+  - name: Email rejection
+    type: gmail
+    after: "Route by outcome:2"
+    params: {sendTo: "={{ $('Check request').first().json.uploader }}", subject: "=Not imported: {{ $('Get file details').first().json.name }}", emailType: text, message: "={{ $json.message }}\nNothing was loaded.\n\n{{ $json.report }}"}
+
+  - name: One row per problem
+    section: 8. Quarantine bad rows
+    type: splitOut
+    after: [Count inserted, "Route by outcome:2"]
+    params: {fieldToSplitOut: rejected, options: {}}
+  - name: Append rejected rows
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Rejected}
+      columns: {mappingMode: autoMapInputData, value: {}}

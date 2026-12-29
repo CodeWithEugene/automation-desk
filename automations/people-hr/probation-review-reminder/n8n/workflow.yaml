@@ -1,0 +1,149 @@
+nodes:
+  - name: Every weekday morning
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 7 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, bambooDomain: example, calendarId: hr-reviews@example.com, hrChannel: "#people-ops", hrLead: hr-lead@example.com, reviewFormUrl: "https://forms.example.com/probation", jiraProjectId: "10000", jiraIssueTypeId: "10001", trackHiresFrom: "2026-06-01", probationMonths: 6, noticeDays: 14, remindDays: 21, urgentDays: 7, midpointLeadDays: 7, absenceFlagDays: 20, repeatDays: 7}
+  - name: Read the clock
+    type: code
+    code: |
+      return [{ json: { now: new Date().toISOString() } }];
+
+  - name: Read employees
+    section: 2. Collect records
+    type: httpRequest
+    retry: true
+    note: BambooHR custom report
+    params:
+      method: POST
+      url: "=https://{{ $('Settings').first().json.bambooDomain }}.bamboohr.com/api/v1/reports/custom"
+      authentication: genericCredentialType
+      genericAuthType: httpBasicAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: format, value: json}]}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ title: 'Probation', fields: ['displayName', 'department', 'hireDate', 'supervisorEmail', 'status', 'customProbationEndDate'] }) }}"
+  - name: Read approved leave
+    type: httpRequest
+    after: Read the clock
+    always: true
+    params:
+      url: "=https://{{ $('Settings').first().json.bambooDomain }}.bamboohr.com/api/v1/time_off/requests"
+      authentication: genericCredentialType
+      genericAuthType: httpBasicAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: start, value: "={{ $('Settings').first().json.trackHiresFrom }}"}
+          - {name: end, value: "={{ $('Read the clock').first().json.now.slice(0, 10) }}"}
+          - {name: status, value: approved}
+  - name: Read review forms
+    type: googleSheets
+    after: Read the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reviews}
+  - name: Read reminder log
+    type: googleSheets
+    after: Read the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reminders}
+  - name: Read HR partners
+    type: googleSheets
+    after: Read the clock
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Partners}
+  - name: Wait for records
+    section: 3. Work out deadlines
+    type: merge
+    after: [Read employees, Read approved leave, Read review forms, Read reminder log, Read HR partners]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const settings = $('Settings').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const text = (v) => (v === undefined || v === null || v === '' ? null : v);
+      const employees = $('Read employees').first().json.employees.map((e) => ({ id: String(e.id), name: e.displayName, department: e.department || '',
+        hireDate: e.hireDate === '0000-00-00' ? null : text(e.hireDate), managerEmail: text(e.supervisorEmail), status: e.status, endDateOverride: text(e.customProbationEndDate) }));
+      const keys = ['trackHiresFrom', 'probationMonths', 'noticeDays', 'remindDays', 'urgentDays', 'midpointLeadDays', 'absenceFlagDays', 'repeatDays', 'hrLead', 'reviewFormUrl'];
+      return [{ json: {
+        now: $('Read the clock').first().json.now, employees,
+        leave: all('Read approved leave').filter((x) => x.employeeId).map((x) => ({ employeeId: String(x.employeeId), start: x.start, end: x.end })),
+        reviews: all('Read review forms').filter((r) => r.employeeId).map((r) => ({ employeeId: String(r.employeeId), stage: r.stage, outcome: r.outcome, submittedAt: r.submittedAt, extendedTo: text(r.extendedTo), confirmedInWritingOn: text(r.confirmedInWritingOn) })),
+        reminders: all('Read reminder log').filter((r) => r.key).map((r) => ({ key: r.key, sentOn: r.sentOn })),
+        partners: all('Read HR partners').filter((p) => p.department).map((p) => ({ department: p.department, email: p.email })),
+        settings: Object.fromEntries(keys.map((k) => [k, settings[k]])),
+      } }];
+  - {name: Review deadlines, type: logic}
+
+  - name: One per manager mail
+    section: 4. Ask managers
+    type: splitOut
+    after: Review deadlines
+    params: {fieldToSplitOut: managerMails, options: {}}
+  - name: Email manager
+    type: gmail
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: One per review slot
+    type: splitOut
+    after: Review deadlines
+    params: {fieldToSplitOut: bookings, options: {}}
+  - name: Book review slot
+    type: googleCalendar
+    note: Puts the review in the diary
+    params:
+      calendar: {__rl: true, mode: id, value: "={{ $('Settings').first().json.calendarId }}"}
+      start: "={{ $json.date }}T09:00:00Z"
+      end: "={{ $json.date }}T09:30:00Z"
+      additionalFields: {summary: "={{ $json.summary }}", description: "={{ $json.description }}", attendees: "={{ $json.attendee }}", sendUpdates: all}
+
+  - name: One per escalation
+    section: 5. Escalate to HR
+    type: splitOut
+    after: Review deadlines
+    params: {fieldToSplitOut: escalations, options: {}}
+  - name: Email HR partner
+    type: gmail
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: One per HR ticket
+    type: splitOut
+    after: Review deadlines
+    params: {fieldToSplitOut: tickets, options: {}}
+  - name: Open HR ticket
+    type: jira
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.summary }}"
+      additionalFields: {description: "={{ $json.description }}"}
+  - name: Anything for HR?
+    type: if
+    after: Review deadlines
+    when: "Boolean($json.hrText)"
+  - name: Post HR digest
+    type: slack
+    after: "Anything for HR?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.hrChannel }}"}, text: "={{ $json.hrText }}"}
+
+  - name: One per log row
+    section: 6. Remember what was sent
+    type: splitOut
+    after: Review deadlines
+    note: Runs last, so a failed run repeats
+    params: {fieldToSplitOut: logRows, options: {}}
+  - name: Log reminders
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reminders}
+      columns: {mappingMode: autoMapInputData, value: {}}

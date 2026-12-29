@@ -1,0 +1,61 @@
+title: Disable accounts that have stopped signing in, with warning and approval
+summary: Finds idle Entra ID users each week, warns them and their manager, disables after a grace period once approved, and refuses to act when the data looks wrong.
+effort: L
+tags: [security, identity, entra-id, access-hygiene]
+problem: >
+  Accounts of people who moved on, contractors and old guests stay enabled for years and are a favourite target. Cleaning
+  them up by script is risky: one missing permission makes every account look unused, and break-glass accounts are idle by design.
+who: [IT administrators, Security teams on Microsoft 365]
+bottlenecks:
+  - {before: Somebody exports sign-in dates now and then, after: A weekly run sorts every account}
+  - {before: Accounts are disabled without notice and tickets follow, after: "The owner and manager get 14 days notice, and signing in cancels it"}
+  - {before: A script disables service or emergency accounts, after: "Group, sheet and name exemptions, and privileged accounts are only reported"}
+  - {before: Missing data disables everyone, after: Coverage and batch size checks stop the run}
+trigger: {type: schedule, detail: Mondays.}
+inputs:
+  - {name: users, type: array, source: "Graph users with signInActivity", required: true}
+  - {name: "exemptIds, privilegedIds", type: arrays, source: Two Entra groups, required: true}
+  - {name: log, type: "array of {userId, stage, at}", source: History tab, required: false}
+  - {name: exemptions, type: "array of {userPrincipalName, until}", source: Exemptions tab, required: false}
+outputs:
+  - {name: warn, type: array, destination: Email to user and manager}
+  - {name: disable, type: array, destination: Entra ID after approval}
+  - {name: records, type: array, destination: History tab}
+  - {name: report, type: string, destination: Slack}
+steps:
+  - {name: Weekly run, kind: trigger, detail: Mondays., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read directory and history, kind: fetch, detail: "Users with sign-in activity, two groups, two sheet tabs.", make: "HTTP, Google Sheets", zapier: "Webhooks, Google Sheets"}
+  - {name: Sort the accounts, kind: decision, detail: "Warn, disable, clear, restore, flag or leave alone.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Warn, kind: action, detail: Mail to the user with the manager copied., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Approve, kind: human, detail: One Slack approval for the batch., make: Slack, zapier: Slack}
+  - {name: Disable, kind: action, detail: "accountEnabled false and sessions revoked.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Remember and report, kind: store, detail: History rows and notes for IT., make: "Google Sheets, Slack", zapier: "Google Sheets, Slack"}
+decision_rules:
+  - "Idle means days since the last successful sign-in, else the latest attempt, else creation. Members 90 days, guests 60."
+  - "Exempt group, unexpired sheet exemption and names starting svc- or sa- are skipped."
+  - "Privileged and on-premises accounts are reported, never changed."
+  - "Warn first. Disable only 14 days later, still idle, with approval. A sign-in clears the warning."
+  - "Re-enabled by someone else: left alone for 60 days."
+  - "Disabled for 90 days: listed once for deletion review. Nothing is deleted."
+  - "Stop when under half of accounts older than 30 days have any sign-in data."
+  - "Hold the batch when it is over five accounts and over 5% of enabled accounts."
+failure_modes:
+  - {what: "No licence or permission for sign-in data", handling: The coverage check stops the run}
+  - {what: More users or members than one page, handling: The run fails rather than work on part of the directory. Add paging}
+  - {what: Nobody approves, handling: "Nothing is disabled; asked again next week"}
+  - {what: A warning is not delivered, handling: "Check the sender mailbox. The approval list is the last check before disabling"}
+idempotency: Each stage is written to the History tab and read back, so a second run does not warn or flag twice.
+security: The app registration can disable users, so keep its secret safe and give it no more than it needs. Editors of the sheet can exempt accounts; limit who can edit.
+limits: >
+  Looks at sign-ins to Entra ID only. An account used solely by local passwords elsewhere looks idle. Accounts created before April 2020 may lack old dates.
+  One page of 500 users without paging.
+  Microsoft lists no application permission for reading a user's manager, so check that your token can; if not, the warning goes to the user only. Disabling an account that holds an admin role also needs a directory role on the app.
+metrics: [Enabled accounts idle past the limit, Accounts disabled per month, Re-enable requests after disabling]
+setup:
+  - "Register an app with User.Read.All, AuditLog.Read.All, GroupMember.Read.All, User.EnableDisableAccount.All, User.RevokeSessions.All and Mail.Send. Reading sign-in activity needs Entra ID P1 or P2."
+  - "Create the two groups and put break-glass accounts in the exempt one."
+  - "Create a Google Sheet with tabs History (userId, userPrincipalName, stage, at) and Exemptions (userPrincipalName, until, reason)."
+  - "Run once with the Slack approval declined and check the warning list before letting warnings out."
+sources:
+  - {title: "Microsoft Entra: manage inactive user accounts", url: "https://learn.microsoft.com/en-us/entra/identity/monitoring-health/howto-manage-inactive-user-accounts", note: "Queries, permissions, licence, 90 to 180 day window"}
+  - {title: "Graph signInActivity resource", url: "https://learn.microsoft.com/en-us/graph/api/resources/signinactivity?view=graph-rest-1.0", note: "Attempt and success dates and their history limits"}

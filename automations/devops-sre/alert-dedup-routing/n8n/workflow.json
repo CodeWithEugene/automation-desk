@@ -205,7 +205,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO alert_rejects (problem, payload) VALUES ($1, $2::jsonb) RETURNING id",
+        "query": "WITH done AS (INSERT INTO alert_rejects (problem, payload) VALUES ($1, $2::jsonb) RETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.problem, JSON.stringify($('Alertmanager webhook').first().json.body ?? null)] }}"
         }
@@ -228,7 +228,8 @@
           "value": "={{ $('Settings').first().json.platformChannel }}"
         },
         "text": "=:warning: An alert delivery could not be read: {{ $('Normalise alerts').first().json.problem }}. It is saved in alert_rejects. Check Alertmanager directly."
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "da72db72-8773-5b30-adb7-7763b30d2b27",
@@ -260,7 +261,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO alert_deliveries AS d (delivery_id, claimed_at, finished)\nVALUES (encode(sha256(convert_to($1, 'UTF8')), 'hex'), now(), false)\nON CONFLICT (delivery_id) DO UPDATE SET claimed_at = now(), finished = false\nWHERE (d.finished AND d.claimed_at < now() - interval '4 minutes') OR (NOT d.finished AND d.claimed_at < now() - interval '2 minutes')\nRETURNING delivery_id AS \"deliveryId\"",
+        "query": "WITH done AS (INSERT INTO alert_deliveries AS d (delivery_id, claimed_at, finished)\nVALUES (encode(sha256(convert_to($1, 'UTF8')), 'hex'), now(), false)\nON CONFLICT (delivery_id) DO UPDATE SET claimed_at = now(), finished = false\nWHERE (d.finished AND d.claimed_at < now() - interval '4 minutes') OR (NOT d.finished AND d.claimed_at < now() - interval '2 minutes')\nRETURNING delivery_id AS \"deliveryId\") SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.delivery.text] }}"
         }
@@ -319,7 +320,8 @@
           "queryReplacement": "={{ [$('Normalise alerts').first().json.delivery.text] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "5d4385eb-b3a9-5ed2-bb67-7668676189d6",
@@ -408,6 +410,7 @@
         }
       },
       "alwaysOutputData": true,
+      "executeOnce": true,
       "notes": "These alerts, plus everything that shares a page with them",
       "notesInFlow": true
     },
@@ -427,7 +430,8 @@
           "queryReplacement": "={{ [JSON.stringify([...new Set($('Normalise alerts').first().json.alerts.map((a) => a.service))])] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "f14758f0-5a56-5027-823b-53b83b51189e",
@@ -442,7 +446,8 @@
         "operation": "executeQuery",
         "query": "SELECT service, environment, alertname, reason,\n  to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"startsAt\",\n  to_char(ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"endsAt\"\nFROM maintenance_windows WHERE ends_at > now() ORDER BY starts_at, id"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "b980a21d-9cd1-5cd8-b6b7-3d556337774d",
@@ -631,7 +636,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO alert_state (alert_key, severity, notified_severity, notified_open, open, opened_at, last_seen_at, last_notified_at, page_key, changes, flapping, occurrences)\nSELECT \"alertKey\", severity, \"notifiedSeverity\", \"notifiedOpen\", open, \"openedAt\", \"lastSeenAt\", \"lastNotifiedAt\", \"pageKey\", changes, flapping, occurrences\nFROM jsonb_to_recordset($1::jsonb) AS r(\"alertKey\" text, severity text, \"notifiedSeverity\" text, \"notifiedOpen\" int, open jsonb, \"openedAt\" timestamptz, \"lastSeenAt\" timestamptz, \"lastNotifiedAt\" timestamptz, \"pageKey\" text, changes jsonb, flapping boolean, occurrences int)\nON CONFLICT (alert_key) DO UPDATE SET severity = EXCLUDED.severity, notified_severity = EXCLUDED.notified_severity, notified_open = EXCLUDED.notified_open, open = EXCLUDED.open, opened_at = EXCLUDED.opened_at,\n  last_seen_at = EXCLUDED.last_seen_at, last_notified_at = EXCLUDED.last_notified_at, page_key = EXCLUDED.page_key, changes = EXCLUDED.changes, flapping = EXCLUDED.flapping, occurrences = EXCLUDED.occurrences\nWHERE alert_state.last_seen_at <= EXCLUDED.last_seen_at\nRETURNING alert_key",
+        "query": "WITH done AS (INSERT INTO alert_state (alert_key, severity, notified_severity, notified_open, open, opened_at, last_seen_at, last_notified_at, page_key, changes, flapping, occurrences)\nSELECT \"alertKey\", severity, \"notifiedSeverity\", \"notifiedOpen\", open, \"openedAt\", \"lastSeenAt\", \"lastNotifiedAt\", \"pageKey\", changes, flapping, occurrences\nFROM jsonb_to_recordset($1::jsonb) AS r(\"alertKey\" text, severity text, \"notifiedSeverity\" text, \"notifiedOpen\" int, open jsonb, \"openedAt\" timestamptz, \"lastSeenAt\" timestamptz, \"lastNotifiedAt\" timestamptz, \"pageKey\" text, changes jsonb, flapping boolean, occurrences int)\nON CONFLICT (alert_key) DO UPDATE SET severity = EXCLUDED.severity, notified_severity = EXCLUDED.notified_severity, notified_open = EXCLUDED.notified_open, open = EXCLUDED.open, opened_at = EXCLUDED.opened_at,\n  last_seen_at = EXCLUDED.last_seen_at, last_notified_at = EXCLUDED.last_notified_at, page_key = EXCLUDED.page_key, changes = EXCLUDED.changes, flapping = EXCLUDED.flapping, occurrences = EXCLUDED.occurrences\nWHERE alert_state.last_seen_at <= EXCLUDED.last_seen_at\nRETURNING alert_key) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$json.states] }}"
         }
@@ -649,12 +654,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO alert_decisions (alert_key, action, reason, service, team, decided_at)\nSELECT \"alertKey\", action, reason, service, team, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r(\"alertKey\" text, action text, reason text, service text, team text)\nRETURNING id",
+        "query": "WITH done AS (INSERT INTO alert_decisions (alert_key, action, reason, service, team, decided_at)\nSELECT \"alertKey\", action, reason, service, team, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r(\"alertKey\" text, action text, reason text, service text, team text)\nRETURNING id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Rows to save').first().json.decisions, $('Rows to save').first().json.now] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "f3df9a51-d8f3-5d24-9979-e704d2106059",
@@ -667,12 +673,13 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE alert_deliveries SET finished = true WHERE delivery_id = encode(sha256(convert_to($1, 'UTF8')), 'hex') RETURNING delivery_id",
+        "query": "WITH done AS (UPDATE alert_deliveries SET finished = true WHERE delivery_id = encode(sha256(convert_to($1, 'UTF8')), 'hex') RETURNING delivery_id) SELECT * FROM done",
         "options": {
           "queryReplacement": "={{ [$('Rows to save').first().json.delivery.text] }}"
         }
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "id": "d7221d70-7a6b-53a3-90a1-17f5fc3b8903",

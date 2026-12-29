@@ -1,0 +1,196 @@
+nodes:
+  - {name: Every Monday, section: 1. Start, type: scheduleTrigger, params: {rule: {interval: [{field: cronExpression, expression: "0 7 * * 1"}]}}}
+  - name: Settings
+    type: set
+    json: {project: default, environment: production, repo: acme/shop, sheetId: YOUR_SHEET_ID, channel: "#engineering", minAgeDays: 30, quietDays: 30, longLivedDays: 180, askAgainDays: 90, maxIssues: 5, maxArchive: 5, keepTags: [permanent, kill-switch]}
+  - name: List flags
+    section: 2. Read LaunchDarkly
+    type: httpRequest
+    params:
+      url: "=https://app.launchdarkly.com/api/v2/flags/{{ $('Settings').first().json.project }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: env, value: "={{ $('Settings').first().json.environment }}"}, {name: summary, value: "1"}, {name: sort, value: creationDate}, {name: limit, value: "100"}]}
+  - name: Read flag statuses
+    type: httpRequest
+    params:
+      url: "=https://app.launchdarkly.com/api/v2/flag-statuses/{{ $('Settings').first().json.project }}/{{ $('Settings').first().json.environment }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Read code references
+    type: httpRequest
+    params:
+      url: "=https://app.launchdarkly.com/api/v2/code-refs/statistics/{{ $('Settings').first().json.project }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Find cleanup issues
+    always: true
+    section: 3. Read what the team already did
+    type: httpRequest
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: labels, value: flag-cleanup}, {name: state, value: all}, {name: per_page, value: "100"}]}
+  - name: Keep issue keys
+    type: code
+    code: |
+      const issues = $input.all().flatMap((i) => (Array.isArray(i.json) ? i.json : [i.json]));
+      const prefix = 'Remove feature flag: ';
+      return [{ json: { tracked: issues.map((x) => String(x.title ?? '')).filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length)) } }];
+  - name: Read exceptions
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Exceptions}
+  - name: Keep exceptions
+    type: code
+    code: |
+      return [{ json: { exceptions: $input.all().map((i) => i.json).filter((e) => e.key).map((e) => ({ key: e.key, until: String(e.until ?? '') })) } }];
+  - name: Read people
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: People}
+  - name: Keep people
+    type: code
+    code: |
+      return [{ json: { people: $input.all().map((i) => i.json).filter((p) => p.email && p.github).map((p) => ({ email: p.email, github: p.github })) } }];
+  - name: Read earlier decisions
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Decisions}
+  - name: Build input
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const list = $('List flags').first().json;
+      const flags = (list.items ?? []).map((f) => ({ key: f.key, temporary: f.temporary === true, tags: f.tags ?? [], created: f.creationDate,
+        email: f._maintainer?.email ?? null, on: f.environments?.[s.environment]?.on === true, changed: f.environments?.[s.environment]?.lastModified ?? f.creationDate }));
+      const statuses = ($('Read flag statuses').first().json.items ?? []).map((x) => ({ key: String(x._links?.parent?.href ?? '').split('/').pop(), status: x.name, lastRequested: x.lastRequested ?? null }));
+      const stats = $('Read code references').first().json.flags ?? {};
+      const refs = Object.keys(stats).sort().map((key) => ({ key, files: stats[key].reduce((n, r) => n + (r.fileCount ?? 0), 0), repos: stats[key].filter((r) => r.fileCount > 0).map((r) => r.name) }));
+      const declined = $input.all().map((i) => i.json).filter((d) => d.decision === 'declined').map((d) => ({ key: d.key, at: d.at }));
+      return [{ json: { now: new Date().toISOString(), settings: { minAgeDays: s.minAgeDays, quietDays: s.quietDays, longLivedDays: s.longLivedDays, askAgainDays: s.askAgainDays, maxIssues: s.maxIssues, maxArchive: s.maxArchive, keepTags: s.keepTags },
+        flags, statuses, scanned: refs.length > 0, refs, tracked: $('Keep issue keys').first().json.tracked, exceptions: $('Keep exceptions').first().json.exceptions,
+        people: $('Keep people').first().json.people, declined, total: list.totalCount ?? flags.length } }];
+
+  - {name: Judge the flags, section: 4. Judge, type: logic}
+  - name: Log run
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", remove: "={{ $json.remove.length }}", archive: "={{ $json.archive.length }}", investigate: "={{ $json.investigate.length }}"}, schema: []}
+  - {name: "Anything to report?", section: 5. Report, type: if, after: Judge the flags, when: "$json.status === 'action'"}
+  - name: Post report
+    type: slack
+    after: "Anything to report?:true"
+    params:
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      text: "={{ $json.report }}"
+
+  - name: One item per issue
+    section: 6. Ask for code removal
+    type: splitOut
+    after: Judge the flags
+    params: {fieldToSplitOut: issues, options: {}}
+  - name: Open cleanup issue
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ title: $json.title, body: $json.body, labels: ['flag-cleanup'], assignees: $json.assignees }) }}"
+  - name: Log opened issues
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Decisions}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", key: "={{ $('One item per issue').item.json.key }}", decision: issue}, schema: []}
+
+  - {name: "Anything to archive?", section: 7. Archive with approval, type: if, after: Judge the flags, when: "$json.archive.length > 0"}
+  - name: Approve archiving
+    type: slack
+    after: "Anything to archive?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      message: "=Archive these flags? No scanned code mentions them and nothing has requested them recently: {{ $json.archive.map((f) => f.key).join(', ') }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: List declined flags
+    type: code
+    after: "Approved?:false"
+    code: |
+      return $('Judge the flags').first().json.archive.map((f) => ({ json: { key: f.key } }));
+  - name: Log declined
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Decisions}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", key: "={{ $json.key }}", decision: declined}, schema: []}
+  - name: List approved flags
+    type: code
+    after: "Approved?:true"
+    code: |
+      return $('Judge the flags').first().json.archive.map((f) => ({ json: { key: f.key } }));
+  - name: Recheck status
+    type: httpRequest
+    onError: continue
+    note: The approval may be days old
+    params:
+      url: "=https://app.launchdarkly.com/api/v2/flag-statuses/{{ $('Settings').first().json.project }}/{{ $('Settings').first().json.environment }}/{{ $json.key }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Keep still inactive
+    type: code
+    code: |
+      const flags = $('List approved flags').all();
+      return $input.all().map((i, n) => ({ key: flags[n].json.key, status: i.json.name })).filter((f) => f.status === 'inactive').map((f) => ({ json: f }));
+  - name: Archive flag
+    type: httpRequest
+    params:
+      method: PATCH
+      url: "=https://app.launchdarkly.com/api/v2/flags/{{ $('Settings').first().json.project }}/{{ $json.key }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendHeaders: true
+      headerParameters: {parameters: [{name: content-type, value: application/json; domain-model=launchdarkly.semanticpatch}]}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ instructions: [{ kind: 'archiveFlag' }] }) }}"
+  - name: Log archived
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Decisions}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", key: "={{ $('Keep still inactive').item.json.key }}", decision: archived}, schema: []}
+  - name: Find flags that changed
+    type: code
+    after: Recheck status
+    code: |
+      const flags = $('List approved flags').all();
+      const left = $input.all().map((i, n) => (i.json.name === 'inactive' ? null : flags[n].json.key)).filter(Boolean);
+      return left.length ? [{ json: { left: left.join(', ') } }] : [];
+  - name: Report flags left alone
+    type: slack
+    params:
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      text: "=Not archived, because the status is no longer inactive or could not be read: {{ $json.left }}"

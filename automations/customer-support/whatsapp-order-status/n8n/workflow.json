@@ -1,0 +1,1028 @@
+{
+  "name": "WhatsApp order status answers with a safe handover",
+  "nodes": [
+    {
+      "id": "756083f1-e027-5fe7-8f22-746deca0e254",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## WhatsApp order status answers with a safe handover\nAnswers \"where is my order\" on WhatsApp from Shopify, only to the phone on the order, and hands late parcels and everything else to a person with a ticket.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with tabs Messages (messageId, from, at, outcome, order, reason) and OptOuts (from, at).\n2. Create and get approval for a utility template named order_status_update with two body variables.\n3. Point the Meta app's messages webhook at the workflow, behind a proxy that checks the signature.\n4. Set the phone number ID, shop URL, Zendesk URL and Slack channel in Settings.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 481
+      }
+    },
+    {
+      "id": "ce5ffca2-d6db-5637-9194-d4f24ec8e89c",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive once",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "7ae40121-58e7-523a-81de-acd93676c3e5",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Skip repeats",
+        "width": 700,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "12bf897e-4ea7-5207-bee3-40c4bfdaa418",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Find the order",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "40d46b8a-40a3-54a6-9dd1-4159d97d759f",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "c7d8b977-1e85-5bdd-973a-6718c5d33cbb",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Answer the customer",
+        "width": 220,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "849926ef-5061-59bc-b7ab-2a0ab981d4dd",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3590,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Hand over and record",
+        "width": 1420,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "8a6fb56d-2753-5c37-81f3-ebf81c07fe2a",
+      "name": "WhatsApp message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-order-status",
+        "options": {}
+      },
+      "webhookId": "125a4cba-2957-52a8-957a-1bba46f03442",
+      "notes": "Answers Meta at once, so slow lookups do not cause retries",
+      "notesInFlow": true
+    },
+    {
+      "id": "b5adc446-0e0b-57eb-97c3-66276b3335c7",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"supportChannel\": \"#support\",\n  \"phoneNumberId\": \"106540352242922\",\n  \"shopUrl\": \"https://example.myshopify.com\",\n  \"zendeskUrl\": \"https://example.zendesk.com\",\n  \"templateName\": \"order_status_update\",\n  \"maxRepliesPerHour\": 5,\n  \"staleTransitDays\": 4,\n  \"dispatchDays\": 3,\n  \"windowHours\": 24\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "58244c1b-6882-5ee5-90d3-8a4f208413e6",
+      "name": "Read message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const value = $('WhatsApp message').first().json.body?.entry?.[0]?.changes?.[0]?.value ?? {};\nconst m = value.messages?.[0];\nconst failed = (value.statuses ?? []).find((s) => s.status === 'failed');\nreturn [{ json: {\n  message: m ? { id: m.id, from: m.from, type: m.type, text: String(m.text?.body ?? '').slice(0, 1000), at: new Date(Number(m.timestamp) * 1000).toISOString() } : null,\n  failed: failed ? { to: failed.recipient_id, why: failed.errors?.[0]?.title ?? 'no reason given' } : null,\n} }];"
+      }
+    },
+    {
+      "id": "98ba28d9-e47f-5b58-8edf-ea7fe7c8cfe7",
+      "name": "Customer message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8cc940ce-c3ca-5222-b91a-f6c7fe567971",
+              "leftValue": "={{ Boolean($json.message && $json.message.from) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d7f7f21e-2ef0-5978-afef-6a3805464480",
+      "name": "Failed receipt?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "15bead1f-a26a-5cdf-8844-71083ed18e05",
+              "leftValue": "={{ Boolean($json.failed) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fd7972d6-96d4-5719-ba12-79776fc95f4a",
+      "name": "Warn failed delivery",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.supportChannel }}"
+        },
+        "text": "=:warning: WhatsApp did not deliver a message to the number ending {{ String($json.failed.to).slice(-4) }}: {{ $json.failed.why }}"
+      }
+    },
+    {
+      "id": "b83af3d5-a673-59df-b14c-6f6225bb4042",
+      "name": "Read message log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Messages"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "60c3eff4-8863-510c-ab08-54d62ca57baf",
+      "name": "Check history",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const rows = $input.all().map((i) => i.json).filter((r) => r.messageId);\nconst { message } = $('Read message').first().json;\nreturn [{ json: { message, seen: rows.some((r) => r.messageId === message.id), history: rows.map((r) => ({ from: String(r.from), at: r.at, outcome: r.outcome })).filter((r) => r.from === message.from) } }];"
+      }
+    },
+    {
+      "id": "31916e9b-cfe4-54e9-975f-27e52e0528e9",
+      "name": "New message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2c597c79-ed8f-52af-b38f-ebc9f93b6cc0",
+              "leftValue": "={{ !$json.seen }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c53286a8-12e8-5ace-a99c-328473fc59d2",
+      "name": "Find orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.shopUrl }}/admin/api/2026-10/graphql.json",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "shopifyAccessTokenApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: \"query($byName: String!, $byPhone: String!) { byName: orders(first: 1, query: $byName) { nodes { ...O } } byPhone: customers(first: 2, query: $byPhone) { nodes { orders(first: 5, sortKey: CREATED_AT, reverse: true) { nodes { ...O } } } } } fragment O on Order { name createdAt cancelledAt phone shippingAddress { phone } fulfillments(first: 5) { estimatedDeliveryAt inTransitAt deliveredAt trackingInfo { company number url } } }\", variables: { byName: 'name:' + (($json.message.text.match(/[0-9]+/g) ?? []).find((n) => n.length >= 4 && n.length <= 8) ?? '0'), byPhone: 'phone:+' + String($json.message.from).replace(/[^0-9]/g, '') } }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "By number in the text and by phone, in one query",
+      "notesInFlow": true
+    },
+    {
+      "id": "7b9e62d1-5c05-5d14-8252-cd4034da113c",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const data = $input.first().json.data;\nconst h = $('Check history').first().json;\nconst s = $('Settings').first().json;\nconst found = new Map();\nfor (const o of [...data.byName.nodes, ...data.byPhone.nodes.flatMap((c) => c.orders.nodes)]) {\n  found.set(o.name, {\n    name: o.name, createdAt: o.createdAt, cancelledAt: o.cancelledAt,\n    phones: [o.phone, o.shippingAddress?.phone].filter(Boolean),\n    shipments: o.fulfillments.map((f) => ({ company: f.trackingInfo[0]?.company ?? null, number: f.trackingInfo[0]?.number ?? null, url: f.trackingInfo[0]?.url ?? null, estimatedDeliveryAt: f.estimatedDeliveryAt, inTransitAt: f.inTransitAt, deliveredAt: f.deliveredAt })),\n  });\n}\nreturn [{ json: { now: new Date().toISOString(), message: h.message, history: h.history, orders: [...found.values()], settings: { maxRepliesPerHour: s.maxRepliesPerHour, staleTransitDays: s.staleTransitDays, dispatchDays: s.dispatchDays, windowHours: s.windowHours } } }];"
+      }
+    },
+    {
+      "id": "217f7090-aff4-5bc5-a5a7-f1d4fb551675",
+      "name": "Decide the answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst HOUR = 3_600_000;\nconst HUMAN = ['agent', 'human', 'person', 'refund', 'cancel', 'return', 'change', 'address', 'wrong', 'damaged', 'broken', 'missing', 'complaint', 'not received', 'never arrived', 'not arrived', \"didn't arrive\"];\nconst STATUS = ['where', 'track', 'status', 'deliver', 'shipped', 'order', 'arrive', 'parcel', 'package'];\nconst STOP = ['stop', 'unsubscribe'];\n\nconst digits = (s) => String(s ?? '').replace(/[^0-9]/g, '');\n// Compare the last 9 digits, so that +44 7700... and 07700... are the same phone.\nconst samePhone = (a, b) => digits(a).length >= 9 && digits(b).length >= 9 && digits(a).slice(-9) === digits(b).slice(-9);\nconst day = (t) => t.slice(0, 10);\nconst closed = (o) => Boolean(o.cancelledAt) || (o.shipments.length > 0 && o.shipments.every((s) => s.deliveredAt));\n\nmodule.exports = function run({ now, message, history, orders, settings }) {\n  const done = (action, reply, reason, extra = {}) => {\n    const late = (Date.parse(now) - Date.parse(message.at)) / HOUR >= settings.windowHours;\n    // Outside the 24 hour window WhatsApp only accepts an approved template, which can carry a status but not a question.\n    const channel = !reply ? 'none' : !late ? 'text' : extra.status ? 'template' : 'none';\n    return { action, channel, reply: channel === 'none' ? '' : reply, reason, escalate: action === 'handoff' || (late && Boolean(reply) && channel === 'none'), order: null, status: '', ...extra };\n  };\n  const text = message.text.toLowerCase().trim();\n  const words = text.split(/[^a-z']+/);\n  const has = (list) => list.find((w) => (w.includes(' ') ? text.includes(w) : words.some((x) => x.startsWith(w))));\n\n  if (STOP.includes(text)) return done('optout', 'You will get no more messages from us unless you write first.', 'asked to stop');\n  const sent = history.filter((h) => h.from === message.from && h.outcome !== 'quiet' && Date.parse(now) - Date.parse(h.at) < HOUR).length;\n  if (sent >= settings.maxRepliesPerHour) return done('quiet', '', `${sent} replies to this number in the last hour`);\n  if (message.type !== 'text') return done('handoff', 'Thanks. A colleague will look at what you sent.', `sent ${message.type}, not text`);\n  const human = has(HUMAN);\n  if (human) return done('handoff', 'Thanks. A colleague will take this over and reply here.', `mentions \"${human}\"`);\n\n  const number = (text.match(/[0-9]+/g) ?? []).find((n) => n.length >= 4 && n.length <= 8);\n  if (!number && !has(STATUS)) return done('handoff', 'Thanks. A colleague will read your message and reply here.', 'not an order status question');\n\n  const own = orders.filter((o) => o.phones.some((p) => samePhone(p, message.from)));\n  let order;\n  if (number) {\n    order = own.find((o) => digits(o.name) === number);\n    // One answer for \"no such order\" and \"not your order\", so that nobody can probe order numbers.\n    if (!order) return done('ask', `I could not match order ${number} to this phone number. Please check the number, or reply AGENT for a person.`, 'order not matched to the sender');\n  } else {\n    const open = own.filter((o) => !closed(o));\n    if (open.length > 1) return done('ask', `You have ${open.length} open orders: ${open.map((o) => o.name).join(', ')}. Which one do you mean?`, 'more than one open order');\n    order = open[0] ?? [...own].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];\n    if (!order) return done('ask', 'I found no order for this phone number. Please send the order number from your confirmation email.', 'no order for this phone');\n  }\n\n  const say = (action, status, reason) => done(action, `Order ${order.name}: ${status}`, reason, { order: order.name, status });\n  if (order.cancelledAt) return say('reply', `it was cancelled on ${day(order.cancelledAt)}. Reply AGENT if that is not what you expected.`, 'cancelled');\n  if (!order.shipments.length) {\n    const age = (Date.parse(now) - Date.parse(order.createdAt)) / (24 * HOUR);\n    if (age > settings.dispatchDays) return say('handoff', `it has not shipped yet and is later than usual. A colleague will check and reply here.`, `not shipped after ${Math.floor(age)} days`);\n    return say('reply', 'we are preparing it. You will get the tracking link when it ships.', 'not shipped yet');\n  }\n  const waiting = order.shipments.filter((s) => !s.deliveredAt);\n  if (!waiting.length) return say('reply', `it was delivered on ${day(order.shipments.map((s) => s.deliveredAt).sort().at(-1))}. If you do not have it, reply MISSING.`, 'delivered');\n  const s = waiting[0];\n  const track = `${s.company ?? 'Carrier'} ${s.number ?? ''}${s.url ? ` ${s.url}` : ''}`.trim();\n  const parts = order.shipments.length > 1 ? ` ${order.shipments.length - waiting.length} of ${order.shipments.length} parcels have arrived.` : '';\n  const overdue = s.estimatedDeliveryAt && Date.parse(now) - Date.parse(s.estimatedDeliveryAt) > 24 * HOUR;\n  const silent = !s.estimatedDeliveryAt && s.inTransitAt && Date.parse(now) - Date.parse(s.inTransitAt) > settings.staleTransitDays * 24 * HOUR;\n  if (overdue || silent) return say('handoff', `the parcel looks delayed. Tracking: ${track}. A colleague will chase the carrier and reply here.${parts}`, overdue ? `estimate ${day(s.estimatedDeliveryAt)} has passed` : `in transit since ${day(s.inTransitAt)} with no estimate`);\n  return say('reply', `it is on its way${s.estimatedDeliveryAt ? `, expected ${day(s.estimatedDeliveryAt)}` : ''}. Tracking: ${track}.${parts}`, 'in transit');\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "a70f54d1-90d2-5d30-88aa-415c1647607b",
+      "name": "How to answer",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['text', 'template', 'none'].indexOf($json.channel) }}"
+      }
+    },
+    {
+      "id": "0ba27fc3-1e35-536a-b7b6-77f058820692",
+      "name": "Send WhatsApp reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v27.0/{{ $('Settings').first().json.phoneNumberId }}/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: $('Build input').first().json.message.from, type: 'text', text: { preview_url: false, body: $json.reply } }) }}"
+      }
+    },
+    {
+      "id": "34739845-b473-5340-9d8d-cc0b09c9ce6e",
+      "name": "Send WhatsApp template",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3360,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v27.0/{{ $('Settings').first().json.phoneNumberId }}/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: $('Build input').first().json.message.from, type: 'template', template: { name: $('Settings').first().json.templateName, language: { code: 'en_US' }, components: [{ type: 'body', parameters: [{ type: 'text', text: $json.order }, { type: 'text', text: $json.status }] }] } }) }}"
+      },
+      "notes": "The only kind allowed after 24 hours",
+      "notesInFlow": true
+    },
+    {
+      "id": "82d29f73-299f-51e5-90cb-1227d7f510c7",
+      "name": "Needs a person?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "44cb4f74-0637-5fea-9e41-652d7c505e33",
+              "leftValue": "={{ $('Decide the answer').first().json.escalate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "de4c57e6-46ee-5144-8cf2-4ce07729ed63",
+      "name": "Open handover ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { subject: `WhatsApp: ${$('Decide the answer').first().json.reason}`, external_id: $('Build input').first().json.message.id, tags: ['whatsapp-handover'], comment: { public: false, body: `From +${$('Build input').first().json.message.from}\\nThey wrote: ${$('Build input').first().json.message.text}\\nWe answered: ${$('Decide the answer').first().json.reply || 'nothing'}` } } }) }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "f316bf24-b2ca-557e-ab58-98876d1a31a2",
+      "name": "Alert support team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.supportChannel }}"
+        },
+        "text": "=WhatsApp handover, ticket {{ $json.ticket.id }}: {{ $('Decide the answer').first().json.reason }}. Number ending {{ $('Build input').first().json.message.from.slice(-4) }}."
+      }
+    },
+    {
+      "id": "2aade586-49e5-5fa7-84de-55a8ae880a68",
+      "name": "Asked to stop?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0be52935-72e4-5dbf-b10f-883cff659d23",
+              "leftValue": "={{ $('Decide the answer').first().json.action === 'optout' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ad388ea8-07eb-5dc8-9589-89f4c482fbb5",
+      "name": "Record opt-out",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "OptOuts"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "from": "={{ $('Build input').first().json.message.from }}",
+            "at": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "3f24fb2e-3463-5403-81d1-0053c5624b4d",
+      "name": "Log message",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Messages"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "messageId": "={{ $('Build input').first().json.message.id }}",
+            "from": "={{ $('Build input').first().json.message.from }}",
+            "at": "={{ $('Build input').first().json.now }}",
+            "outcome": "={{ $('Decide the answer').first().json.action }}",
+            "order": "={{ $('Decide the answer').first().json.order }}",
+            "reason": "={{ $('Decide the answer').first().json.reason }}"
+          },
+          "schema": []
+        }
+      },
+      "executeOnce": true,
+      "notes": "A repeat delivery stops at step 2",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "WhatsApp message": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read message": {
+      "main": [
+        [
+          {
+            "node": "Customer message?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Customer message?": {
+      "main": [
+        [
+          {
+            "node": "Read message log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failed receipt?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failed receipt?": {
+      "main": [
+        [
+          {
+            "node": "Warn failed delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read message log": {
+      "main": [
+        [
+          {
+            "node": "Check history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check history": {
+      "main": [
+        [
+          {
+            "node": "New message?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New message?": {
+      "main": [
+        [
+          {
+            "node": "Find orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find orders": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Decide the answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide the answer": {
+      "main": [
+        [
+          {
+            "node": "How to answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "How to answer": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send WhatsApp template",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Needs a person?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp reply": {
+      "main": [
+        [
+          {
+            "node": "Needs a person?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp template": {
+      "main": [
+        [
+          {
+            "node": "Needs a person?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs a person?": {
+      "main": [
+        [
+          {
+            "node": "Open handover ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Asked to stop?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open handover ticket": {
+      "main": [
+        [
+          {
+            "node": "Alert support team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert support team": {
+      "main": [
+        [
+          {
+            "node": "Asked to stop?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Asked to stop?": {
+      "main": [
+        [
+          {
+            "node": "Record opt-out",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record opt-out": {
+      "main": [
+        [
+          {
+            "node": "Log message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "WhatsApp message": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "object": "whatsapp_business_account",
+            "entry": [
+              {
+                "id": "1",
+                "changes": [
+                  {
+                    "field": "messages",
+                    "value": {
+                      "messaging_product": "whatsapp",
+                      "contacts": [
+                        {
+                          "profile": {
+                            "name": "Sam Example"
+                          },
+                          "wa_id": "447700900123"
+                        }
+                      ],
+                      "messages": [
+                        {
+                          "from": "447700900123",
+                          "id": "wamid.A1",
+                          "timestamp": "1798534800",
+                          "type": "text",
+                          "text": {
+                            "body": "Where is my order 1042?"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Warn failed delivery": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read message log": [
+      {
+        "json": {
+          "messageId": "wamid.OLD",
+          "from": "447700900123",
+          "at": "2026-12-20T09:00:00.000Z",
+          "outcome": "reply"
+        }
+      }
+    ],
+    "Find orders": [
+      {
+        "json": {
+          "data": {
+            "byName": {
+              "nodes": [
+                {
+                  "name": "#1042",
+                  "createdAt": "2026-12-26T10:00:00Z",
+                  "cancelledAt": null,
+                  "phone": null,
+                  "shippingAddress": {
+                    "phone": "07700 900123"
+                  },
+                  "fulfillments": [
+                    {
+                      "estimatedDeliveryAt": "2026-12-30T17:00:00Z",
+                      "inTransitAt": "2026-12-28T08:00:00Z",
+                      "deliveredAt": null,
+                      "trackingInfo": [
+                        {
+                          "company": "DPD",
+                          "number": "TRK1042",
+                          "url": "https://example.com/t/TRK1042"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "byPhone": {
+              "nodes": [
+                {
+                  "orders": {
+                    "nodes": [
+                      {
+                        "name": "#1042",
+                        "createdAt": "2026-12-26T10:00:00Z",
+                        "cancelledAt": null,
+                        "phone": null,
+                        "shippingAddress": {
+                          "phone": "07700 900123"
+                        },
+                        "fulfillments": [
+                          {
+                            "estimatedDeliveryAt": "2026-12-30T17:00:00Z",
+                            "inTransitAt": "2026-12-28T08:00:00Z",
+                            "deliveredAt": null,
+                            "trackingInfo": [
+                              {
+                                "company": "DPD",
+                                "number": "TRK1042",
+                                "url": "https://example.com/t/TRK1042"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "Send WhatsApp reply": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Send WhatsApp template": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open handover ticket": [
+      {
+        "json": {
+          "ticket": {
+            "id": 8801
+          }
+        }
+      }
+    ],
+    "Alert support team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record opt-out": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log message": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

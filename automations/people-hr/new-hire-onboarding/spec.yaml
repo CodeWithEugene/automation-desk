@@ -1,0 +1,67 @@
+title: New hire onboarding tasks with approvals and chasing
+summary: Every working morning, plans each new hire's tasks against working days, opens them in order, asks before granting access, chases late work and unwinds it when an offer is withdrawn.
+effort: L
+tags: [onboarding, hr, it, jira, checklist]
+problem: >
+  Onboarding is a checklist spread over HR, IT, the manager and the new person. It usually lives in one spreadsheet that
+  somebody has to remember to read. Laptops are ordered late, access is granted before anyone agreed to it, and accounts
+  stay open when a candidate never arrives.
+who: [People operations, IT service desks, Hiring managers]
+bottlenecks:
+  - {before: Someone works out the dates for every hire by hand, after: "Due dates are counted in working days from the start date, skipping public holidays"}
+  - {before: Every task is sent on day one, after: "A task opens a few days before it is due and only when the task it depends on is done"}
+  - {before: Access is set up on request of whoever asks, after: Access tickets open only after an IT lead approves them}
+  - {before: Late tasks surface on the first day, after: "Owners are reminded, and blocking tasks near a start date go to a people lead"}
+  - {before: A withdrawn offer leaves accounts behind, after: Open tasks are cancelled and granted access gets a removal ticket}
+trigger: {type: schedule, detail: "Weekdays at 07:00. Public holidays do nothing."}
+inputs:
+  - {name: hires, type: "array of {hireId, name, personalEmail, role, employment, startDate, status}", source: Hires tab, required: true, notes: "status is active, withdrawn or anything else to ignore"}
+  - {name: tasks, type: array, source: Template tab, required: true, notes: "taskId, title, owner, offsetDays in working days, appliesTo, dependsOn, blocking, sensitive"}
+  - {name: log, type: "array of {hireId, taskId, status}", source: Tasks tab, required: false, notes: "open, done, cancelled or revoke_requested. The latest row wins"}
+  - {name: holidays, type: array of dates, source: Nager.Date, required: true, notes: Nationwide public holidays for this year and next}
+  - {name: settings, type: object, source: Settings, required: true, notes: "leadDays 5, soonDays 2"}
+outputs:
+  - {name: tickets, type: array, destination: Jira, notes: "Work for IT, HR and facilities"}
+  - {name: approvals, type: array, destination: IT lead, notes: Sensitive tasks}
+  - {name: welcome, type: array, destination: New hire by email}
+  - {name: reminders and escalations, type: array, destination: "Slack"}
+  - {name: cancel and revoke, type: array, destination: "Sheet and Jira"}
+  - {name: status, type: "work, nothing or closed_day", destination: Run result}
+steps:
+  - {name: Weekday schedule, kind: trigger, detail: Starts every working morning., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read hires and history, kind: fetch, detail: "The new hire list, the task template and the task log.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Read holidays, kind: fetch, detail: This year and the next., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Plan the tasks, kind: logic, detail: "Applies the template by role and employment type and counts working days.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Open the work, kind: action, detail: "Jira tickets for teams, one email to the new hire, one note for managers.", make: "Jira, Gmail, Slack", zapier: "Jira, Gmail, Slack"}
+  - {name: Approve access, kind: human, detail: An IT lead approves the batch of access requests., make: Slack, zapier: Slack}
+  - {name: Chase and escalate, kind: action, detail: Reminds owners and alerts a people lead about starts at risk., make: Slack, zapier: Slack}
+  - {name: Unwind withdrawn offers, kind: action, detail: Cancels open tasks and opens tickets to remove access., make: Jira and Google Sheets, zapier: Jira and Google Sheets}
+  - {name: Log, kind: store, detail: One row per task and state., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Due date is the start date plus offsetDays working days. A task opens leadDays working days before that."
+  - A task with a dependency waits until the dependency is logged done. A dependency the hire does not have is ignored.
+  - "Sensitive tasks need approval. A refusal or silence logs nothing, so they are asked again the next working day."
+  - "A blocking task that is due and not done within two working days of the start is escalated. Other overdue open tasks are reminded."
+  - "When an offer is withdrawn, open tasks are cancelled. Sensitive tasks that are open or done get a removal ticket, once."
+  - "On weekends and public holidays nothing happens."
+failure_modes:
+  - {what: A start date or email is unusable, handling: The hire is named in a data problem message and nothing is guessed}
+  - {what: Jira or Gmail fails part way, handling: "The run stops. Tasks already created but not yet logged are created again next run, so check for duplicates"}
+  - {what: Nobody marks tasks done, handling: "Dependent tasks stay closed and reminders repeat each working day until the row is marked done"}
+  - {what: The holiday API is down, handling: The request is retried and the run fails rather than count a holiday as a working day}
+idempotency: A task with any log row is not opened again. Removal requests are logged so they are raised once. Reminders and escalations repeat daily by design.
+security: >-
+  The sheet holds names and personal email addresses, so restrict it to people operations. The flow creates tickets about access and never grants
+  access itself.
+limits: >-
+  Holidays are one country's nationwide days; regional and company days are not included. It does not read Jira back, so someone or another
+  automation must mark tasks done in the sheet. Form I-9 timing shown in the sample template is a US rule; check your own obligations.
+metrics: [Share of blocking tasks done before the start date, Days a task stays overdue, Access removed for withdrawn offers]
+setup:
+  - "Create a Google Sheet with tabs Hires (hireId, name, personalEmail, role, employment, startDate, status), Template (taskId, title, owner, offsetDays, appliesTo, dependsOn, blocking, sensitive) and Tasks (loggedAt, hireId, taskId, status, due). Write dates as text, YYYY-MM-DD."
+  - Write your template. Mark every access grant as sensitive.
+  - "Set the sheet, channels, country and Jira project in Settings, and connect Google Sheets, Slack, Gmail and Jira."
+  - Run it once with test rows before adding real hires.
+sources:
+  - {title: "USCIS: completing Form I-9 section 2", url: "https://www.uscis.gov/i-9-central/completing-form-i-9/completing-section-2-employer-review-and-attestation", note: Employers complete section 2 within three business days}
+  - {title: "Nager.Date public holiday API", url: "https://date.nager.at/api/v3/PublicHolidays/2027/US", note: "Fields date, global and types"}
