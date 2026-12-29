@@ -1,47 +1,112 @@
 # automation-desk
 
-<!-- count -->105 automations that each solve one specific problem. Every one comes as a full n8n workflow, a Python program and a Rust program that make the same decisions.
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)
+![Rust](https://img.shields.io/badge/rust-stable-B7410E.svg)
+![n8n](https://img.shields.io/badge/n8n-tested%20on%202.50-EA4B71.svg)
 
-![Flow of one automation: inputs, steps, outputs and the bottlenecks it removes](automations/water-gis-climate/groundwater-recharge-mean/flow.svg)
+A library of <!-- count -->105 business and engineering automations, each built to solve one specific problem. Every automation is provided as an n8n workflow, a Python program and a Rust program that make the same decisions on the same test cases.
 
-## What is in each folder
+Use them as they are, adapt them, or call only the decision logic from Make, Zapier or your own code.
 
-| File | What it is |
-| --- | --- |
-| `README.md` | The problem, inputs, outputs, decision rules, failure modes, setup, limits and sources |
-| `flow.svg` | One picture: inputs, steps, outputs, bottlenecks before and after |
-| `n8n/graph.svg` | Every node and branch of the n8n workflow |
-| `n8n/workflow.json` | Import this into n8n |
-| `python/main.py`, `rust/main.rs` | The same automation as code |
-| `cases.json` | Inputs with the decisions they must lead to |
-| `fixtures.json` | Recorded API responses, so everything runs without accounts |
+**[Quick start](#quick-start)** · **[Catalogue](#catalogue)** · **[Integration guide](docs/integrations.md)** · **[Contributing](CONTRIBUTING.md)**
 
-## Try one
+## Highlights
 
-**In n8n.** Copy the contents of a `workflow.json`, paste it onto an empty canvas and choose *Execute workflow*. The nodes that call outside services carry sample data, so it runs before you connect anything. When you are ready, fill in the Settings node, add your credentials and unpin the data.
+- **Complete workflows.** Each one covers collecting data, validation, decision rules, approvals, actions, logging and failure handling.
+- **Three equivalent versions.** The n8n, Python and Rust versions are compared with each other in every recorded scenario.
+- **Safe to try.** Everything runs on recorded data by default. The programs contact real services only with `--live`.
+- **People stay in control.** Steps that move money, delete data or remove access wait for a person's decision.
+- **Fully documented.** Each folder explains the problem, inputs, outputs, decision rules, failure modes, setup and limits.
 
-**In Python** (3.11 or later, standard library only):
+## How it works
+
+Every automation has the same three stages, so you can replace the first or last one with your own tools and keep the logic.
+
+```mermaid
+flowchart LR
+    T([Schedule or webhook]) --> C[Collect<br/>Read from APIs, sheets and databases]
+    C --> D[Decide<br/>Validate the data and apply the rules]
+    D --> A{Approval<br/>needed?}
+    A -- Yes --> P[Ask a person]
+    A -- No --> X[Act<br/>Update systems, notify and log]
+    P -- Approved --> X
+    P -- Declined --> L[Take no action and record it]
+```
+
+## Quick start
+
+Clone the repository:
+
+```bash
+git clone https://github.com/CodeWithEugene/automation-desk.git
+cd automation-desk
+```
+
+### n8n
+
+1. Open the `n8n/workflow.json` file of an automation and copy its contents.
+2. Paste them onto an empty n8n canvas and select **Execute workflow**. Nodes that call outside services carry sample data, so no accounts are needed.
+3. To use it for real, fill in the **Settings** node, add your credentials and unpin the sample data.
+
+### Python
+
+Requires Python 3.11 or later. There are no packages to install.
 
 ```bash
 python3 automations/water-gis-climate/groundwater-recharge-mean/python/main.py
 ```
 
-**In Rust:**
+### Rust
+
+Requires a current stable Rust toolchain.
 
 ```bash
 cargo run --manifest-path automations/_shared/Cargo.toml --bin groundwater-recharge-mean
 ```
 
-Both programs replay the recorded data and list what they would send. They contact real services only with `--live`.
+Both programs replay recorded data and print what they would send.
 
-**From Make, Zapier or your own code.** Run `python3 automations/_shared/tools/serve.py` and post JSON to `/run/<automation>`. The [integration guide](docs/integrations.md) shows how.
+### Make, Zapier or your own code
 
-## The automations
+Start the local server, which exposes the decision logic of every automation over HTTP:
+
+```bash
+python3 automations/_shared/tools/serve.py
+```
+
+In a second terminal, send it an input:
+
+```bash
+jq '.[0].input' automations/water-gis-climate/groundwater-recharge-mean/cases.json | curl -s http://127.0.0.1:8080/run/groundwater-recharge-mean -d @-
+```
+
+The [integration guide](docs/integrations.md) covers live runs, credentials, scheduling and hosting.
+
+## Catalogue
+
+<!-- categories:start -->
+
+| Category | Automations | Covers |
+| --- | --- | --- |
+| [Water, GIS and climate](automations/water-gis-climate/) | 13 | Rasters, sensors, satellites and field surveys turned into figures and alerts people can act on. |
+| [Finance and accounting](automations/finance-accounting/) | 13 | Invoices, reconciliation, collections and close, with controls that stop money going to the wrong place. |
+| [Sales and CRM](automations/sales-crm/) | 13 | Lead handling, pipeline hygiene and handoffs, so follow-up does not depend on memory. |
+| [Customer support](automations/customer-support/) | 13 | Triage, service levels, refunds and feedback loops for support teams. |
+| [DevOps and SRE](automations/devops-sre/) | 13 | Alerting, incidents, backups, certificates and cloud cost. |
+| [Software engineering](automations/software-engineering/) | 13 | Pull requests, releases, tests and repository upkeep. |
+| [Security and IT](automations/security-it/) | 13 | Phishing, secrets, access and vulnerabilities, with people approving anything destructive. |
+| [People and HR](automations/people-hr/) | 10 | Hiring, onboarding, leave and payroll checks that keep decisions with people. |
+| [Data engineering and analytics](automations/data-analytics/) | 4 | Imports, freshness, quality and syncs that keep numbers trustworthy. |
+
+<!-- categories:end -->
+
+Expand a category to see its automations. A machine-readable list is available in [`catalog.json`](automations/_shared/catalog.json).
 
 <!-- catalogue:start -->
 
 <details>
-<summary><b>Water, GIS and climate</b> (13). Rasters, sensors, satellites and field surveys turned into figures and alerts people can act on.</summary>
+<summary><b>Water, GIS and climate</b> (13)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -62,7 +127,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>Finance and accounting</b> (13). Invoices, reconciliation, collections and close, with controls that stop money going to the wrong place.</summary>
+<summary><b>Finance and accounting</b> (13)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -83,7 +148,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>Sales and CRM</b> (13). Lead handling, pipeline hygiene and handoffs, so follow-up does not depend on memory.</summary>
+<summary><b>Sales and CRM</b> (13)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -104,7 +169,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>Customer support</b> (13). Triage, service levels, refunds and feedback loops for support teams.</summary>
+<summary><b>Customer support</b> (13)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -125,7 +190,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>DevOps and SRE</b> (13). Alerting, incidents, backups, certificates and cloud cost.</summary>
+<summary><b>DevOps and SRE</b> (13)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -146,7 +211,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>Software engineering</b> (13). Pull requests, releases, tests and repository upkeep.</summary>
+<summary><b>Software engineering</b> (13)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -167,7 +232,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>Security and IT</b> (13). Phishing, secrets, access and vulnerabilities, with people approving anything destructive.</summary>
+<summary><b>Security and IT</b> (13)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -188,7 +253,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>People and HR</b> (10). Hiring, onboarding, leave and payroll checks that keep decisions with people.</summary>
+<summary><b>People and HR</b> (10)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -206,7 +271,7 @@ Both programs replay the recorded data and list what they would send. They conta
 </details>
 
 <details>
-<summary><b>Data engineering and analytics</b> (4). Imports, freshness, quality and syncs that keep numbers trustworthy.</summary>
+<summary><b>Data engineering and analytics</b> (4)</summary>
 
 | Automation | What it does |
 | --- | --- |
@@ -219,26 +284,56 @@ Both programs replay the recorded data and list what they would send. They conta
 
 <!-- catalogue:end -->
 
-A machine-readable list is in [`catalog.json`](automations/_shared/catalog.json).
+## What each automation contains
 
-## What is tested, and what is not
+```text
+automations/<category>/<automation>/
+├── README.md            Problem, inputs, outputs, rules, setup, failure modes and limits
+├── flow.svg             Overview: inputs, steps, outputs and bottlenecks removed
+├── spec.yaml            Source of the README and the overview
+├── cases.json           Test inputs with the expected decisions
+├── fixtures.json        Recorded service responses for running without accounts
+├── n8n/
+│   ├── workflow.json    The workflow to import
+│   ├── workflow.yaml    Source of the workflow
+│   ├── logic.js         Decision logic, with no dependencies
+│   ├── scenarios.json   Alternative responses used in tests
+│   └── graph.svg        Every node and branch
+├── python/main.py
+└── rust/main.rs
+```
 
-The tests run on your own machine:
+For a complete example, see [Mean groundwater recharge](automations/water-gis-climate/groundwater-recharge-mean/), with its [overview](automations/water-gis-climate/groundwater-recharge-mean/flow.svg) and [n8n graph](automations/water-gis-climate/groundwater-recharge-mean/n8n/graph.svg).
+
+## Testing
+
+Compare all three versions of every automation (requires Python with PyYAML, Node.js and Rust):
 
 ```bash
 python3 automations/_shared/tools/test.py
 ```
 
+Run every workflow on a real n8n instance (requires Docker):
+
 ```bash
 python3 automations/_shared/tools/n8n_real.py run
 ```
 
-- The first replays each automation in all three versions, in every scenario, and compares the input they build, their decisions, and the requests, rows, messages and prompts they would send. It also checks every n8n parameter against n8n's published node definitions.
-- The second needs Docker. It executes every workflow on a real n8n and compares the decisions.
-- Calls to outside services are replaced by recorded or sample responses in these tests. Nobody has run all of them against live accounts. Try each one with test accounts first, and check the endpoints against the vendor's current documentation.
-- Thresholds are starting points. The README of each automation says where they come from and what the automation does not cover.
-- Anything that moves money, deletes data, or affects a person's job, health or access waits for a person's decision. Keep it that way. The one exception is [impossible-travel-login](automations/security-it/impossible-travel-login/), which signs an account out at once because waiting would leave a stolen session open.
+Add one or more automation names to either command to test only those.
+
+## Before production use
+
+These are reference implementations. The tests use recorded or sample responses, and the automations have not been run against live accounts.
+
+- Start with test accounts, and check the endpoints against each vendor's current documentation.
+- Treat thresholds as starting points. Each README explains where they come from and what is not covered.
+- Give every credential the smallest scope that works.
+- Keep the approval steps. One automation acts on access without asking first: [impossible-travel-login](automations/security-it/impossible-travel-login/) ends a user's sessions at once, because waiting could leave a stolen session open.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [Apache-2.0](LICENSE). n8n itself has [its own licence](https://docs.n8n.io/sustainable-use-license/) and is not included.
+Corrections, improvements and new automations are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) describes the structure, the rules and the tests a change must pass.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). n8n is a separate product with [its own license](https://docs.n8n.io/sustainable-use-license/) and is not included in this repository.
