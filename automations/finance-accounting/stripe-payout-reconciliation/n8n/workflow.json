@@ -1,0 +1,1643 @@
+{
+  "name": "Stripe payout reconciliation to QuickBooks",
+  "nodes": [
+    {
+      "id": "37465455-7cad-5525-af4b-05fe7864f05b",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Stripe payout reconciliation to QuickBooks\nOpens every Stripe payout into its payments, refunds, disputes and fees, proves that they add up, finds the payout on the bank statement, checks the sales ledger and books one journal per payout.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables: payout_checks (payout_id text primary key, state text, detail text, bank_line_id text, journal_id text, updated_at timestamptz), payout_runs (id bigserial primary key, ran_at timestamptz, posted int, asked int, stopped int, waiting int), bank_lines (id text primary key, booked_on date, amount numeric, currency text, description text), sales_ledger (charge_id text primary key, amount_minor bigint).\n2. Fill bank_lines from your bank feed and sales_ledger from your shop or billing system before 07:00. charge_id is the Stripe ch_ or py_ ID.\n3. In QuickBooks create a Stripe clearing account and accounts for fees, refunds and disputes. Put their IDs in Settings.\n4. Connect Stripe, Postgres, QuickBooks, Slack and Jira. Set the company ID and channel in Settings.\n5. Turn off any other Stripe sync into QuickBooks. Otherwise every payout is booked twice.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 547
+      }
+    },
+    {
+      "id": "578387c6-308a-5613-8747-df78f1bbda9c",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find open payouts",
+        "width": 1660,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "105c737c-38c7-5021-aca8-484fbebf142c",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect the evidence",
+        "width": 1420,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "e3fe942b-180d-5a3a-a604-10585ca68473",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3170,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 460,
+        "height": 890,
+        "color": 4
+      }
+    },
+    {
+      "id": "eb023f44-6fd6-545f-8513-d89b714f94ba",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Book in QuickBooks",
+        "width": 1900,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "87430086-8110-5169-90ae-e14766ad3af4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Ask when the books disagree",
+        "width": 940,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "a705647c-3238-5ef6-8c74-d32ab176ad37",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Hand over what cannot be booked",
+        "width": 220,
+        "height": 690,
+        "color": 7
+      }
+    },
+    {
+      "id": "4f988c28-1294-5250-aa8a-0f53196a7d45",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "97850b7b-c2bb-57b8-be52-3933fc50d963",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"companyId\": \"YOUR_COMPANY_ID\",\n  \"homeCurrency\": \"usd\",\n  \"channel\": \"#finance\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"lookbackDays\": 21,\n  \"bankWindowDays\": 5,\n  \"waitDays\": 3,\n  \"accounts\": {\n    \"bank\": \"35\",\n    \"clearing\": \"92\",\n    \"fees\": \"93\",\n    \"refunds\": \"94\",\n    \"disputes\": \"95\"\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "54e33880-f207-5fe7-9914-d6499f2759fd",
+      "name": "List recent payouts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.stripe.com/v1/payouts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "arrival_date[gte]",
+              "value": "={{ Math.floor(Date.parse(new Date().toISOString()) / 86400000 - $json.lookbackDays) * 86400 }}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Three weeks, so a payout that fails after it was paid is seen too",
+      "notesInFlow": true
+    },
+    {
+      "id": "e865d95b-860d-5458-96d8-eea71acb86d7",
+      "name": "Read earlier results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT payout_id, state, detail, journal_id FROM payout_checks",
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "12e95fb9-06aa-5722-92f7-d840f359c07a",
+      "name": "Wait for both lists",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "60a732e7-5f7d-5232-b5a8-24da1362a910",
+      "name": "Choose payouts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Open means: not booked yet, not refused, or booked and failed afterwards.\nconst now = new Date().toISOString();\nconst list = $('List recent payouts').first().json;\nconst records = $('Read earlier results').all().map((i) => i.json);\nconst day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);\nconst failed = (p) => ['failed', 'canceled'].includes(p.status);\nconst payouts = list.data.map((p) => {\n  const r = records.find((x) => x.payout_id === p.id);\n  return { id: p.id, amount: p.amount, currency: p.currency, status: p.status, arrivalDate: day(p.arrival_date), reconciliation: p.reconciliation_status, failureCode: p.failure_code ?? null,\n    traceId: p.trace_id?.value ?? null, record: r ? { state: r.state, detail: r.detail ?? null, journalId: r.journal_id ?? null } : null };\n}).filter((p) => (p.record?.state === 'posted' ? failed(p) : !['rejected', 'reversed'].includes(p.record?.state)))\n  .sort((a, b) => (a.arrivalDate + a.id < b.arrivalDate + b.id ? -1 : 1));\nreturn [{ json: { now, payouts, listed: payouts.filter((p) => p.status === 'paid' && p.reconciliation === 'completed'), since: day(Date.parse(now) / 1000 - ($('Settings').first().json.lookbackDays + 1) * 86400) } }];"
+      }
+    },
+    {
+      "id": "fde541a6-f6e1-5757-a6fb-64fca41eda89",
+      "name": "Anything open?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8fc8c782-7bb1-5b82-aa0f-4a780eb23d39",
+              "leftValue": "={{ $json.payouts.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ee834527-9f9e-55e2-a7c2-29dc045fe727",
+      "name": "Log quiet day",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, 0, 0, 0, 0) RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "e6e4b004-5566-5eb6-9524-78cab8198610",
+      "name": "One item per payout",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "listed",
+        "options": {}
+      }
+    },
+    {
+      "id": "239fbf85-4f73-5a1a-947e-0d9a5165c020",
+      "name": "Fetch payout contents",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.stripe.com/v1/balance_transactions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "payout",
+              "value": "={{ $json.id }}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ typeof $response === 'undefined' ? '' : 'https://api.stripe.com/v1/balance_transactions?starting_after=' + $response.body.data.at(-1)?.id }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ typeof $response === 'undefined' || !$response.body.has_more }}"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Follows has_more, one page after another",
+      "notesInFlow": true
+    },
+    {
+      "id": "a7e492a6-2e79-5fad-9280-b619ec95b31b",
+      "name": "Join the pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Pages arrive in payout order. A page without has_more closes its payout.\nconst { listed } = $('Choose payouts').first().json;\nconst contents = {};\nlet n = 0;\nfor (const item of $input.all()) {\n  const page = item.json, id = listed[n].id;\n  contents[id] = [...(contents[id] ?? []), ...page.data.filter((t) => t.type !== 'payout')\n    .map((t) => ({ category: t.reporting_category, amount: t.amount, fee: t.fee, net: t.net, currency: t.currency, source: t.source ?? null }))];\n  if (!page.has_more) n += 1;\n}\nreturn [{ json: { contents, charges: Object.values(contents).flat().filter((l) => l.category === 'charge').map((l) => l.source) } }];"
+      }
+    },
+    {
+      "id": "1e597495-7efa-5de0-9ffc-3e32dc01d012",
+      "name": "Read sales ledger",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT charge_id, amount_minor::int AS amount FROM sales_ledger WHERE charge_id IN (SELECT jsonb_array_elements_text($1::jsonb))",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.charges)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Are these payments in the books, with the same amount?",
+      "notesInFlow": true
+    },
+    {
+      "id": "b05fbe00-6640-5a5a-b3ec-9eccd8f177ea",
+      "name": "Read bank lines",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1740,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, booked_on::text AS date, amount::float8 AS amount, lower(currency) AS currency, description FROM bank_lines WHERE booked_on >= $1::date AND id NOT IN (SELECT bank_line_id FROM payout_checks WHERE bank_line_id IS NOT NULL)",
+        "options": {
+          "queryReplacement": "={{ [$json.since] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Only lines that no payout has used",
+      "notesInFlow": true
+    },
+    {
+      "id": "2bc2e9d9-73f2-54dd-a36f-7ba58e706b4b",
+      "name": "Wait for ledger and bank",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "1ebaa544-64ab-5f3a-bda1-3d7aeaa04fa7",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, payouts, listed } = $('Choose payouts').first().json;\nconst { homeCurrency, bankWindowDays, waitDays, accounts } = $('Settings').first().json;\nconst contents = listed.length ? $('Join the pages').first().json.contents : {};\nconst ledger = listed.length ? $('Read sales ledger').all().map((i) => i.json).filter((s) => s.charge_id) : [];\nreturn [{ json: {\n  now, today: now.slice(0, 10), homeCurrency,\n  payouts: payouts.map((p) => ({ ...p, lines: contents[p.id] ?? [] })),\n  bankLines: $('Read bank lines').all().map((i) => i.json).filter((b) => b.id),\n  ledger: ledger.map((s) => ({ chargeId: s.charge_id, amount: s.amount })),\n  settings: { bankWindowDays, waitDays, accounts },\n} }];"
+      }
+    },
+    {
+      "id": "245fddd3-c3a7-5a79-8c1e-ce68705acfa2",
+      "name": "Reconcile payouts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst NO_CENTS = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];\n// Stripe's reporting categories, and the side of the journal each one belongs to.\nconst BUCKET = { charge: 'sales', refund: 'refunds', partial_capture_reversal: 'refunds', refund_failure: 'refunds', dispute: 'disputes', dispute_reversal: 'disputes', fee: 'fees' };\nconst dayNumber = (d) => Date.parse(`${d}T00:00:00Z`) / 86400000;\nconst decimals = (currency) => (NO_CENTS.includes(currency) ? 0 : 2);\nconst major = (minor, currency) => minor / 10 ** decimals(currency);\nconst show = (minor, currency) => `${currency.toUpperCase()} ${major(minor, currency).toLocaleString('en-US', { minimumFractionDigits: decimals(currency), maximumFractionDigits: decimals(currency) })}`;\n\n// Gross amounts per bucket. Fees taken from single payments and fees billed on their own go together.\nfunction addUp(lines) {\n  const total = { sales: 0, refunds: 0, disputes: 0, fees: 0, net: 0, unknown: [] };\n  for (const l of lines) {\n    total.net += l.net;\n    total.fees += l.fee;\n    const bucket = BUCKET[l.category];\n    if (!bucket) total.unknown.push(l.category);\n    else if (bucket === 'fees') total.fees -= l.amount;\n    else total[bucket] += l.amount;\n  }\n  return total;\n}\n\nfunction findInBank(p, bankLines, used, settings) {\n  const from = dayNumber(p.arrivalDate) - 1, to = dayNumber(p.arrivalDate) + settings.bankWindowDays;\n  const fits = bankLines.filter((b) => !used.has(b.id) && b.currency === p.currency && Math.round(b.amount * 10 ** decimals(p.currency)) === p.amount && dayNumber(b.date) >= from && dayNumber(b.date) <= to)\n    .sort((a, b) => (a.date + a.id < b.date + b.id ? -1 : 1));\n  const traced = fits.find((b) => p.traceId && b.description.includes(p.traceId));\n  const named = fits.find((b) => b.description.toLowerCase().includes('stripe'));\n  return { line: traced ?? named ?? fits[0] ?? null, sure: Boolean(traced ?? named) };\n}\n\nfunction judge(p, { today, homeCurrency, bankLines, ledger, settings }, used) {\n  const stop = (detail) => ({ action: 'stop', detail });\n  const age = dayNumber(today) - dayNumber(p.arrivalDate);\n  if (['failed', 'canceled'].includes(p.status)) {\n    const why = p.failureCode ? ` (${p.failureCode})` : '';\n    return stop(p.record?.state === 'posted' ? `${p.status}${why} after it was booked. Reverse journal ${p.record.journalId}` : `${p.status}${why}. The money is back in the Stripe balance`);\n  }\n  if (p.status !== 'paid') return { action: 'wait' };\n  if (p.reconciliation === 'not_applicable') return stop('is a manual or instant payout. Stripe cannot list its payments, so match it by hand');\n  if (p.reconciliation !== 'completed') return age > settings.waitDays ? stop('still has no list of payments from Stripe') : { action: 'wait' };\n\n  const total = addUp(p.lines);\n  if (p.lines.some((l) => l.currency !== p.currency)) return stop('mixes currencies');\n  if (total.net !== p.amount) return stop(`does not add up. Its payments come to ${show(total.net, p.currency)}, the payout is ${show(p.amount, p.currency)}`);\n  if (total.unknown.length) return stop(`has entries this flow does not book: ${[...new Set(total.unknown)].sort().join(', ')}`);\n  if (p.currency !== homeCurrency) return stop(`is in ${p.currency.toUpperCase()}, not in the home currency`);\n  const bank = findInBank(p, bankLines, used, settings);\n  if (!bank.line) return age > settings.bankWindowDays ? stop(`of ${show(p.amount, p.currency)} is not on the bank statement`) : { action: 'wait' };\n\n  const reasons = [];\n  if (!bank.sure) reasons.push(`the bank line \"${bank.line.description}\" does not name Stripe`);\n  const charges = p.lines.filter((l) => l.category === 'charge');\n  const booked = new Map(ledger.map((s) => [s.chargeId, s.amount]));\n  const missing = charges.filter((c) => !booked.has(c.source));\n  const wrong = charges.filter((c) => booked.has(c.source) && booked.get(c.source) !== c.amount);\n  const sum = (list) => show(list.reduce((s, c) => s + c.amount, 0), p.currency);\n  if (missing.length) reasons.push(`${missing.length} payment(s) worth ${sum(missing)} are not in the sales ledger: ${missing.slice(0, 5).map((c) => c.source).join(', ')}`);\n  if (wrong.length) reasons.push(`${wrong.length} payment(s) have another amount in the sales ledger: ${wrong.slice(0, 5).map((c) => c.source).join(', ')}`);\n  used.add(bank.line.id);\n  return { action: reasons.length && p.record?.state !== 'approved' ? 'ask' : 'post', reasons, bank: bank.line, total };\n}\n\n// Debits are positive. The payout clears gross sales out of the Stripe clearing account.\nfunction journal(p, { bank, total }, accounts) {\n  const sides = [['Payout received', accounts.bank, p.amount], ['Stripe fees', accounts.fees, total.fees], ['Refunds', accounts.refunds, -total.refunds], ['Disputes', accounts.disputes, -total.disputes], ['Gross sales', accounts.clearing, -total.sales]];\n  return {\n    DocNumber: `ST-${p.id.slice(-17)}`, TxnDate: bank.date, PrivateNote: `Stripe payout ${p.id}, bank line ${bank.id}`,\n    Line: sides.filter((s) => s[2] !== 0).map(([Description, account, minor]) => ({ Description, Amount: major(Math.abs(minor), p.currency), DetailType: 'JournalEntryLineDetail', JournalEntryLineDetail: { PostingType: minor > 0 ? 'Debit' : 'Credit', AccountRef: { value: account } } })),\n  };\n}\n\nmodule.exports = function run(input) {\n  const out = { post: [], ask: [], stop: [], wait: [], known: [] }, used = new Set();\n  const booked = [], asked = [];\n  for (const p of input.payouts) {\n    const r = judge(p, input, used);\n    if (r.action === 'wait') { out.wait.push(p.id); continue; }\n    const detail = r.detail ?? r.reasons.join('; ');\n    // The same finding is reported once. It comes back when it changes.\n    if (r.action !== 'post' && p.record && p.record.detail === detail && ['asked', 'flagged'].includes(p.record.state)) { out.known.push(p.id); continue; }\n    if (r.action === 'stop') { out.stop.push({ payoutId: p.id, detail }); continue; }\n    const t = r.total, c = p.currency;\n    const text = `${p.id}: ${show(p.amount, c)} on ${r.bank.date}. Sales ${show(t.sales, c)}, refunds ${show(t.refunds, c)}, disputes ${show(t.disputes, c)}, fees ${show(t.fees, c)}`;\n    if (r.action === 'ask') { out.ask.push({ payoutId: p.id, detail }); asked.push(`- ${text}\\n  Problem: ${detail}`); continue; }\n    out.post.push({ payoutId: p.id, bankLineId: r.bank.id, journal: journal(p, r, input.settings.accounts) });\n    booked.push(`- ${text}${r.reasons.length ? ' (approved by a person)' : ''}`);\n  }\n  return {\n    ...out,\n    postText: `Stripe payouts booked in QuickBooks:\\n${booked.join('\\n')}`,\n    askText: `These payouts add up, but the books do not agree with them:\\n${asked.join('\\n')}\\n\\nBook them anyway? The clearing account will keep the difference.`,\n    stopText: `Stripe payouts that need a person:\\n${out.stop.map((s) => `- ${s.payoutId} ${s.detail}.`).join('\\n')}`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "2b1368f9-f162-52bd-9b02-3ac6896567c3",
+      "name": "Log this run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, $2, $3, $4, $5) RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.now, $json.post.length, $json.ask.length, $json.stop.length, $json.wait.length] }}"
+        }
+      }
+    },
+    {
+      "id": "4843c27d-c58f-5c34-a4f0-efdf070ef401",
+      "name": "Ready to book?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3480,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6df78fa8-c136-5df5-8cfc-3d05077bce0b",
+              "leftValue": "={{ $json.post.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4912b4a5-963a-5b92-8d03-4786c8e2f966",
+      "name": "Books disagree?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3480,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "40027b90-3253-5e51-930b-f70fec01c5c5",
+              "leftValue": "={{ $json.ask.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "075cd2b2-74ce-5de7-8180-8fc9df4f7ac4",
+      "name": "Needs a person?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3480,
+        600
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "322167d7-fa10-5c25-a120-5c4627b68ef7",
+              "leftValue": "={{ $json.stop.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e03b350a-5a85-5d1b-b927-a0c9b9822f8f",
+      "name": "One item per journal",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "post",
+        "options": {}
+      }
+    },
+    {
+      "id": "04fd5570-1081-5c3e-8ea1-11e5105c6a15",
+      "name": "Look for the journal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "url": "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/query",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "quickBooksOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=select Id, DocNumber from JournalEntry where DocNumber = '{{ $json.journal.DocNumber }}'"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A crash after booking must not book twice",
+      "notesInFlow": true
+    },
+    {
+      "id": "c355f950-0aae-5b73-8301-d75259541c17",
+      "name": "Compare with QuickBooks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const post = $('Reconcile payouts').first().json.post;\nreturn $input.all().map((item, i) => ({ json: { ...post[i], existing: item.json.QueryResponse?.JournalEntry?.[0]?.Id ?? null } }));"
+      }
+    },
+    {
+      "id": "4c3dfaa1-adc8-5259-aaf3-cccfdc91e96b",
+      "name": "Already booked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1d819e30-3774-5b89-89c4-1357b507c020",
+              "leftValue": "={{ $json.existing !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6769841a-8d50-5435-9cca-bb9d2fbe4181",
+      "name": "Create journal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/journalentry",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "quickBooksOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.journal) }}"
+      }
+    },
+    {
+      "id": "99ab13c4-2365-5af9-b8c5-a59a2199252a",
+      "name": "Wait for all journals",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "bffad751-4a6b-5b1e-9952-61cce8ddb64c",
+      "name": "Pair payouts and journals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// New journals are found by the document number QuickBooks returns.\nconst created = $input.all().map((i) => i.json.JournalEntry).filter(Boolean);\nconst rows = $('Compare with QuickBooks').all().map((i) => i.json).map((p) => ({ payoutId: p.payoutId, bankLineId: p.bankLineId, journalId: p.existing ?? created.find((j) => j.DocNumber === p.journal.DocNumber)?.Id ?? null }));\nreturn [{ json: { rows: JSON.stringify(rows) } }];"
+      }
+    },
+    {
+      "id": "5a14ec3c-00e6-5c21-885b-0e466e3f04eb",
+      "name": "Remember booked payouts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5460,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO payout_checks (payout_id, state, bank_line_id, journal_id, updated_at)\nSELECT \"payoutId\", 'posted', \"bankLineId\", \"journalId\", now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, \"bankLineId\" text, \"journalId\" text)\nON CONFLICT (payout_id) DO UPDATE SET state = 'posted', bank_line_id = EXCLUDED.bank_line_id, journal_id = EXCLUDED.journal_id, updated_at = now() RETURNING payout_id",
+        "options": {
+          "queryReplacement": "={{ [$json.rows] }}"
+        }
+      }
+    },
+    {
+      "id": "043e54a3-974b-5a57-9c0c-99d885a21ccf",
+      "name": "Tell finance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5460,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $('Reconcile payouts').first().json.postText }}"
+      }
+    },
+    {
+      "id": "602af0e3-a9ac-5e38-b66f-8547c28c719e",
+      "name": "Record questions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO payout_checks (payout_id, state, detail, updated_at)\nSELECT \"payoutId\", 'asked', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, detail text)\nON CONFLICT (payout_id) DO UPDATE SET state = 'asked', detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.ask)] }}"
+        }
+      },
+      "notes": "Tomorrow's run then does not ask again",
+      "notesInFlow": true
+    },
+    {
+      "id": "47323010-956d-5faf-82df-b0c07dd5c687",
+      "name": "One question for all",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { text: $('Reconcile payouts').first().json.askText } }];"
+      }
+    },
+    {
+      "id": "6361f77c-d3bb-5839-9e81-1a19e8a503a6",
+      "name": "Ask the accountant",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6240,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "message": "={{ $json.text }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "7eeca8aa-8592-5c26-8f0f-8941ecff532b",
+      "name": "Save the answer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE payout_checks SET state = $2, updated_at = now() WHERE state = 'asked' AND payout_id IN (SELECT jsonb_array_elements($1::jsonb) ->> 'payoutId') RETURNING payout_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Reconcile payouts').first().json.ask), $json.data?.approved === true ? 'approved' : 'rejected'] }}"
+        }
+      },
+      "notes": "Tomorrow's run books approved payouts",
+      "notesInFlow": true
+    },
+    {
+      "id": "d57f7037-962e-5c4d-b88a-c5318da44431",
+      "name": "Record findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6780,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO payout_checks (payout_id, state, detail, updated_at)\nSELECT \"payoutId\", 'flagged', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r(\"payoutId\" text, detail text)\nON CONFLICT (payout_id) DO UPDATE SET state = CASE WHEN payout_checks.state = 'posted' THEN 'reversed' ELSE 'flagged' END, detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.stop)] }}"
+        }
+      },
+      "notes": "The same finding is reported once",
+      "notesInFlow": true
+    },
+    {
+      "id": "d643af8e-7eaf-5d76-a2fb-3cd1208172a7",
+      "name": "Warn finance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6780,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=:warning: {{ $json.stopText }}"
+      }
+    },
+    {
+      "id": "051d6d58-ada5-567e-b2f3-4294c95b1484",
+      "name": "Open payout issue",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        6780,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Stripe payout to check: {{ $json.stop.map((s) => s.payoutId).join(', ') }}",
+        "additionalFields": {
+          "description": "={{ $json.stopText }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "List recent payouts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read earlier results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List recent payouts": {
+      "main": [
+        [
+          {
+            "node": "Wait for both lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier results": {
+      "main": [
+        [
+          {
+            "node": "Wait for both lists",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both lists": {
+      "main": [
+        [
+          {
+            "node": "Choose payouts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose payouts": {
+      "main": [
+        [
+          {
+            "node": "Anything open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything open?": {
+      "main": [
+        [
+          {
+            "node": "One item per payout",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read bank lines",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log quiet day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per payout": {
+      "main": [
+        [
+          {
+            "node": "Fetch payout contents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch payout contents": {
+      "main": [
+        [
+          {
+            "node": "Join the pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Join the pages": {
+      "main": [
+        [
+          {
+            "node": "Read sales ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read sales ledger": {
+      "main": [
+        [
+          {
+            "node": "Wait for ledger and bank",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read bank lines": {
+      "main": [
+        [
+          {
+            "node": "Wait for ledger and bank",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for ledger and bank": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Reconcile payouts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reconcile payouts": {
+      "main": [
+        [
+          {
+            "node": "Log this run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ready to book?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Books disagree?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Needs a person?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready to book?": {
+      "main": [
+        [
+          {
+            "node": "One item per journal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per journal": {
+      "main": [
+        [
+          {
+            "node": "Look for the journal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look for the journal": {
+      "main": [
+        [
+          {
+            "node": "Compare with QuickBooks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare with QuickBooks": {
+      "main": [
+        [
+          {
+            "node": "Already booked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already booked?": {
+      "main": [
+        [
+          {
+            "node": "Wait for all journals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create journal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create journal": {
+      "main": [
+        [
+          {
+            "node": "Wait for all journals",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for all journals": {
+      "main": [
+        [
+          {
+            "node": "Pair payouts and journals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pair payouts and journals": {
+      "main": [
+        [
+          {
+            "node": "Remember booked payouts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell finance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Books disagree?": {
+      "main": [
+        [
+          {
+            "node": "Record questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record questions": {
+      "main": [
+        [
+          {
+            "node": "One question for all",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One question for all": {
+      "main": [
+        [
+          {
+            "node": "Ask the accountant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the accountant": {
+      "main": [
+        [
+          {
+            "node": "Save the answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs a person?": {
+      "main": [
+        [
+          {
+            "node": "Record findings",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Warn finance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open payout issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "List recent payouts": [
+      {
+        "json": {
+          "object": "list",
+          "url": "/v1/payouts",
+          "has_more": false,
+          "data": [
+            {
+              "id": "po_1SampleSampleSamplePay05",
+              "object": "payout",
+              "amount": 40000,
+              "arrival_date": 1796083200,
+              "automatic": true,
+              "currency": "usd",
+              "failure_code": null,
+              "method": "standard",
+              "reconciliation_status": "in_progress",
+              "status": "in_transit",
+              "trace_id": null,
+              "type": "bank_account"
+            },
+            {
+              "id": "po_1SampleSampleSamplePay04",
+              "object": "payout",
+              "amount": 91000,
+              "arrival_date": 1795737600,
+              "automatic": false,
+              "currency": "usd",
+              "failure_code": null,
+              "method": "standard",
+              "reconciliation_status": "not_applicable",
+              "status": "paid",
+              "trace_id": null,
+              "type": "bank_account"
+            },
+            {
+              "id": "po_1SampleSampleSamplePay03",
+              "object": "payout",
+              "amount": 50000,
+              "arrival_date": 1795132800,
+              "automatic": true,
+              "currency": "usd",
+              "failure_code": "account_closed",
+              "method": "standard",
+              "reconciliation_status": "completed",
+              "status": "failed",
+              "trace_id": null,
+              "type": "bank_account"
+            },
+            {
+              "id": "po_1SampleSampleSamplePay02",
+              "object": "payout",
+              "amount": 58170,
+              "arrival_date": 1795737600,
+              "automatic": true,
+              "currency": "usd",
+              "failure_code": null,
+              "method": "standard",
+              "reconciliation_status": "completed",
+              "status": "paid",
+              "trace_id": null,
+              "type": "bank_account"
+            },
+            {
+              "id": "po_1SampleSampleSamplePay01",
+              "object": "payout",
+              "amount": 180495,
+              "arrival_date": 1795651200,
+              "automatic": true,
+              "currency": "usd",
+              "failure_code": null,
+              "method": "standard",
+              "reconciliation_status": "completed",
+              "status": "paid",
+              "trace_id": {
+                "status": "supported",
+                "value": "TRC0099881"
+              },
+              "type": "bank_account"
+            },
+            {
+              "id": "po_1SampleSampleSamplePay00",
+              "object": "payout",
+              "amount": 77700,
+              "arrival_date": 1794528000,
+              "automatic": true,
+              "currency": "usd",
+              "failure_code": null,
+              "method": "standard",
+              "reconciliation_status": "completed",
+              "status": "paid",
+              "trace_id": null,
+              "type": "bank_account"
+            }
+          ]
+        }
+      }
+    ],
+    "Read earlier results": [
+      {
+        "json": {
+          "payout_id": "po_1SampleSampleSamplePay00",
+          "state": "posted",
+          "detail": null,
+          "journal_id": "871"
+        }
+      },
+      {
+        "json": {
+          "payout_id": "po_1SampleSampleSamplePay03",
+          "state": "posted",
+          "detail": null,
+          "journal_id": "902"
+        }
+      }
+    ],
+    "Log quiet day": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Fetch payout contents": [
+      {
+        "json": {
+          "object": "list",
+          "url": "/v1/balance_transactions",
+          "has_more": false,
+          "data": [
+            {
+              "id": "txn_p1",
+              "object": "balance_transaction",
+              "amount": -180495,
+              "currency": "usd",
+              "fee": 0,
+              "net": -180495,
+              "reporting_category": "payout",
+              "source": "po_1SampleSampleSamplePay01",
+              "status": "available",
+              "type": "payout"
+            },
+            {
+              "id": "txn_a1",
+              "object": "balance_transaction",
+              "amount": 125000,
+              "currency": "usd",
+              "fee": 3655,
+              "net": 121345,
+              "reporting_category": "charge",
+              "source": "ch_a1",
+              "status": "available",
+              "type": "charge"
+            },
+            {
+              "id": "txn_a2",
+              "object": "balance_transaction",
+              "amount": 80000,
+              "currency": "usd",
+              "fee": 2350,
+              "net": 77650,
+              "reporting_category": "charge",
+              "source": "py_a2",
+              "status": "available",
+              "type": "payment"
+            },
+            {
+              "id": "txn_a3",
+              "object": "balance_transaction",
+              "amount": -5000,
+              "currency": "usd",
+              "fee": 0,
+              "net": -5000,
+              "reporting_category": "refund",
+              "source": "re_a3",
+              "status": "available",
+              "type": "refund"
+            },
+            {
+              "id": "txn_a4",
+              "object": "balance_transaction",
+              "amount": -10000,
+              "currency": "usd",
+              "fee": 1500,
+              "net": -11500,
+              "reporting_category": "dispute",
+              "source": "dp_a4",
+              "status": "available",
+              "type": "adjustment"
+            },
+            {
+              "id": "txn_a5",
+              "object": "balance_transaction",
+              "amount": -2000,
+              "currency": "usd",
+              "fee": 0,
+              "net": -2000,
+              "reporting_category": "fee",
+              "source": null,
+              "status": "available",
+              "type": "stripe_fee"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "object": "list",
+          "url": "/v1/balance_transactions",
+          "has_more": false,
+          "data": [
+            {
+              "id": "txn_p2",
+              "object": "balance_transaction",
+              "amount": -58170,
+              "currency": "usd",
+              "fee": 0,
+              "net": -58170,
+              "reporting_category": "payout",
+              "source": "po_1SampleSampleSamplePay02",
+              "status": "available",
+              "type": "payout"
+            },
+            {
+              "id": "txn_b1",
+              "object": "balance_transaction",
+              "amount": 30000,
+              "currency": "usd",
+              "fee": 900,
+              "net": 29100,
+              "reporting_category": "charge",
+              "source": "ch_b1",
+              "status": "available",
+              "type": "charge"
+            },
+            {
+              "id": "txn_b2",
+              "object": "balance_transaction",
+              "amount": 20000,
+              "currency": "usd",
+              "fee": 610,
+              "net": 19390,
+              "reporting_category": "charge",
+              "source": "ch_b2",
+              "status": "available",
+              "type": "charge"
+            },
+            {
+              "id": "txn_b3",
+              "object": "balance_transaction",
+              "amount": 10000,
+              "currency": "usd",
+              "fee": 320,
+              "net": 9680,
+              "reporting_category": "charge",
+              "source": "ch_b3",
+              "status": "available",
+              "type": "charge"
+            }
+          ]
+        }
+      }
+    ],
+    "Read sales ledger": [
+      {
+        "json": {
+          "charge_id": "ch_a1",
+          "amount": 125000
+        }
+      },
+      {
+        "json": {
+          "charge_id": "py_a2",
+          "amount": 80000
+        }
+      },
+      {
+        "json": {
+          "charge_id": "ch_b1",
+          "amount": 30000
+        }
+      },
+      {
+        "json": {
+          "charge_id": "ch_b2",
+          "amount": 25000
+        }
+      }
+    ],
+    "Read bank lines": [
+      {
+        "json": {
+          "id": "bl-501",
+          "date": "2026-11-27",
+          "amount": 1804.95,
+          "currency": "usd",
+          "description": "ACH CREDIT TRC0099881"
+        }
+      },
+      {
+        "json": {
+          "id": "bl-502",
+          "date": "2026-11-30",
+          "amount": 581.7,
+          "currency": "usd",
+          "description": "STRIPE TRANSFER"
+        }
+      },
+      {
+        "json": {
+          "id": "bl-503",
+          "date": "2026-11-30",
+          "amount": 581.7,
+          "currency": "usd",
+          "description": "CUSTOMER WIRE"
+        }
+      }
+    ],
+    "Log this run": [
+      {
+        "json": {
+          "id": 12
+        }
+      }
+    ],
+    "Look for the journal": [
+      {
+        "json": {
+          "QueryResponse": {},
+          "time": "2026-11-30T07:00:04.000-08:00"
+        }
+      }
+    ],
+    "Create journal": [
+      {
+        "json": {
+          "JournalEntry": {
+            "Id": "915",
+            "SyncToken": "0",
+            "DocNumber": "ST-SampleSamplePay01",
+            "TxnDate": "2026-11-27"
+          },
+          "time": "2026-11-30T07:00:05.000-08:00"
+        }
+      }
+    ],
+    "Remember booked payouts": [
+      {
+        "json": {
+          "payout_id": "po_1SampleSampleSamplePay01"
+        }
+      }
+    ],
+    "Tell finance": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record questions": [
+      {
+        "json": {
+          "payout_id": "po_1SampleSampleSamplePay02"
+        }
+      }
+    ],
+    "Ask the accountant": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Save the answer": [
+      {
+        "json": {
+          "payout_id": "po_1SampleSampleSamplePay02"
+        }
+      }
+    ],
+    "Record findings": [
+      {
+        "json": {
+          "payout_id": "po_1SampleSampleSamplePay03"
+        }
+      },
+      {
+        "json": {
+          "payout_id": "po_1SampleSampleSamplePay04"
+        }
+      }
+    ],
+    "Warn finance": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open payout issue": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

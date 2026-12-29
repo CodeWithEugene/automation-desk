@@ -1,0 +1,1913 @@
+{
+  "name": "Address list cleanup and geocoding",
+  "nodes": [
+    {
+      "id": "1b1ded5c-42ce-5107-b728-052a3c7f7a55",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Address list cleanup and geocoding\nFinds coordinates for every address in a sheet each night, checks each match against the number, street, town and postcode, and queues the doubtful ones for a person instead of storing a wrong point.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with four tabs. Addresses: id, name, street, city, postcode, countryCode, owner. Located: id, key, latitude, longitude, precision, source, agreed, matchedAddress, checkedAt. Review: id, key, queuedAt, reason, street, city, postcode, proposedLat, proposedLon, proposedAddress, mapLink, decision. Runs: runAt, lookedUp, located, review, missing, retry, left.\n2. Use two-letter country codes such as GB or DE. Write the house number and the street in one cell.\n3. Put the sheet ID, the Slack channel, the data manager and your own contact address in Settings. Nominatim blocks scripts without a contact in the User-Agent.\n4. Tell reviewers how to answer: accept, drop, or correct street, city and postcode in the Review row and write retry.\n5. Compare 50 stored points with places you know before you use the list. Then adjust the limits.\n6. For more than a few hundred addresses run your own Nominatim. The public server is not meant for bulk work.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 595
+      }
+    },
+    {
+      "id": "9c771633-cf1f-5aad-9ce9-12e4cd7bd837",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Collect the work",
+        "width": 1660,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "67d27f11-64ef-5bcf-8745-0d3b2fac7318",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Ask three services",
+        "width": 700,
+        "height": 690,
+        "color": 3
+      }
+    },
+    {
+      "id": "db91a924-0d31-5a3a-b2b0-39f0fd412b20",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Triage",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "d1e3f2d2-bba4-5b98-95ce-340572b2661e",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Store and queue",
+        "width": 220,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "532da9ba-8915-54c2-8ab5-cee07654439c",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Ask people",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "087248ff-7728-5d91-9dbb-3a4f455df4b4",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4310,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Watch the run",
+        "width": 460,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "999c0008-7080-543a-9fa2-3cc29e19b9bf",
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 1,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a9990de5-22da-540e-be08-6d55f0c59864",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"reviewChannel\": \"#address-review\",\n  \"dataManager\": \"data-manager@example.com\",\n  \"contact\": \"address-cleanup (admin@example.com)\",\n  \"batchSize\": 40,\n  \"rules\": {\n    \"minRoadScore\": 0.8,\n    \"maxPostcodeKm\": 25,\n    \"sameSpotKm\": 0.25,\n    \"longStreetKm\": 2,\n    \"reviewDays\": 7,\n    \"maxFailedShare\": 0.5\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "e6ab9fa3-f01e-5ae6-98c9-9bab361448bc",
+      "name": "Read addresses",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Addresses"
+        }
+      }
+    },
+    {
+      "id": "064ca618-8440-543d-9ddf-1a147f1d65da",
+      "name": "Read earlier results",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Located"
+        },
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "notes": "Also serves as the cache that the Nominatim policy asks for",
+      "notesInFlow": true
+    },
+    {
+      "id": "04f48e3f-a590-57b7-9146-25d989c6d415",
+      "name": "Read review decisions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Review"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "People answer in the decision column",
+      "notesInFlow": true
+    },
+    {
+      "id": "9df13b9d-50e0-5b76-9e78-31eb214aa0b1",
+      "name": "Plan the batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const settings = $('Settings').first().json;\nconst text = (v) => String(v ?? '').trim();\nconst keyOf = (a) => [a.street, a.city, a.postcode, a.countryCode].map((v) => text(v).toLowerCase().split(' ').filter(Boolean).join(' ')).join('|');\n// \"Flat 3, 14 High Street\" is looked up as \"14 High Street\".\nconst unit = ['flat', 'unit', 'apartment', 'apt', 'suite', 'floor'];\nconst withoutUnit = (street) => {\n  const parts = text(street).split(',').map((p) => p.trim()).filter(Boolean);\n  return parts.filter((p) => !unit.includes(p.split(' ')[0].toLowerCase())).join(', ') || parts.join(', ');\n};\nconst results = $('Read earlier results').all().map((i) => i.json).filter((r) => r.key);\nconst reviews = $input.all().map((i) => i.json).filter((r) => r.key);\nconst plan = { now: new Date().toISOString(), lookups: [], confirmed: [], reuse: [], waiting: [], left: 0 };\nconst planned = new Set();\nfor (const a of $('Read addresses').all().map((i) => i.json).filter((r) => text(r.id) && text(r.street))) {\n  const id = text(a.id), key = keyOf(a);\n  if (results.some((r) => text(r.id) === id && r.key === key)) continue;\n  const review = reviews.filter((r) => text(r.id) === id && r.key === key).at(-1);\n  const decision = review ? text(review.decision).toLowerCase() : null;\n  if (decision === 'drop') continue;\n  if (decision === 'accept' && typeof review.proposedLat === 'number') { plan.confirmed.push({ id, key, lat: review.proposedLat, lon: review.proposedLon, label: text(review.proposedAddress) }); continue; }\n  if (review && decision !== 'retry') { plan.waiting.push({ id, queuedAt: review.queuedAt }); continue; }\n  const known = results.find((r) => r.key === key);\n  if (known) { plan.reuse.push({ id, key, lat: known.latitude, lon: known.longitude, label: known.matchedAddress, precision: known.precision, fromId: text(known.id) }); continue; }\n  if (planned.has(key)) continue; // the same address twice: the second row copies the result the next night\n  planned.add(key);\n  const source = review ?? a;\n  if (plan.lookups.length >= settings.batchSize) { plan.left += 1; continue; }\n  const [postcode, country] = [text(source.postcode), text(a.countryCode).toLowerCase()];\n  const area = country === 'gb' && postcode.split(' ').join('').length > 4 ? postcode.split(' ').join('').slice(0, -3) : postcode;\n  plan.lookups.push({ id, key, owner: text(a.owner), street: withoutUnit(source.street), city: text(source.city), postcode, country, area: area || 'none' });\n}\nreturn [{ json: plan }];"
+      }
+    },
+    {
+      "id": "774099e3-5b79-5aeb-a762-0604f952be34",
+      "name": "Any address to look up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "acb42c0f-792e-5845-ae60-608974a9b12d",
+              "leftValue": "={{ $json.lookups.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7f0631f8-12d6-5e0b-a26c-61b8bf78366b",
+      "name": "One item per address",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "lookups",
+        "options": {}
+      }
+    },
+    {
+      "id": "5c8541df-001b-5c65-9f81-cb8c7df00443",
+      "name": "Ask Nominatim",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "https://nominatim.openstreetmap.org/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "street",
+              "value": "={{ $json.street }}"
+            },
+            {
+              "name": "city",
+              "value": "={{ $json.city }}"
+            },
+            {
+              "name": "postalcode",
+              "value": "={{ $json.postcode }}"
+            },
+            {
+              "name": "countrycodes",
+              "value": "={{ $json.country }}"
+            },
+            {
+              "name": "format",
+              "value": "geojson"
+            },
+            {
+              "name": "addressdetails",
+              "value": "1"
+            },
+            {
+              "name": "limit",
+              "value": "3"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "={{ $('Settings').first().json.contact }}"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 15000
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Regular scripts may send 4 requests a minute",
+      "notesInFlow": true
+    },
+    {
+      "id": "6ffce5da-6237-5023-8a80-917e48dfc105",
+      "name": "Ask Photon",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "url": "https://photon.komoot.io/api/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ [$json.street, $json.city, $json.postcode].filter(Boolean).join(', ') }}"
+            },
+            {
+              "name": "limit",
+              "value": "3"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2000
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Finds misspelt streets that Nominatim misses",
+      "notesInFlow": true
+    },
+    {
+      "id": "bb0277af-4af9-50f0-97a0-408267d0754c",
+      "name": "Ask for the postcode",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        400
+      ],
+      "parameters": {
+        "url": "=https://api.zippopotam.us/{{ $json.country }}/{{ encodeURIComponent($json.area) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Independent of OpenStreetMap. An unknown country gives 404",
+      "notesInFlow": true
+    },
+    {
+      "id": "aa4d084c-812e-5f87-ab43-4535f2d415e3",
+      "name": "Wait for all three",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "65ecaeb1-1200-546d-9ec2-23e6a2bb5bb1",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Plan the batch').first().json;\n// On a night without lookups these nodes have not run.\nconst all = (name) => { try { return $(name).all().map((i) => i.json); } catch { return []; } };\nconst [nominatim, photon, postcodes] = ['Ask Nominatim', 'Ask Photon', 'Ask for the postcode'].map(all);\nconst features = (answer, shape) => (Array.isArray(answer.features) ? answer.features.map((f) => ({ lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], ...shape(f.properties) })) : null);\nconst fromNominatim = ({ address: a, display_name: label }) => ({ source: 'Nominatim', number: a.house_number ?? '', road: a.road ?? '', settlement: a.town ?? a.village ?? a.hamlet ?? a.city ?? a.municipality ?? '', postcode: a.postcode ?? '', country: a.country_code ?? '', label });\nconst fromPhoton = (p) => {\n  const road = p.street ?? (p.type === 'street' ? p.name : undefined) ?? '';\n  return { source: 'Photon', number: p.housenumber ?? '', road, settlement: p.city ?? '', postcode: p.postcode ?? '', country: (p.countrycode ?? '').toLowerCase(), label: [`${p.housenumber ?? ''} ${road}`.trim(), p.city, p.postcode, p.country].filter(Boolean).join(', ') };\n};\nconst lookups = plan.lookups.map(({ area, ...a }, i) => ({\n  ...a, nominatim: features(nominatim[i], fromNominatim), photon: features(photon[i], fromPhoton),\n  centroids: (postcodes[i].places ?? []).map((p) => ({ lat: Number(p.latitude), lon: Number(p.longitude) })).filter((p) => Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180), // some records have shifted columns\n}));\nreturn [{ json: { ...plan, lookups, settings: $('Settings').first().json.rules } }];"
+      },
+      "notes": "Brings the answers into one shape",
+      "notesInFlow": true
+    },
+    {
+      "id": "6b246c62-5e5c-58e0-9944-7aa8ad56226f",
+      "name": "Triage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst FOLD = [['àáâãäå', 'a'], ['çćč', 'c'], ['đð', 'd'], ['èéêëęě', 'e'], ['ìíîïı', 'i'], ['łľ', 'l'], ['ñńň', 'n'], ['òóôõöøő', 'o'], ['ř', 'r'], ['śšş', 's'], ['ťţ', 't'], ['ùúûüůű', 'u'], ['ýÿ', 'y'], ['źżž', 'z'], ['ß', 'ss'], ['æ', 'ae'], ['œ', 'oe'], [\"'’\", '']];\nconst SHORT = { rd: 'road', av: 'avenue', ave: 'avenue', ln: 'lane', dr: 'drive', blvd: 'boulevard', sq: 'square', ct: 'court', pl: 'place', hwy: 'highway', str: 'strasse' };\nconst round = (n, d) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\n\n// Lower case, no accents, single spaces. Letters of other scripts stay as they are.\nfunction plain(text) {\n  const folded = [...text.toLowerCase()].map((c) => (FOLD.find(([from]) => from.includes(c)) ?? [c, c])[1]).join('');\n  return [...folded].map((c) => (/[a-z0-9]/.test(c) || c > '\\u007f' ? c : ' ')).join('').split(' ').filter(Boolean).join(' ');\n}\nconst isNumber = (t) => /^[0-9]+[a-z]?$/.test(t);\n\n// \"14 High St\" and \"High Street 14\" both give number 14 and road \"high street\".\nfunction parse(street) {\n  const tokens = plain(street).split(' ');\n  let number = null;\n  while (tokens.length > 1 && isNumber(tokens[0])) { // \"13-14 High St\" keeps the first number\n    const first = tokens.shift();\n    number = number ?? first;\n  }\n  if (number === null && tokens.length > 1 && isNumber(tokens.at(-1))) number = tokens.pop();\n  const words = tokens.map((t, i) => {\n    if (t === 'st') return i === tokens.length - 1 ? 'street' : 'saint';\n    if (t.length > 3 && t.endsWith('str')) return `${t}asse`; // German Hauptstr.\n    return SHORT[t] ?? t;\n  });\n  return { number, road: words.join(' ') };\n}\n\n// 1 means equal. One wrong letter in a road of ten letters gives 0.9.\nfunction similarity(a, b) {\n  const [x, y] = [[...a], [...b]];\n  if (!x.length || !y.length) return 0;\n  let row = y.map((_, j) => j + 1);\n  row.unshift(0);\n  x.forEach((c, i) => {\n    const next = [i + 1];\n    y.forEach((d, j) => next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + (c === d ? 0 : 1))));\n    row = next;\n  });\n  return 1 - row[y.length] / Math.max(x.length, y.length);\n}\n\nfunction km(a, b) {\n  const rad = Math.PI / 180;\n  const h = Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lon - a.lon) * rad) / 2) ** 2;\n  return 12742 * Math.asin(Math.sqrt(h));\n}\n\nconst compact = (p) => p.toUpperCase().split(' ').join('');\n// The part of a postcode that names a district: the outward code in Britain, the first three characters elsewhere.\nconst district = (p, country) => (country === 'gb' ? (compact(p).length > 4 ? compact(p).slice(0, -3) : compact(p)) : compact(p).slice(0, 3));\n\nfunction judge(address, candidate, wanted, cfg) {\n  const road = similarity(wanted.road, parse(candidate.road).road);\n  const hit = wanted.number !== null && plain(candidate.number).split(' ').includes(wanted.number);\n  const samePostcode = address.postcode !== '' && compact(address.postcode) === compact(candidate.postcode);\n  const conflicts = [];\n  if (candidate.country !== address.country) conflicts.push(`the match is in country ${candidate.country.toUpperCase() || 'unknown'}`);\n  if (!samePostcode && address.postcode && candidate.postcode && district(address.postcode, address.country) !== district(candidate.postcode, address.country)) conflicts.push(`the match has postcode ${candidate.postcode}, not ${address.postcode}`);\n  if (!samePostcode && plain(candidate.settlement) !== plain(address.city)) conflicts.push(`the match is in ${candidate.settlement || 'an unnamed place'}, not ${address.city}`);\n  if (address.centroids.length) {\n    const away = Math.min(...address.centroids.map((c) => km(c, candidate)));\n    if (away > cfg.maxPostcodeKm) conflicts.push(`the match is ${round(away, 1)} km from its postcode district`);\n  }\n  return { ...candidate, roadScore: road, hit, samePostcode, conflicts };\n}\n\nfunction triage(address, cfg) {\n  const wanted = parse(address.street);\n  const all = [...(address.nominatim ?? []), ...(address.photon ?? [])].map((c, i) => ({ ...judge(address, c, wanted, cfg), i })).filter((c) => c.roadScore >= cfg.minRoadScore);\n  const down = address.nominatim === null || address.photon === null;\n  if (!all.length) return down ? { route: 'retry', reason: 'a lookup service did not answer' } : { route: 'missing', reason: 'neither service knows this street here' };\n  all.sort((a, b) => a.conflicts.length - b.conflicts.length || Number(b.hit) - Number(a.hit) || b.roadScore - a.roadScore || a.i - b.i);\n  const best = all[0];\n  const rivals = all.filter((c) => !c.conflicts.length && c.hit === best.hit && c.roadScore === best.roadScore);\n  const precision = best.hit ? 'building' : 'street';\n  const agreed = rivals.some((c) => c.source !== best.source && km(c, best) <= cfg.sameSpotKm);\n  const spread = Math.max(...rivals.map((c) => km(c, best)), 0);\n  const reasons = [...best.conflicts];\n  // A misspelt road is safe only if the house number and the full postcode both fit.\n  if (best.roadScore < 1 && !(best.hit && best.samePostcode)) reasons.push(`the street is spelled \"${best.road}\" on the map`);\n  if (!best.conflicts.length && spread > (best.hit ? cfg.sameSpotKm : cfg.longStreetKm)) reasons.push(`${rivals.length} places ${round(spread, 1)} km apart fit equally well`);\n  return { route: reasons.length ? 'review' : 'located', reason: reasons.join('; '), best, precision, agreed };\n}\n\nconst mapLink = (lat, lon) => `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`;\n\nmodule.exports = function run({ now, lookups, confirmed, reuse, waiting, left, settings }) {\n  const located = (x, precision, source, agreed) => ({ route: 'located', owner: '', row: { id: x.id, key: x.key, latitude: x.lat, longitude: x.lon, precision, source, agreed, matchedAddress: x.label, checkedAt: now } });\n  const results = [\n    ...confirmed.map((c) => located(c, 'confirmed', 'person', 'yes')),\n    ...reuse.map((r) => located(r, r.precision, `same address as ${r.fromId}`, 'yes')),\n    ...lookups.map((a) => {\n      const t = triage(a, settings);\n      if (t.route === 'located') return { ...located({ ...t.best, id: a.id, key: a.key }, t.precision, t.best.source, t.agreed ? 'yes' : 'no'), owner: a.owner };\n      const at = t.best;\n      return { route: t.route, owner: a.owner, row: { id: a.id, key: a.key, queuedAt: now, reason: t.reason, street: a.street, city: a.city, postcode: a.postcode, proposedLat: at?.lat ?? null, proposedLon: at?.lon ?? null, proposedAddress: at?.label ?? '', mapLink: at ? mapLink(at.lat, at.lon) : '', decision: '' } };\n    }),\n  ];\n  const of = (route) => results.filter((r) => r.route === route);\n  const [review, missing, retry] = [of('review'), of('missing'), of('retry')];\n\n  const owners = [...new Set(missing.map((m) => m.owner).filter(Boolean))].sort().map((owner) => {\n    const mine = missing.filter((m) => m.owner === owner);\n    return { owner, subject: `${mine.length} address(es) cannot be found on the map`, text: ['Please check these addresses with the customer and correct them in the Addresses tab. A corrected row is looked up again the next night.', '', ...mine.map((m) => `- ${m.row.id}: ${[m.row.street, m.row.city, m.row.postcode].filter(Boolean).join(', ')}`)].join('\\n') };\n  });\n  const age = (w) => Math.floor((Date.parse(now) - Date.parse(w.queuedAt)) / 86400000);\n  const late = waiting.filter((w) => age(w) >= settings.reviewDays);\n  const outage = lookups.length > 0 && retry.length / lookups.length > settings.maxFailedShare;\n  const count = { located: of('located').length, review: review.length, missing: missing.length, retry: retry.length };\n  return {\n    results, owners, outage, ...count,\n    reviewText: review.length ? [`${review.length} address(es) need a look. Open the map link in the Review tab, then set decision to accept, retry or drop.`, ...review.slice(0, 10).map((r) => `- ${r.row.id}: ${r.row.street}, ${r.row.city}. ${r.row.reason}. ${r.row.mapLink}`), ...(review.length > 10 ? [`and ${review.length - 10} more`] : [])].join('\\n') : '',\n    lateText: late.length ? [`${late.length} address(es) have waited ${settings.reviewDays} days or more for a decision:`, ...late.map((w) => `- ${w.id}: ${age(w)} days`)].join('\\n') : '',\n    outageText: outage ? `${retry.length} of ${lookups.length} address lookups got no answer. Nothing is lost: they are tried again the next night.` : '',\n    run: { runAt: now, lookedUp: lookups.length, ...count, left },\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "c7043661-ecdd-55cf-8b53-8c58f4153db0",
+      "name": "One item per result",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "results",
+        "options": {}
+      }
+    },
+    {
+      "id": "010feafc-a1ba-5140-810a-529586c38339",
+      "name": "Route by result",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['located', 'review', 'missing', 'retry'].indexOf($json.route) }}"
+      },
+      "notes": "A retry is not written anywhere so the next night picks it up",
+      "notesInFlow": true
+    },
+    {
+      "id": "614caf17-bb90-56f9-924f-aa531c46b42f",
+      "name": "Save location",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Located"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.row.id }}",
+            "key": "={{ $json.row.key }}",
+            "latitude": "={{ $json.row.latitude }}",
+            "longitude": "={{ $json.row.longitude }}",
+            "precision": "={{ $json.row.precision }}",
+            "source": "={{ $json.row.source }}",
+            "agreed": "={{ $json.row.agreed }}",
+            "matchedAddress": "={{ $json.row.matchedAddress }}",
+            "checkedAt": "={{ $json.row.checkedAt }}"
+          },
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "73594abf-8537-5a87-9eda-8a23726cc2d1",
+      "name": "Queue for review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Review"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.row.id }}",
+            "key": "={{ $json.row.key }}",
+            "queuedAt": "={{ $json.row.queuedAt }}",
+            "reason": "={{ $json.row.reason }}",
+            "street": "={{ $json.row.street }}",
+            "city": "={{ $json.row.city }}",
+            "postcode": "={{ $json.row.postcode }}",
+            "proposedLat": "={{ $json.row.proposedLat }}",
+            "proposedLon": "={{ $json.row.proposedLon }}",
+            "proposedAddress": "={{ $json.row.proposedAddress }}",
+            "mapLink": "={{ $json.row.mapLink }}",
+            "decision": "={{ $json.row.decision }}"
+          },
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "notes": "Holds the proposal until a person fills in decision",
+      "notesInFlow": true
+    },
+    {
+      "id": "0de7c649-059f-5196-b260-e76487fa7e66",
+      "name": "Anything to review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "99123c24-110b-57aa-b8e0-2c9dfcef8a2d",
+              "leftValue": "={{ $json.reviewText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6f97c499-8930-5ae1-b81f-564342afbed1",
+      "name": "Ask the reviewers",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.reviewChannel }}"
+        },
+        "text": "={{ $json.reviewText }}"
+      }
+    },
+    {
+      "id": "9edbba7f-f850-515b-9b24-d602f861da1e",
+      "name": "One item per owner",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "owners",
+        "options": {}
+      }
+    },
+    {
+      "id": "dc69b8d2-d367-5ce6-87b9-ea5e32a5b5ca",
+      "name": "Ask the record owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.owner }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      },
+      "notes": "One email with all addresses that nobody can find",
+      "notesInFlow": true
+    },
+    {
+      "id": "cfa969a2-f3ea-57d8-8b69-edec3de95ae0",
+      "name": "Any late decision?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3b1a49b1-c213-5b6c-999b-de6eee7cdf00",
+              "leftValue": "={{ $json.lateText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a0684914-eacb-5db7-b9b7-18787b3d5230",
+      "name": "Email the data manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4080,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.dataManager }}",
+        "subject": "Address reviews are waiting",
+        "emailType": "text",
+        "message": "={{ $json.lateText }}"
+      }
+    },
+    {
+      "id": "122f3d6f-e53f-5fb6-8bc0-f49062dcab3d",
+      "name": "Services down?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e0ddede5-11d7-52ad-aa2a-3fa36c9ed9c6",
+              "leftValue": "={{ $json.outage }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "84c73ea6-2adc-5df7-87ba-79cfe0a822ce",
+      "name": "Report the outage",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.reviewChannel }}"
+        },
+        "text": "=:warning: {{ $json.outageText }}"
+      }
+    },
+    {
+      "id": "6c2e0785-2686-5769-a62e-742dc7760057",
+      "name": "Log the run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4380,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "runAt": "={{ $json.run.runAt }}",
+            "lookedUp": "={{ $json.run.lookedUp }}",
+            "located": "={{ $json.run.located }}",
+            "review": "={{ $json.run.review }}",
+            "missing": "={{ $json.run.missing }}",
+            "retry": "={{ $json.run.retry }}",
+            "left": "={{ $json.run.left }}"
+          },
+          "schema": []
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every night": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read addresses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read addresses": {
+      "main": [
+        [
+          {
+            "node": "Read earlier results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier results": {
+      "main": [
+        [
+          {
+            "node": "Read review decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read review decisions": {
+      "main": [
+        [
+          {
+            "node": "Plan the batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan the batch": {
+      "main": [
+        [
+          {
+            "node": "Any address to look up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any address to look up?": {
+      "main": [
+        [
+          {
+            "node": "One item per address",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per address": {
+      "main": [
+        [
+          {
+            "node": "Ask Nominatim",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ask Photon",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ask for the postcode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Nominatim": {
+      "main": [
+        [
+          {
+            "node": "Wait for all three",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Photon": {
+      "main": [
+        [
+          {
+            "node": "Wait for all three",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Ask for the postcode": {
+      "main": [
+        [
+          {
+            "node": "Wait for all three",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for all three": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triage": {
+      "main": [
+        [
+          {
+            "node": "One item per result",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to review?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any late decision?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Services down?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log the run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per result": {
+      "main": [
+        [
+          {
+            "node": "Route by result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by result": {
+      "main": [
+        [
+          {
+            "node": "Save location",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue for review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue for review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to review?": {
+      "main": [
+        [
+          {
+            "node": "Ask the reviewers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per owner": {
+      "main": [
+        [
+          {
+            "node": "Ask the record owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any late decision?": {
+      "main": [
+        [
+          {
+            "node": "Email the data manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Services down?": {
+      "main": [
+        [
+          {
+            "node": "Report the outage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every night": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read addresses": [
+      {
+        "json": {
+          "id": "C-090",
+          "name": "Fern Clinic",
+          "street": "5 Ship Street",
+          "city": "Oxford",
+          "postcode": "OX1 3DA",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-101",
+          "name": "Alder Books",
+          "street": "27 Broad Street",
+          "city": "Oxford",
+          "postcode": "OX1 3BS",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-102",
+          "name": "Birch Studio",
+          "street": "Flat 2, 14 High St",
+          "city": "Oxford",
+          "postcode": "OX1 4AA",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-103",
+          "name": "Cedar Cafe",
+          "street": "9 Turl Stret",
+          "city": "Oxford",
+          "postcode": "",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-104",
+          "name": "Dogwood Garage",
+          "street": "3 Magpie Rise Lane",
+          "city": "Oxford",
+          "postcode": "OX2 6XX",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-105",
+          "name": "Elm Tutors",
+          "street": "12 Holywel Street",
+          "city": "Oxford",
+          "postcode": "OX1 3SA",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-106",
+          "name": "Fern Clinic, billing",
+          "street": "5  Ship Street",
+          "city": "Oxford",
+          "postcode": "OX1 3DA",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-107",
+          "name": "Gorse Gallery",
+          "street": "1 Oriel Sq",
+          "city": "Oxford",
+          "postcode": "OX1 4EP",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-108",
+          "name": "Hazel Hire",
+          "street": "88 Botley Rd",
+          "city": "Oxford",
+          "postcode": "OX2 0HH",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-109",
+          "name": "Ivy Interiors",
+          "street": "40 Walton Street",
+          "city": "Oxford",
+          "postcode": "OX2 6AD",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      },
+      {
+        "json": {
+          "id": "C-110",
+          "name": "Juniper Joinery",
+          "street": "PO Box 12",
+          "city": "Oxford",
+          "postcode": "OX1 1AA",
+          "countryCode": "GB",
+          "owner": "sales@example.com"
+        }
+      }
+    ],
+    "Read earlier results": [
+      {
+        "json": {
+          "id": "C-090",
+          "key": "5 ship street|oxford|ox1 3da|gb",
+          "latitude": 51.7532,
+          "longitude": -1.2572,
+          "precision": "building",
+          "source": "Nominatim",
+          "agreed": "yes",
+          "matchedAddress": "5, Ship Street, City Centre, Oxford, OX1 3DA, United Kingdom",
+          "checkedAt": "2026-02-20T01:00:00.000Z"
+        }
+      }
+    ],
+    "Read review decisions": [
+      {
+        "json": {
+          "id": "C-107",
+          "key": "1 oriel sq|oxford|ox1 4ep|gb",
+          "queuedAt": "2026-03-08T01:00:00.000Z",
+          "reason": "the street is spelled \"Oriel Square\" on the map",
+          "street": "1 Oriel Sq",
+          "city": "Oxford",
+          "postcode": "OX1 4EP",
+          "proposedLat": 51.7515,
+          "proposedLon": -1.2539,
+          "proposedAddress": "1, Oriel Square, City Centre, Oxford, OX1 4EP, United Kingdom",
+          "mapLink": "",
+          "decision": "Accept"
+        }
+      },
+      {
+        "json": {
+          "id": "C-108",
+          "key": "88 botley rd|oxford|ox2 0hh|gb",
+          "queuedAt": "2026-03-01T01:00:00.000Z",
+          "reason": "2 places 0.6 km apart fit equally well",
+          "street": "88 Botley Rd",
+          "city": "Oxford",
+          "postcode": "OX2 0HH",
+          "proposedLat": 51.7524,
+          "proposedLon": -1.2821,
+          "proposedAddress": "88, Botley Road, Oxford, OX2 0HH, United Kingdom",
+          "mapLink": "",
+          "decision": ""
+        }
+      },
+      {
+        "json": {
+          "id": "C-110",
+          "key": "po box 12|oxford|ox1 1aa|gb",
+          "queuedAt": "2026-03-05T01:00:00.000Z",
+          "reason": "neither service knows this street here",
+          "street": "PO Box 12",
+          "city": "Oxford",
+          "postcode": "OX1 1AA",
+          "proposedLat": "",
+          "proposedLon": "",
+          "proposedAddress": "",
+          "mapLink": "",
+          "decision": "drop"
+        }
+      }
+    ],
+    "Ask Nominatim": [
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "place_rank": 30,
+                "category": "shop",
+                "type": "books",
+                "addresstype": "shop",
+                "display_name": "27, Broad Street, City Centre, Oxford, Oxfordshire, England, OX1 3BS, United Kingdom",
+                "address": {
+                  "house_number": "27",
+                  "road": "Broad Street",
+                  "suburb": "City Centre",
+                  "city": "Oxford",
+                  "county": "Oxfordshire",
+                  "ISO3166-2-lvl6": "GB-OXF",
+                  "state": "England",
+                  "ISO3166-2-lvl4": "GB-ENG",
+                  "postcode": "OX1 3BS",
+                  "country": "United Kingdom",
+                  "country_code": "gb"
+                }
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2563562,
+                  51.7542306
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "place_rank": 30,
+                "category": "building",
+                "type": "commercial",
+                "addresstype": "building",
+                "display_name": "13-14, High Street, City Centre, Oxford, Oxfordshire, England, OX1 4DG, United Kingdom",
+                "address": {
+                  "house_number": "13-14",
+                  "road": "High Street",
+                  "suburb": "City Centre",
+                  "city": "Oxford",
+                  "county": "Oxfordshire",
+                  "ISO3166-2-lvl6": "GB-OXF",
+                  "state": "England",
+                  "ISO3166-2-lvl4": "GB-ENG",
+                  "postcode": "OX1 4DG",
+                  "country": "United Kingdom",
+                  "country_code": "gb"
+                }
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2565702,
+                  51.7522883
+                ]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "place_rank": 26,
+                "category": "highway",
+                "type": "tertiary",
+                "addresstype": "tertiary",
+                "display_name": "High Street, City Centre, Oxford, Oxfordshire, England, OX1 4AZ, United Kingdom",
+                "address": {
+                  "road": "High Street",
+                  "suburb": "City Centre",
+                  "city": "Oxford",
+                  "county": "Oxfordshire",
+                  "ISO3166-2-lvl6": "GB-OXF",
+                  "state": "England",
+                  "ISO3166-2-lvl4": "GB-ENG",
+                  "postcode": "OX1 4AZ",
+                  "country": "United Kingdom",
+                  "country_code": "gb"
+                }
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2466246,
+                  51.7514264
+                ]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "place_rank": 26,
+                "category": "highway",
+                "type": "tertiary",
+                "addresstype": "tertiary",
+                "display_name": "High Street, City Centre, Oxford, Oxfordshire, England, OX1 4AN, United Kingdom",
+                "address": {
+                  "road": "High Street",
+                  "suburb": "City Centre",
+                  "city": "Oxford",
+                  "county": "Oxfordshire",
+                  "ISO3166-2-lvl6": "GB-OXF",
+                  "state": "England",
+                  "ISO3166-2-lvl4": "GB-ENG",
+                  "postcode": "OX1 4AN",
+                  "country": "United Kingdom",
+                  "country_code": "gb"
+                }
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2522388,
+                  51.7527281
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": []
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": []
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": []
+        }
+      },
+      {
+        "json": {
+          "error": "The service was not able to process your request"
+        }
+      }
+    ],
+    "Ask Photon": [
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "N",
+                "osm_key": "shop",
+                "osm_value": "books",
+                "type": "house",
+                "housenumber": "27",
+                "street": "Broad Street",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 3BS",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2563562,
+                  51.7542306
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "N",
+                "osm_key": "amenity",
+                "osm_value": "bureau_de_change",
+                "type": "house",
+                "housenumber": "16b",
+                "street": "High Street",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 4DG",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2563003,
+                  51.752286
+                ]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "W",
+                "osm_key": "tourism",
+                "osm_value": "hotel",
+                "type": "house",
+                "housenumber": "73",
+                "street": "High Street",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 4BE",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2492821,
+                  51.7522179
+                ]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "N",
+                "osm_key": "shop",
+                "osm_value": "art",
+                "type": "house",
+                "street": "High Street",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 4EW",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.254216,
+                  51.7523803
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "W",
+                "osm_key": "highway",
+                "osm_value": "residential",
+                "type": "street",
+                "name": "Turl Street",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 4AG",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2558718,
+                  51.7523509
+                ]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "W",
+                "osm_key": "highway",
+                "osm_value": "residential",
+                "type": "street",
+                "name": "Turl Street",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 3DQ",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2560606,
+                  51.7530319
+                ]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "N",
+                "osm_key": "building",
+                "osm_value": "yes",
+                "type": "house",
+                "street": "Turl Street",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 4AG",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2558286,
+                  51.7523319
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "W",
+                "osm_key": "building",
+                "osm_value": "yes",
+                "type": "house",
+                "housenumber": "3",
+                "street": "Magpie Lane",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 4ES",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.2532148,
+                  51.7522549
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "osm_type": "W",
+                "osm_key": "building",
+                "osm_value": "yes",
+                "type": "house",
+                "housenumber": "12",
+                "street": "Holywell Street",
+                "locality": "Holywell",
+                "district": "City Centre",
+                "city": "Oxford",
+                "county": "Oxfordshire",
+                "state": "England",
+                "country": "United Kingdom",
+                "postcode": "OX1 3SA",
+                "countrycode": "GB"
+              },
+              "geometry": {
+                "type": "Point",
+                "coordinates": [
+                  -1.250779,
+                  51.7550469
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": []
+        }
+      }
+    ],
+    "Ask for the postcode": [
+      {
+        "json": {
+          "country": "Great Britain",
+          "country abbreviation": "GB",
+          "post code": "OX1",
+          "places": [
+            {
+              "place name": "Kennington",
+              "longitude": "-1.3049",
+              "latitude": "51.7137",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "Wootton",
+              "longitude": "-1.3156",
+              "latitude": "51.7066",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "South Hinksey",
+              "longitude": "-1.2637",
+              "latitude": "51.734",
+              "state": "England",
+              "state abbreviation": "ENG"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "country": "Great Britain",
+          "country abbreviation": "GB",
+          "post code": "OX1",
+          "places": [
+            {
+              "place name": "Kennington",
+              "longitude": "-1.3049",
+              "latitude": "51.7137",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "Wootton",
+              "longitude": "-1.3156",
+              "latitude": "51.7066",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "South Hinksey",
+              "longitude": "-1.2637",
+              "latitude": "51.734",
+              "state": "England",
+              "state abbreviation": "ENG"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "error": "The resource you are requesting could not be found"
+        }
+      },
+      {
+        "json": {
+          "country": "Great Britain",
+          "country abbreviation": "GB",
+          "post code": "OX2",
+          "places": [
+            {
+              "place name": "Farmoor",
+              "longitude": "-1.2942",
+              "latitude": "51.5896",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "Summertown",
+              "longitude": "-1.2637",
+              "latitude": "51.774",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "Wytham",
+              "longitude": "-1.3125",
+              "latitude": "51.775",
+              "state": "England",
+              "state abbreviation": "ENG"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "country": "Great Britain",
+          "country abbreviation": "GB",
+          "post code": "OX1",
+          "places": [
+            {
+              "place name": "Kennington",
+              "longitude": "-1.3049",
+              "latitude": "51.7137",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "Wootton",
+              "longitude": "-1.3156",
+              "latitude": "51.7066",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "South Hinksey",
+              "longitude": "-1.2637",
+              "latitude": "51.734",
+              "state": "England",
+              "state abbreviation": "ENG"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "country": "Great Britain",
+          "country abbreviation": "GB",
+          "post code": "OX2",
+          "places": [
+            {
+              "place name": "Farmoor",
+              "longitude": "-1.2942",
+              "latitude": "51.5896",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "Summertown",
+              "longitude": "-1.2637",
+              "latitude": "51.774",
+              "state": "England",
+              "state abbreviation": "ENG"
+            },
+            {
+              "place name": "Wytham",
+              "longitude": "-1.3125",
+              "latitude": "51.775",
+              "state": "England",
+              "state abbreviation": "ENG"
+            }
+          ]
+        }
+      }
+    ],
+    "Save location": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Queue for review": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask the reviewers": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask the record owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email the data manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report the outage": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log the run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

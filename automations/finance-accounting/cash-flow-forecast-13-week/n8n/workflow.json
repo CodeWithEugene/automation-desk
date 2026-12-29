@@ -1,0 +1,1825 @@
+{
+  "name": "Rolling 13-week cash forecast from Xero",
+  "nodes": [
+    {
+      "id": "49c189fe-d6f4-59cd-abe7-9c749d60cb92",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Rolling 13-week cash forecast from Xero\nRebuilds the cash forecast every Monday from bank balances, open invoices, bills and planned items, compares it with last week's, and proposes which payments could wait when cash runs short.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a sheet with four tabs, dates as plain text. Forecasts: madeOn, weekOf, receipts, payments, closing, closingIfLate. Plan: name, direction (in or out), amount, firstDate, every (once, week, 2 weeks, month, quarter, year), contact. Suppliers: contact, maxDeferDays. Deferrals: weekStart, bill, contact, amount, from, to, decision.\n2. Connect Xero, Google Sheets, Slack, Gmail and Jira. Put the tenant ID, sheet ID, channels and addresses in Settings.\n3. Set minimumCash to the lowest balance you accept, for example one month of payroll.\n4. Enter only suppliers who have agreed to flexible dates.\n5. Run it beside your own forecast for a few weeks and compare the first four weeks.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 545
+      }
+    },
+    {
+      "id": "2e50354c-06bd-5a77-8edd-2d6926e22bf1",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start the week",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "2e153ab7-7c68-583b-8534-e44f57d878af",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect cash facts",
+        "width": 700,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "4667da88-bd1c-5ad1-9deb-bd6161ee4c88",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Forecast",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "3d9e6a0a-b99e-54fd-b239-a41d5348a031",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Keep the forecast",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "bfebd62b-0e01-5db4-86b2-ea08578df595",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3530,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Tell the right people",
+        "width": 700,
+        "height": 890,
+        "color": 6
+      }
+    },
+    {
+      "id": "07108dd4-8db4-5ab1-818d-886bc2df06b6",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4310,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Bring cash in",
+        "width": 460,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "327e4d75-cca6-5926-95fc-42816fe18c7d",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4850,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Hold cash back",
+        "width": 1180,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "287950b4-e2f5-59ce-9602-3219cdf24429",
+      "name": "Monday morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "25a0fec5-36eb-5bcb-95a5-5f1de8518830",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"tenantId\": \"YOUR_XERO_TENANT_ID\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"currency\": \"USD\",\n  \"financeChannel\": \"#finance\",\n  \"managementChannel\": \"#management\",\n  \"directorsEmail\": \"directors@example.com\",\n  \"collectionsEmail\": \"collections@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"minimumCash\": 50000,\n  \"doubtfulAfterDays\": 90,\n  \"slipDays\": 10,\n  \"urgentWeeks\": 4,\n  \"maxErrorPct\": 15\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "1496b582-72f0-5148-8d62-e73f5b8a85e8",
+      "name": "Read earlier forecasts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Forecasts"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "77cf968b-dd1a-5500-93d5-cd71b059e560",
+      "name": "Check this week",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst at = Date.parse(`${now.slice(0, 10)}T00:00:00Z`), iso = (t) => new Date(t).toISOString().slice(0, 10);\nconst monday = at - ((new Date(at).getUTCDay() + 6) % 7) * 86400000;\nconst [weekStart, lastWeek] = [iso(monday), iso(monday - 7 * 86400000)];\nconst rows = $input.all().map((i) => i.json);\n// What last week's run expected to have in the bank by now.\nconst said = rows.filter((r) => r.madeOn === lastWeek && r.weekOf === lastWeek).at(-1);\nreturn [{ json: { now, weekStart, historyFrom: iso(monday - 180 * 86400000), done: rows.some((r) => r.madeOn === weekStart), previous: said ? { closing: Number(said.closing) } : null } }];"
+      }
+    },
+    {
+      "id": "f3f52c89-f206-54e6-bcd4-8f33dd16b12b",
+      "name": "Not made yet?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f4e93e5d-19fd-553e-a328-2946648e1f6d",
+              "leftValue": "={{ !$json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3c7d2a68-9f0a-57f0-972b-29e9278cd791",
+      "name": "Say it exists",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.financeChannel }}"
+        },
+        "text": "=The cash forecast for the week of {{ $json.weekStart }} already exists. Delete its rows in the Forecasts tab to make it again."
+      }
+    },
+    {
+      "id": "0b50e13a-58da-50db-ba69-b193d21b362d",
+      "name": "Read bank balances",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Reports/BankSummary",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.tenantId }}"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fromDate",
+              "value": "={{ $json.now.slice(0, 10) }}"
+            },
+            {
+              "name": "toDate",
+              "value": "={{ $json.now.slice(0, 10) }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7c3fda2b-d604-5a51-9bce-3f78336b6447",
+      "name": "Read open invoices and bills",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.tenantId }}"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "Statuses",
+              "value": "AUTHORISED"
+            },
+            {
+              "name": "order",
+              "value": "InvoiceID"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ typeof $pageCount === 'undefined' ? 1 : $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ typeof $response === 'undefined' || $response.body.Invoices.length < 100 }}",
+              "requestInterval": 1100
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Follows every page",
+      "notesInFlow": true
+    },
+    {
+      "id": "a262d95a-0e6f-5365-b951-f1f02d696173",
+      "name": "Read paid invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.tenantId }}"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "Statuses",
+              "value": "PAID"
+            },
+            {
+              "name": "where",
+              "value": "=Type==\"ACCREC\" AND DueDate>=DateTime({{ $json.historyFrom.split('-').map(Number).join(',') }})"
+            },
+            {
+              "name": "order",
+              "value": "InvoiceID"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ typeof $pageCount === 'undefined' ? 1 : $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ typeof $response === 'undefined' || $response.body.Invoices.length < 100 }}",
+              "requestInterval": 1100
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Shows how late each customer usually pays",
+      "notesInFlow": true
+    },
+    {
+      "id": "ce100285-2b4d-56ab-bcda-8c1ceab3c8cb",
+      "name": "Read planned items",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Plan"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Payroll, rent, tax, loans, expected sales",
+      "notesInFlow": true
+    },
+    {
+      "id": "72020ff0-e248-510c-8174-ce3b0e242c4e",
+      "name": "Read supplier terms",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        800
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Suppliers"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Who accepts a later payment, and by how much",
+      "notesInFlow": true
+    },
+    {
+      "id": "1c6016a7-cba7-54f7-befa-ab71ece77820",
+      "name": "Wait for all sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "babf958a-4168-55cf-8f77-64621906ed5a",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const settings = $('Settings').first().json;\nconst { now, weekStart, previous } = $('Check this week').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;\n// Xero writes dates as /Date(1764547200000+0000)/.\nconst date = (v) => { const ms = /\\/Date\\((-?\\d+)/.exec(v ?? ''); return ms ? new Date(Number(ms[1])).toISOString().slice(0, 10) : null; };\nconst invoices = (name) => all(name).flatMap((p) => p.Invoices);\nconst home = (inv) => round(inv.AmountDue / (inv.CurrencyRate || 1));\nconst bank = all('Read bank balances')[0].Reports[0].Rows.flatMap((s) => s.Rows ?? []).filter((r) => r.RowType === 'Row')\n  .map((r) => ({ name: r.Cells[0].Value, balance: Number(r.Cells.at(-1).Value) }));\nconst open = invoices('Read open invoices and bills').filter((i) => i.AmountDue > 0 && i.DueDate);\nconst { minimumCash, doubtfulAfterDays, slipDays, urgentWeeks, maxErrorPct } = settings;\nreturn [{ json: {\n  now, weekStart, currency: settings.currency, previous, bank,\n  receivables: open.filter((i) => i.Type === 'ACCREC').map((i) => ({ number: i.InvoiceNumber, contact: i.Contact.Name, amount: home(i), dueDate: date(i.DueDate), expectedDate: date(i.ExpectedPaymentDate) })),\n  payables: open.filter((i) => i.Type === 'ACCPAY').map((i) => ({ id: i.InvoiceID, number: i.InvoiceNumber || i.InvoiceID, contact: i.Contact.Name, amount: home(i), dueDate: date(i.DueDate), plannedDate: date(i.PlannedPaymentDate) })),\n  history: invoices('Read paid invoices').filter((i) => i.DueDate && i.FullyPaidOnDate).map((i) => ({ contact: i.Contact.Name, daysLate: (Date.parse(date(i.FullyPaidOnDate)) - Date.parse(date(i.DueDate))) / 86400000 })),\n  plan: all('Read planned items').filter((p) => p.name).map((p) => ({ name: p.name, direction: p.direction, amount: Number(p.amount) || 0, firstDate: p.firstDate, every: p.every, contact: p.contact || null })),\n  terms: all('Read supplier terms').filter((t) => t.contact).map((t) => ({ contact: t.contact, maxDeferDays: Number(t.maxDeferDays) || 0 })),\n  settings: { minimumCash, doubtfulAfterDays, slipDays, urgentWeeks, maxErrorPct },\n} }];"
+      }
+    },
+    {
+      "id": "358570a6-0e2e-5a3d-8ad6-a2e7280aedec",
+      "name": "Forecast 13 weeks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst WEEKS = 13;\nconst STEP = { once: null, week: { days: 7 }, '2 weeks': { days: 14 }, month: { months: 1 }, quarter: { months: 3 }, year: { months: 12 } };\nconst round = (n, d = 2) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst num = (d) => Date.parse(`${d}T00:00:00Z`) / 86400000;\nconst iso = (n) => new Date(n * 86400000).toISOString().slice(0, 10);\nconst show = (n) => (round(n, 0) + 0).toLocaleString('en-US');\nconst sum = (list) => list.reduce((s, x) => s + x.amount, 0);\nconst bigger = (a, b) => b.amount - a.amount || (a.number < b.number ? -1 : 1);\n\nfunction median(values) {\n  const v = [...values].sort((a, b) => a - b), m = Math.floor(v.length / 2);\n  return round(v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2, 0);\n}\n\n// Same day of a later month, or its last day when that month is shorter.\nfunction addMonths(day, n) {\n  const [y, m, d] = day.split('-').map(Number), last = new Date(Date.UTC(y, m + n, 0)).getUTCDate();\n  return Date.UTC(y, m - 1 + n, Math.min(d, last)) / 86400000;\n}\n\nfunction occurrences(item, from, to) {\n  const step = STEP[item.every], out = [];\n  for (let i = 0; ; i += 1) {\n    const day = !step ? num(item.firstDate) : step.days ? num(item.firstDate) + i * step.days : addMonths(item.firstDate, i * step.months);\n    if (day >= to) break;\n    if (day >= from) out.push(day);\n    if (!step) break;\n  }\n  return out;\n}\n\n// Weekly totals and the running balance. `slip` makes receipts later, `moved` gives bills a new pay day.\nfunction project(opening, start, receipts, payments, slip, moved) {\n  let closing = opening;\n  return Array.from({ length: WEEKS }, (_, w) => {\n    const inWeek = (day) => Math.floor((day - start) / 7) === w;\n    const came = round(sum(receipts.filter((r) => inWeek(r.day + slip))));\n    const went = round(sum(payments.filter((p) => inWeek(moved[p.id] ?? p.day))));\n    closing = round(closing + came - went);\n    return { weekOf: iso(start + w * 7), receipts: came, payments: went, closing };\n  });\n}\nconst lowest = (weeks) => weeks.reduce((best, w, i) => (w.closing < weeks[best].closing ? i : best), 0);\n\nfunction check(bank, plan) {\n  const problems = bank.length ? [] : ['Xero returned no bank balances'];\n  for (const p of plan) {\n    if (!(p.every in STEP)) problems.push(`${p.name}: \"${p.every}\" is not a known interval`);\n    if (!(p.amount > 0)) problems.push(`${p.name}: the amount must be above 0`);\n    if (!/^\\d{4}-\\d\\d-\\d\\d$/.test(p.firstDate)) problems.push(`${p.name}: the first date must look like 2026-01-31`);\n    if (!['in', 'out'].includes(p.direction)) problems.push(`${p.name}: the direction must be in or out`);\n  }\n  return problems;\n}\n\nmodule.exports = function run({ weekStart, currency, bank, receivables, payables, history, plan, terms, previous, settings }) {\n  const start = num(weekStart), end = start + WEEKS * 7, floor = settings.minimumCash;\n  const problems = check(bank, plan);\n  if (problems.length) {\n    return { status: 'blocked', weekStart, problems, weeks: [], chase: [], deferrals: [], message: `The cash forecast for the week of ${weekStart} was not made.\\n${problems.map((p) => `- ${p}`).join('\\n')}` };\n  }\n\n  // Customers pay when they usually pay, not when the invoice says.\n  const usualDelay = (rows) => (rows.length >= 3 ? Math.max(0, median(rows.map((h) => h.daysLate))) : null);\n  const receipts = [], doubtful = [], overdue = [];\n  for (const r of receivables) {\n    const daysOverdue = start - num(r.dueDate);\n    if (daysOverdue > 0) overdue.push({ number: r.number, contact: r.contact, amount: r.amount, daysOverdue });\n    if (daysOverdue > settings.doubtfulAfterDays) { doubtful.push(r); continue; }\n    const usual = num(r.dueDate) + (usualDelay(history.filter((h) => h.contact === r.contact)) ?? usualDelay(history) ?? 0);\n    const promised = r.expectedDate && num(r.expectedDate) >= start ? num(r.expectedDate) : null;\n    receipts.push({ amount: r.amount, day: promised ?? (usual >= start ? usual : start + 7) });\n  }\n  const bills = payables.map((b) => ({ ...b, day: Math.max(start, num(b.plannedDate ?? b.dueDate)) }));\n  const payments = [...bills];\n  for (const p of plan) {\n    for (const day of occurrences(p, start, end)) {\n      if (p.direction === 'in') receipts.push({ amount: p.amount, day });\n      // When the real bill has arrived, the planned one would count twice.\n      else if (!bills.some((b) => p.contact && b.contact === p.contact && Math.abs(b.day - day) <= 10)) payments.push({ amount: p.amount, day });\n    }\n  }\n\n  const opening = round(bank.reduce((s, b) => s + b.balance, 0));\n  const base = project(opening, start, receipts, payments, 0, {});\n  const stressed = project(opening, start, receipts, payments, settings.slipDays, {});\n  const low = lowest(base), late = lowest(stressed);\n  const breach = base.findIndex((w) => w.closing < floor);\n  const errorPct = previous && previous.closing > 0 ? round((opening / previous.closing - 1) * 100, 1) : null;\n  const unreliable = errorPct !== null && Math.abs(errorPct) > settings.maxErrorPct;\n\n  let status = 'ok';\n  if (breach >= 0) status = breach < settings.urgentWeeks ? 'urgent' : 'act';\n  else if (stressed[late].closing < floor || unreliable) status = 'watch';\n\n  // Move bills past the low week, largest first, and never later than the supplier accepts.\n  const deferrals = [], moved = {}, target = start + (low + 1) * 7;\n  let gap = breach >= 0 ? floor - base[low].closing : 0;\n  const movable = bills.filter((b) => { const t = terms.find((x) => x.contact === b.contact); return t && b.day < target && b.day + t.maxDeferDays >= target; });\n  for (const b of movable.sort(bigger)) {\n    if (gap <= 0) break;\n    moved[b.id] = target;\n    gap -= b.amount;\n    deferrals.push({ id: b.id, number: b.number, contact: b.contact, amount: b.amount, from: iso(b.day), to: iso(target) });\n  }\n  const after = project(opening, start, receipts, payments, 0, moved);\n  const lowAfter = after[lowest(after)].closing;\n  const chase = overdue.sort(bigger).slice(0, 10);\n\n  const weeks = base.map((w, i) => ({ madeOn: weekStart, ...w, closingIfLate: stressed[i].closing }));\n  const message = [\n    `13-week cash forecast from ${weekStart}, in ${currency}`,\n    `Cash today: ${show(opening)}. Lowest: ${show(base[low].closing)} in the week of ${base[low].weekOf}. If customers pay ${settings.slipDays} days later: ${show(stressed[late].closing)} in the week of ${stressed[late].weekOf}. Floor: ${show(floor)}.`,\n    ...(breach >= 0 ? [`Cash falls below the floor in the week of ${base[breach].weekOf}. The gap at the lowest point is ${show(floor - base[low].closing)}.`] : []),\n    ...(errorPct === null ? [] : [`Cash today is ${errorPct.toFixed(1)}% away from last week's forecast${unreliable ? `, above the ${settings.maxErrorPct}% limit. Find out what was missed` : ''}.`]),\n    ...(doubtful.length ? [`Not counted: ${doubtful.length} invoice(s) worth ${show(sum(doubtful))}, more than ${settings.doubtfulAfterDays} days overdue.`] : []),\n  ].join('\\n');\n  return {\n    status, weekStart, problems, opening, lowest: base[low].closing, lowestWeek: base[low].weekOf, lowestIfLate: stressed[late].closing, errorPct, doubtfulTotal: round(sum(doubtful)),\n    weeks, chase, deferrals, lowAfter, message,\n    table: ['Week of | In | Out | Closing | Closing if late', ...weeks.map((w) => [w.weekOf, ...[w.receipts, w.payments, w.closing, w.closingIfLate].map(show)].join(' | '))].join('\\n'),\n    chaseText: `Overdue invoices to chase this week, largest first:\\n${chase.map((c) => `- ${c.number}, ${c.contact}: ${currency} ${show(c.amount)}, ${c.daysOverdue} days overdue`).join('\\n')}`,\n    askText: `Move these supplier payments to protect cash?\\n${deferrals.map((d) => `- ${d.number}, ${d.contact}: ${currency} ${show(d.amount)}, from ${d.from} to ${d.to}`).join('\\n')}\\nThe lowest balance would go from ${show(base[low].closing)} to ${show(lowAfter)} (floor ${show(floor)}). Agree the new dates with the suppliers first.`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "f04e57df-fc86-53d2-aedb-85613f9c52ce",
+      "name": "Data complete?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7b48d7e8-3eac-5df7-82ba-93ac268c1cab",
+              "leftValue": "={{ $json.status !== 'blocked' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "48109f52-3cd4-5fbb-a4e8-330ac437c8b2",
+      "name": "Explain the gap",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.financeChannel }}"
+        },
+        "text": "=:warning: {{ $json.message }}"
+      }
+    },
+    {
+      "id": "aeaff7eb-ab8b-5aff-a841-fe8d24c0efde",
+      "name": "Open data task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Fix cash forecast data, week of {{ $json.weekStart }}",
+        "additionalFields": {
+          "description": "={{ $json.message }}"
+        }
+      }
+    },
+    {
+      "id": "78912a9a-b1f6-5a3f-846b-dc3cd1e9bccd",
+      "name": "One row per week",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "weeks",
+        "options": {}
+      }
+    },
+    {
+      "id": "a6528538-1604-53f0-85c8-218e7ee00c0f",
+      "name": "Save the forecast",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Forecasts"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Next Monday compares this with the bank",
+      "notesInFlow": true
+    },
+    {
+      "id": "41bb167b-e17f-59e4-94c1-9b228c35c532",
+      "name": "Route by cash risk",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['ok', 'watch', 'act', 'urgent'].indexOf($json.status) }}"
+      }
+    },
+    {
+      "id": "a314f11a-78fd-54aa-9e4b-4e5c9178046e",
+      "name": "Post weekly note",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.financeChannel }}"
+        },
+        "text": "={{ $json.message }}"
+      }
+    },
+    {
+      "id": "200ebb27-922e-5036-9a2e-929ffc8a22d7",
+      "name": "Post watch note",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.financeChannel }}"
+        },
+        "text": "=:eyes: Little room if payments slip or the forecast is off.\n{{ $json.message }}\n\n{{ $json.table }}"
+      }
+    },
+    {
+      "id": "0f0e3678-b69a-5a3b-8b32-95a31cd62d96",
+      "name": "Email directors",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3840,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.directorsEmail }}",
+        "subject": "=Cash falls below the floor within {{ $('Settings').first().json.urgentWeeks }} weeks",
+        "emailType": "text",
+        "message": "={{ $json.message }}\n\n{{ $json.table }}"
+      }
+    },
+    {
+      "id": "c36951c4-021b-50f6-b542-97fb61718542",
+      "name": "Open cash meeting task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        600
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Hold a cash meeting this week, low point {{ $json.lowestWeek }}",
+        "additionalFields": {
+          "description": "={{ $json.message }}"
+        }
+      }
+    },
+    {
+      "id": "6079d480-e8a3-5b4c-bf2f-d76398649d4b",
+      "name": "Warn management",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.managementChannel }}"
+        },
+        "text": "=:rotating_light: {{ $('Forecast 13 weeks').first().json.message }}\n\n{{ $('Forecast 13 weeks').first().json.table }}"
+      }
+    },
+    {
+      "id": "ac3c06c2-2d87-5d69-8cfb-a6aebdd860b0",
+      "name": "Anything overdue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bb2578e2-3894-54a3-b4f6-32a8112005a4",
+              "leftValue": "={{ $('Forecast 13 weeks').first().json.chase.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8e4ca4f9-6ef2-5634-9fff-ec4fb98f1d3f",
+      "name": "Send chase list",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.collectionsEmail }}",
+        "subject": "=Invoices to chase, week of {{ $('Forecast 13 weeks').first().json.weekStart }}",
+        "emailType": "text",
+        "message": "={{ $('Forecast 13 weeks').first().json.chaseText }}"
+      }
+    },
+    {
+      "id": "cf141011-1690-5145-bf24-6f4b4686277e",
+      "name": "Bills that can wait?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4920,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7aeeba95-8bb6-5c3f-8541-585ae46dd151",
+              "leftValue": "={{ $('Forecast 13 weeks').first().json.deferrals.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7823f3f0-c6dd-521c-b099-2f9b19e5560e",
+      "name": "Ask to move payments",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5160,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.managementChannel }}"
+        },
+        "message": "={{ $('Forecast 13 weeks').first().json.askText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "2fccb6c3-ca65-57ee-b524-61af3cc4aa0b",
+      "name": "One bill per decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5400,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const approved = $input.first().json.data?.approved === true;\nreturn $('Forecast 13 weeks').first().json.deferrals.map((d) => ({ json: { ...d, approved } }));"
+      }
+    },
+    {
+      "id": "47ad30d3-f32e-5db1-9e63-852219dee6d8",
+      "name": "Log each decision",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5640,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Deferrals"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "weekStart": "={{ $('Forecast 13 weeks').first().json.weekStart }}",
+            "bill": "={{ $json.number }}",
+            "contact": "={{ $json.contact }}",
+            "amount": "={{ $json.amount }}",
+            "from": "={{ $json.from }}",
+            "to": "={{ $json.to }}",
+            "decision": "={{ $json.approved ? 'moved' : 'kept' }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "9df72682-0614-5dbd-b51f-760697d9d51e",
+      "name": "Move approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5640,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "633ad025-a7ac-59fd-bd30-5b168fd68824",
+              "leftValue": "={{ $json.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "de9c2517-51b5-50d7-bb23-add356ef5498",
+      "name": "Set planned payment date",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5880,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.xero.com/api.xro/2.0/Invoices/{{ $json.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.tenantId }}"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ InvoiceID: $json.id, PlannedPaymentDate: $json.to }) }}"
+      },
+      "notes": "Changes the plan in Xero. It pays nobody",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Monday morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read earlier forecasts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier forecasts": {
+      "main": [
+        [
+          {
+            "node": "Check this week",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check this week": {
+      "main": [
+        [
+          {
+            "node": "Not made yet?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not made yet?": {
+      "main": [
+        [
+          {
+            "node": "Read bank balances",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read open invoices and bills",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read paid invoices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read planned items",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read supplier terms",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say it exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read bank balances": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open invoices and bills": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read paid invoices": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read planned items": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read supplier terms": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for all sources": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Forecast 13 weeks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forecast 13 weeks": {
+      "main": [
+        [
+          {
+            "node": "Data complete?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data complete?": {
+      "main": [
+        [
+          {
+            "node": "One row per week",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route by cash risk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Explain the gap",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open data task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per week": {
+      "main": [
+        [
+          {
+            "node": "Save the forecast",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by cash risk": {
+      "main": [
+        [
+          {
+            "node": "Post weekly note",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post watch note",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warn management",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email directors",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open cash meeting task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email directors": {
+      "main": [
+        [
+          {
+            "node": "Warn management",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post watch note": {
+      "main": [
+        [
+          {
+            "node": "Anything overdue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warn management": {
+      "main": [
+        [
+          {
+            "node": "Anything overdue?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Bills that can wait?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything overdue?": {
+      "main": [
+        [
+          {
+            "node": "Send chase list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bills that can wait?": {
+      "main": [
+        [
+          {
+            "node": "Ask to move payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to move payments": {
+      "main": [
+        [
+          {
+            "node": "One bill per decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One bill per decision": {
+      "main": [
+        [
+          {
+            "node": "Log each decision",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Move approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move approved?": {
+      "main": [
+        [
+          {
+            "node": "Set planned payment date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Monday morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read earlier forecasts": [
+      {
+        "json": {
+          "madeOn": "2026-11-23",
+          "weekOf": "2026-11-23",
+          "receipts": 31000,
+          "payments": 22000,
+          "closing": 70000,
+          "closingIfLate": 61000
+        }
+      },
+      {
+        "json": {
+          "madeOn": "2026-11-23",
+          "weekOf": "2026-11-30",
+          "receipts": 30000,
+          "payments": 30000,
+          "closing": 70000,
+          "closingIfLate": 52000
+        }
+      }
+    ],
+    "Say it exists": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read bank balances": [
+      {
+        "json": {
+          "Status": "OK",
+          "Reports": [
+            {
+              "ReportName": "Bank Summary",
+              "ReportType": "BankSummary",
+              "Rows": [
+                {
+                  "RowType": "Header",
+                  "Cells": [
+                    {
+                      "Value": "Bank Accounts"
+                    },
+                    {
+                      "Value": "Opening Balance"
+                    },
+                    {
+                      "Value": "Cash Received"
+                    },
+                    {
+                      "Value": "Cash Spent"
+                    },
+                    {
+                      "Value": "Closing Balance"
+                    }
+                  ]
+                },
+                {
+                  "RowType": "Section",
+                  "Title": "",
+                  "Rows": [
+                    {
+                      "RowType": "Row",
+                      "Cells": [
+                        {
+                          "Value": "Operating account",
+                          "Attributes": [
+                            {
+                              "Value": "03f9cf1e-0000-4bf1-b0a8-000000000001",
+                              "Id": "accountID"
+                            }
+                          ]
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "42400.50"
+                        }
+                      ]
+                    },
+                    {
+                      "RowType": "Row",
+                      "Cells": [
+                        {
+                          "Value": "Reserve account",
+                          "Attributes": [
+                            {
+                              "Value": "03f9cf1e-0000-4bf1-b0a8-000000000002",
+                              "Id": "accountID"
+                            }
+                          ]
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "20000.00"
+                        }
+                      ]
+                    },
+                    {
+                      "RowType": "SummaryRow",
+                      "Cells": [
+                        {
+                          "Value": "Total"
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "0.00"
+                        },
+                        {
+                          "Value": "0.00"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "Read open invoices and bills": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000001",
+              "InvoiceNumber": "INV-201",
+              "Contact": {
+                "Name": "Harbour Foods"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1796342400000+0000)/",
+              "AmountDue": 30000.0,
+              "CurrencyCode": "USD",
+              "CurrencyRate": 1.0
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000002",
+              "InvoiceNumber": "INV-202",
+              "Contact": {
+                "Name": "Lakeside Clinics"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1795132800000+0000)/",
+              "AmountDue": 18000.0,
+              "CurrencyCode": "USD",
+              "CurrencyRate": 1.0
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000003",
+              "InvoiceNumber": "INV-190",
+              "Contact": {
+                "Name": "Old Mill Hotel"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1785542400000+0000)/",
+              "AmountDue": 9000.0,
+              "CurrencyCode": "EUR",
+              "CurrencyRate": 0.9
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000004",
+              "InvoiceNumber": "INV-203",
+              "Contact": {
+                "Name": "Harbour Foods"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1794268800000+0000)/",
+              "AmountDue": 24000.0,
+              "CurrencyCode": "USD",
+              "CurrencyRate": 1.0
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000005",
+              "InvoiceNumber": "INV-210",
+              "Contact": {
+                "Name": "Lakeside Clinics"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1799366400000+0000)/",
+              "AmountDue": 40000.0,
+              "CurrencyCode": "USD",
+              "CurrencyRate": 1.0,
+              "ExpectedPaymentDate": "/Date(1800403200000+0000)/"
+            },
+            {
+              "Type": "ACCPAY",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000011",
+              "InvoiceNumber": "BILL-88",
+              "Contact": {
+                "Name": "Northwind Packaging"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1796860800000+0000)/",
+              "AmountDue": 46000.0,
+              "CurrencyCode": "USD",
+              "CurrencyRate": 1.0
+            },
+            {
+              "Type": "ACCPAY",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000012",
+              "InvoiceNumber": "BILL-90",
+              "Contact": {
+                "Name": "City Freight"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1797379200000+0000)/",
+              "AmountDue": 14000.0,
+              "CurrencyCode": "USD",
+              "CurrencyRate": 1.0
+            },
+            {
+              "Type": "ACCPAY",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000013",
+              "InvoiceNumber": "BILL-91",
+              "Contact": {
+                "Name": "Office Park Ltd"
+              },
+              "Status": "AUTHORISED",
+              "DueDate": "/Date(1796083200000+0000)/",
+              "AmountDue": 8000.0,
+              "CurrencyCode": "USD",
+              "CurrencyRate": 1.0
+            }
+          ]
+        }
+      }
+    ],
+    "Read paid invoices": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000030",
+              "InvoiceNumber": "INV-100",
+              "Contact": {
+                "Name": "Harbour Foods"
+              },
+              "Status": "PAID",
+              "DueDate": "/Date(1788220800000+0000)/",
+              "FullyPaidOnDate": "/Date(1789257600000+0000)/",
+              "AmountDue": 0.0
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000031",
+              "InvoiceNumber": "INV-110",
+              "Contact": {
+                "Name": "Harbour Foods"
+              },
+              "Status": "PAID",
+              "DueDate": "/Date(1788220800000+0000)/",
+              "FullyPaidOnDate": "/Date(1789430400000+0000)/",
+              "AmountDue": 0.0
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000032",
+              "InvoiceNumber": "INV-120",
+              "Contact": {
+                "Name": "Harbour Foods"
+              },
+              "Status": "PAID",
+              "DueDate": "/Date(1788220800000+0000)/",
+              "FullyPaidOnDate": "/Date(1789948800000+0000)/",
+              "AmountDue": 0.0
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000033",
+              "InvoiceNumber": "INV-130",
+              "Contact": {
+                "Name": "Lakeside Clinics"
+              },
+              "Status": "PAID",
+              "DueDate": "/Date(1788220800000+0000)/",
+              "FullyPaidOnDate": "/Date(1788220800000+0000)/",
+              "AmountDue": 0.0
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000034",
+              "InvoiceNumber": "INV-140",
+              "Contact": {
+                "Name": "Lakeside Clinics"
+              },
+              "Status": "PAID",
+              "DueDate": "/Date(1788220800000+0000)/",
+              "FullyPaidOnDate": "/Date(1788480000000+0000)/",
+              "AmountDue": 0.0
+            }
+          ]
+        }
+      }
+    ],
+    "Read planned items": [
+      {
+        "json": {
+          "name": "Payroll",
+          "direction": "out",
+          "amount": 22000,
+          "firstDate": "2026-11-06",
+          "every": "2 weeks",
+          "contact": ""
+        }
+      },
+      {
+        "json": {
+          "name": "Rent",
+          "direction": "out",
+          "amount": 8000,
+          "firstDate": "2026-01-01",
+          "every": "month",
+          "contact": "Office Park Ltd"
+        }
+      },
+      {
+        "json": {
+          "name": "VAT",
+          "direction": "out",
+          "amount": 15000,
+          "firstDate": "2026-09-15",
+          "every": "quarter",
+          "contact": ""
+        }
+      },
+      {
+        "json": {
+          "name": "Card sales",
+          "direction": "in",
+          "amount": 12000,
+          "firstDate": "2026-11-30",
+          "every": "week",
+          "contact": ""
+        }
+      }
+    ],
+    "Read supplier terms": [
+      {
+        "json": {
+          "contact": "City Freight",
+          "maxDeferDays": 30
+        }
+      },
+      {
+        "json": {
+          "contact": "Northwind Packaging",
+          "maxDeferDays": 14
+        }
+      }
+    ],
+    "Explain the gap": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open data task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save the forecast": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post weekly note": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post watch note": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email directors": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open cash meeting task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Warn management": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Send chase list": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to move payments": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Log each decision": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Set planned payment date": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "InvoiceID": "7e1a2c00-0000-4000-8000-000000000012",
+              "InvoiceNumber": "BILL-90",
+              "PlannedPaymentDate": "/Date(1799020800000+0000)/"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "tags": []
+}

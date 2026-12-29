@@ -1,0 +1,234 @@
+nodes:
+  - name: Every morning
+    section: 1. Prepare
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 8}]}}
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      billingProject: billing-admin
+      billingTable: billing-admin.billing.gcp_billing_export_v1_XXXXXX_XXXXXX_XXXXXX
+      location: EU
+      defaultChannel: "#cloud-costs"
+      platformChannel: "#platform"
+      financeEmail: finops@example.com
+      sensitivity: 3.5
+      minExcess: 25
+      newServiceLimit: 50
+      dropLimit: 100
+      askLimit: 200
+      acceptDays: 14
+      jiraProjectId: "10000"
+      jiraIssueTypeId: "10001"
+  - name: Read owners
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Owners}
+  - name: Read accepted increases
+    type: googleSheets
+    after: Settings
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Accepted}
+  - name: Read earlier alerts
+    type: googleSheets
+    after: Settings
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Alerts}
+  - name: Wait for sheets
+    type: merge
+    after: [Read owners, Read accepted increases, Read earlier alerts]
+    params: {}
+
+  - name: Write queries
+    section: 2. Read the bill
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const s = $('Settings').first().json;
+      const back = (n) => new Date(Date.parse(`${now.slice(0, 10)}T00:00:00Z`) - n * 86400000).toISOString().slice(0, 10);
+      const [start, recent, end] = [back(63), back(3), back(1)];
+      const query = (text, names) => ({ query: text, useLegacySql: false, parameterMode: 'NAMED', location: s.location, timeoutMs: 60000,
+        queryParameters: Object.entries(names).map(([name, value]) => ({ name, parameterType: { type: 'DATE' }, parameterValue: { value } })) });
+      const from = `FROM \`${s.billingTable}\` WHERE cost_type = 'regular'`;
+      // One row for each project and service, with its days in one text, keeps the answer small.
+      const daily = `SELECT project, service, currency, STRING_AGG(FORMAT('%s=%.2f', day, total), ',' ORDER BY day) AS days FROM (SELECT FORMAT_DATE('%F', DATE(usage_start_time)) AS day, IFNULL(project.id, '(no project)') AS project, service.description AS service, ANY_VALUE(currency) AS currency, SUM(cost) AS total ${from} AND DATE(usage_start_time) BETWEEN @start AND @end AND DATE(_PARTITIONTIME) >= @start GROUP BY 1, 2, 3) GROUP BY 1, 2, 3 HAVING MAX(total) >= 1 ORDER BY 1, 2`;
+      const skus = `SELECT FORMAT_DATE('%F', day) AS day, project, service, sku, ROUND(SUM(IF(fresh, cost, 0)), 2) AS cost, SUM(IF(fresh, units, 0)) AS units, ROUND(SUM(IF(fresh, 0, cost)), 2) AS cost_before, SUM(IF(fresh, 0, units)) AS units_before FROM (SELECT IF(DATE(usage_start_time) >= @recent, DATE(usage_start_time), DATE_ADD(DATE(usage_start_time), INTERVAL 7 DAY)) AS day, DATE(usage_start_time) >= @recent AS fresh, IFNULL(project.id, '(no project)') AS project, service.description AS service, sku.description AS sku, cost, usage.amount_in_pricing_units AS units ${from} AND DATE(_PARTITIONTIME) >= DATE_SUB(@recent, INTERVAL 7 DAY) AND (DATE(usage_start_time) BETWEEN @recent AND @end OR DATE(usage_start_time) BETWEEN DATE_SUB(@recent, INTERVAL 7 DAY) AND DATE_SUB(@end, INTERVAL 7 DAY))) GROUP BY 1, 2, 3, 4 HAVING cost - cost_before >= 5 ORDER BY cost - cost_before DESC LIMIT 500`;
+      return [{ json: { now, start, days: 63, daily: query(daily, { start, end }), skus: query(skus, { recent, end }) } }];
+  - name: Query daily costs
+    type: httpRequest
+    retry: true
+    note: Nine weeks for each project and service
+    params:
+      method: POST
+      url: "=https://bigquery.googleapis.com/bigquery/v2/projects/{{ $('Settings').first().json.billingProject }}/queries"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleBigQueryOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.daily) }}"
+      options: {timeout: 90000}
+  - name: Query SKU changes
+    type: httpRequest
+    retry: true
+    after: Write queries
+    note: Last three days against the week before
+    params:
+      method: POST
+      url: "=https://bigquery.googleapis.com/bigquery/v2/projects/{{ $('Settings').first().json.billingProject }}/queries"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleBigQueryOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.skus) }}"
+      options: {timeout: 90000}
+  - name: Wait for both queries
+    type: merge
+    after: [Query daily costs, Query SKU changes]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const plan = $('Write queries').first().json;
+      const s = $('Settings').first().json;
+      const rows = (name) => {
+        const r = $(name).first().json;
+        if (!r.jobComplete || r.pageToken) throw new Error(`${name} did not return a complete answer`);
+        return (r.rows ?? []).map((row) => row.f.map((c) => c.v));
+      };
+      const sheet = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);
+      const index = (day) => Math.round((Date.parse(day) - Date.parse(plan.start)) / 86400000);
+      const series = rows('Query daily costs').map(([project, service, currency, days]) => {
+        const costs = Array(plan.days).fill(0);
+        for (const part of days.split(',')) { const [day, cost] = part.split('='); costs[index(day)] = Number(cost); }
+        return { project, service, currency, costs };
+      });
+      const { defaultChannel, financeEmail, sensitivity, minExcess, newServiceLimit, dropLimit, askLimit } = s;
+      return [{ json: {
+        now: plan.now, start: plan.start, series,
+        skus: rows('Query SKU changes').map(([day, project, service, sku, cost, units, costBefore, unitsBefore]) => ({ day, project, service, sku, cost: Number(cost), units: Number(units), costBefore: Number(costBefore), unitsBefore: Number(unitsBefore) })),
+        owners: sheet('Read owners', 'project').map((o) => ({ project: o.project, team: o.team || 'nobody', channel: o.channel || defaultChannel, email: o.email || financeEmail })),
+        expected: sheet('Read accepted increases', 'project').map((e) => ({ project: e.project, service: e.service || '*', until: String(e.until) })),
+        history: sheet('Read earlier alerts', 'day').map((h) => ({ day: h.day, project: h.project, service: h.service, kind: h.kind, excess: Number(h.excess) })),
+        settings: { defaultChannel, financeEmail, sensitivity, minExcess, newServiceLimit, dropLimit, askLimit },
+      } }];
+
+  - {name: Find anomalies, section: 3. Decide, type: logic}
+  - name: Log run
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {ranAt: "={{ $('Write queries').first().json.now }}", status: "={{ $json.status }}", summary: "={{ $json.message }}"}, schema: []}
+  - {name: Route by status, type: switch, after: Find anomalies, route: "['stale', 'report', 'quiet'].indexOf($json.status)", outputs: 3}
+  - name: Warn about missing data
+    type: slack
+    after: "Route by status:0"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.platformChannel }}"}, text: "=:warning: {{ $json.message }}"}
+
+  - name: One item per alert
+    section: 4. Add evidence and tell the team
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: alerts, options: {}}
+  - name: Read admin activity
+    type: httpRequest
+    onError: continue
+    retry: true
+    note: Who created or changed something that day
+    params:
+      method: POST
+      url: https://logging.googleapis.com/v2/entries:list
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ resourceNames: ['projects/' + $json.project], filter: 'log_id(\"cloudaudit.googleapis.com/activity\") AND timestamp >= \"' + $json.day + 'T00:00:00Z\" AND timestamp <= \"' + $json.day + 'T23:59:59Z\"', orderBy: 'timestamp desc', pageSize: 200 }) }}"
+      options: {batching: {batch: {batchSize: 1, batchInterval: 1100}}}
+  - name: Add activity
+    type: code
+    code: |
+      const alerts = $('One item per alert').all().map((i) => i.json);
+      return $input.all().map((item, i) => {
+        const counts = {};
+        for (const { protoPayload: p } of item.json.entries ?? []) {
+          const what = `${p?.authenticationInfo?.principalEmail || 'unknown'} ${p?.methodName ?? ''}`;
+          counts[what] = (counts[what] ?? 0) + 1;
+        }
+        const top = Object.entries(counts).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(([what, n]) => `- ${what} (${n})`);
+        const note = item.json.error ? 'The audit log could not be read.' : top.length ? `Changes in the project that day:\n${top.join('\n')}` : 'The audit log shows no change in the project that day.';
+        return { json: { ...alerts[i], text: `${alerts[i].text}\n${note}` } };
+      });
+  - {name: "Only for information?", type: if, when: "!$json.ask"}
+  - name: Post to team
+    type: slack
+    after: "Only for information?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}", otherOptions: {includeLinkToWorkflow: false}}
+
+  - name: One item per closed episode
+    section: 5. Close and remember
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: closings, options: {}}
+  - name: Post all clear
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}", otherOptions: {includeLinkToWorkflow: false}}
+  - name: One item per day
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Save high days
+    type: googleSheets
+    note: Later runs skip these days and count the episode
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Alerts}
+      columns: {mappingMode: autoMapInputData, value: {}}
+
+  - name: Ask the owner
+    section: 6. Ask about the most expensive one
+    type: slack
+    after: "Only for information?:false"
+    note: No answer in 24 hours counts as not expected
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}
+      message: "={{ $json.text }}\n\n{{ $json.team }}: is this expected? Approve to accept it for {{ $('Settings').first().json.acceptDays }} days. Decline to open a ticket."
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 24, resumeUnit: hours}}}
+  - name: Case in question
+    type: code
+    code: |
+      const c = $('Add activity').all().map((i) => i.json).find((a) => a.ask);
+      const until = new Date(Date.parse(`${c.day}T00:00:00Z`) + $('Settings').first().json.acceptDays * 86400000).toISOString().slice(0, 10);
+      const to = [...new Set([c.email, $('Settings').first().json.financeEmail])].join(', ');
+      return [{ json: { ...c, until, to, accepted: $input.first().json.data?.approved === true } }];
+  - {name: "Accepted?", type: if, when: "$json.accepted"}
+  - name: Accept for two weeks
+    type: googleSheets
+    after: "Accepted?:true"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Accepted}
+      columns: {mappingMode: defineBelow, value: {project: "={{ $json.project }}", service: "={{ $json.service }}", until: "={{ $json.until }}", reason: "=Accepted in Slack for the cost of {{ $json.day }}"}, schema: []}
+  - name: Open cost ticket
+    type: jira
+    after: "Accepted?:false"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Unexpected cost: {{ $json.service }} in {{ $json.project }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - name: Email owner and finance
+    type: gmail
+    params: {sendTo: "={{ $('Case in question').first().json.to }}", subject: "=Unexpected cloud cost: {{ $('Case in question').first().json.service }} in {{ $('Case in question').first().json.project }}", emailType: text, message: "={{ $('Case in question').first().json.text }}\n\nThis was not confirmed as expected, so a ticket was opened: {{ $json.key }}"}

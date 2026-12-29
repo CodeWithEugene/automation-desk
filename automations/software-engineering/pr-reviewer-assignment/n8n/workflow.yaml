@@ -1,0 +1,185 @@
+nodes:
+  - name: PR opened or updated
+    section: 1. Event
+    type: webhook
+    params: {httpMethod: POST, path: pr-reviewer-assignment, authentication: headerAuth, options: {}}
+    note: GitHub pull_request events
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, slackChannel: "#code-review", leadChannel: "#eng-leads", largeLines: 400, maxOpenDefault: 4, riskPaths: [infra/, db/migrations/, src/auth/]}
+  - name: Read event
+    type: code
+    code: |
+      const event = $('PR opened or updated').first().json.body;
+      const pr = event.pull_request;
+      const open = ['opened', 'ready_for_review', 'reopened'].includes(event.action);
+      const skip = pr.draft ? 'draft' : open ? null : `action ${event.action}`;
+      return [{ json: { skip, now: new Date().toISOString(), repo: event.repository.full_name, number: pr.number, base: `https://api.github.com/repos/${event.repository.full_name}`, ref: pr.base.ref } }];
+  - {name: "Ready for review?", type: if, when: "$json.skip === null"}
+  - name: Log ignored event
+    type: googleSheets
+    after: "Ready for review?:false"
+    params:
+      operation: append
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &log {__rl: true, mode: name, value: Assignments}
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $json.now }}", repo: "={{ $json.repo }}", prNumber: "={{ $json.number }}", outcome: ignored, reviewers: "", detail: "={{ $json.skip }}"}, schema: []}
+
+  - name: Fetch changed files
+    section: 2. Who owns this change
+    type: httpRequest
+    after: "Ready for review?:true"
+    always: true
+    params: &gh
+      url: "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/files?per_page=100"
+      authentication: predefinedCredentialType
+      nodeCredentialType: githubApi
+  - name: One item after files
+    type: code
+    code: |
+      return [{ json: { files: $input.all().flatMap((i) => [i.json.filename, i.json.previous_filename]).filter(Boolean) } }];
+  - name: Fetch CODEOWNERS
+    type: httpRequest
+    onError: continue
+    note: A missing file means load decides alone
+    params:
+      <<: *gh
+      url: "={{ $('Read event').first().json.base }}/contents/.github/CODEOWNERS?ref={{ $('Read event').first().json.ref }}"
+      sendHeaders: true
+      headerParameters: {parameters: [{name: accept, value: application/vnd.github.raw+json}]}
+      options: {response: {response: {responseFormat: text}}}
+  - name: Fetch open PRs
+    type: httpRequest
+    always: true
+    note: Current review load
+    params: {<<: *gh, url: "={{ $('Read event').first().json.base }}/pulls?state=open&per_page=100"}
+  - name: One item after PRs
+    type: code
+    code: |
+      return [{ json: { openPrs: $input.all().map((i) => i.json).filter((p) => p.number).map((p) => ({ number: p.number, requested: p.requested_reviewers.map((u) => u.login) })) } }];
+  - name: Fetch reviews
+    section: 3. Who is free
+    type: httpRequest
+    always: true
+    params: {<<: *gh, url: "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/reviews?per_page=100"}
+  - name: One item after reviews
+    type: code
+    code: |
+      return [{ json: { reviews: $input.all().map((i) => i.json).filter((r) => r.user).map((r) => ({ login: r.user.login, state: r.state })) } }];
+  - name: Read team roster
+    type: googleSheets
+    params:
+      documentId: *sheet
+      sheetName: {__rl: true, mode: name, value: Team}
+  - name: One item after roster
+    type: code
+    code: |
+      return [{ json: { rows: $input.all().map((i) => i.json) } }];
+  - name: Read assignment log
+    type: googleSheets
+    always: true
+    params: {documentId: *sheet, sheetName: *log}
+  - name: Build input
+    section: 4. Decide
+    type: code
+    code: |
+      const event = $('PR opened or updated').first().json.body;
+      const pr = event.pull_request;
+      const s = $('Settings').first().json;
+      const split = (v) => String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+      return [{ json: {
+        now: $('Read event').first().json.now,
+        pr: { repo: event.repository.full_name, number: pr.number, title: pr.title, url: pr.html_url, author: pr.user.login, additions: pr.additions, deletions: pr.deletions },
+        files: $('One item after files').first().json.files,
+        codeowners: $('Fetch CODEOWNERS').first().json.data ?? null,
+        openPrs: $('One item after PRs').first().json.openPrs,
+        reviews: $('One item after reviews').first().json.reviews,
+        requested: pr.requested_reviewers.map((u) => u.login),
+        roster: $('One item after roster').first().json.rows.map((m) => ({ login: m.login, slackId: m.slackId, teams: split(m.teams), senior: m.senior === 'yes', maxOpen: m.maxOpen === '' || m.maxOpen === undefined ? null : Number(m.maxOpen), awayUntil: m.awayUntil ?? '' })),
+        history: $input.all().map((i) => i.json).filter((r) => r.outcome === 'assigned').map((r) => ({ reviewers: split(r.reviewers), assignedAt: r.loggedAt })),
+        settings: { largeLines: s.largeLines, maxOpenDefault: s.maxOpenDefault, riskPaths: s.riskPaths },
+      } }];
+  - {name: Choose reviewers, type: logic}
+  - {name: Route by result, type: switch, route: "['assign', 'no_reviewer', 'covered'].indexOf($json.status)", outputs: 3}
+
+  - name: Request reviewers
+    section: 5. Assign and explain
+    type: httpRequest
+    after: "Route by result:0"
+    onError: continue
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/pulls/{{ $json.prNumber }}/requested_reviewers"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ reviewers: $json.reviewers }) }}"
+  - {name: "Request accepted?", type: if, when: "Boolean($json.number)"}
+  - name: Explain on the PR
+    type: httpRequest
+    after: "Request accepted?:true"
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/issues/{{ $('Read event').first().json.number }}/comments"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: $('Choose reviewers').first().json.comment }) }}"
+  - name: Notify reviewers
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $('Choose reviewers').first().json.message }}"}
+  - {name: "Risky paths?", type: if, when: "$('Choose reviewers').first().json.risky"}
+  - name: Flag risky change
+    type: slack
+    after: "Risky paths?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "=Risky paths in {{ $('Build input').first().json.pr.url }}. Reviewers: {{ $('Choose reviewers').first().json.reviewers.join(', ') }}."}
+  - name: Log assignment
+    type: googleSheets
+    after: ["Flag risky change", "Risky paths?:false"]
+    note: Used for round robin next time
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", repo: "={{ $('Build input').first().json.pr.repo }}", prNumber: "={{ $('Build input').first().json.pr.number }}", outcome: assigned, reviewers: "={{ $('Choose reviewers').first().json.reviewers.join(', ') }}", detail: "={{ $('Choose reviewers').first().json.detail }}"}, schema: []}
+
+  - name: Report refused request
+    section: 6. When it cannot be assigned
+    type: slack
+    after: "Request accepted?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "=:warning: GitHub refused the review request for {{ $('Build input').first().json.pr.url }}. Check that {{ $('Choose reviewers').first().json.reviewers.join(', ') }} can access the repository."}
+  - name: Log refused request
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", repo: "={{ $('Build input').first().json.pr.repo }}", prNumber: "={{ $('Build input').first().json.pr.number }}", outcome: refused, reviewers: "={{ $('Choose reviewers').first().json.reviewers.join(', ') }}", detail: GitHub refused the request}, schema: []}
+  - name: Label needs-reviewer
+    type: httpRequest
+    after: "Route by result:1"
+    params:
+      <<: *gh
+      method: POST
+      url: "={{ $('Read event').first().json.base }}/issues/{{ $json.prNumber }}/labels"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ labels: ['needs-reviewer'] }) }}"
+  - name: Tell the lead
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "={{ $('Choose reviewers').first().json.message }}"}
+  - name: Log no reviewer
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", repo: "={{ $('Build input').first().json.pr.repo }}", prNumber: "={{ $('Build input').first().json.pr.number }}", outcome: no_reviewer, reviewers: "", detail: "={{ $('Choose reviewers').first().json.detail }}"}, schema: []}
+  - name: Log already covered
+    type: googleSheets
+    after: "Route by result:2"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", repo: "={{ $('Build input').first().json.pr.repo }}", prNumber: "={{ $json.prNumber }}", outcome: covered, reviewers: "", detail: "={{ $json.detail }}"}, schema: []}

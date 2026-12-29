@@ -10,7 +10,7 @@ Produces the area-weighted mean annual recharge for a set of zones each month, c
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/water-gis-climate/groundwater-recharge-mean/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin groundwater-recharge-mean` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin groundwater-recharge-mean` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 

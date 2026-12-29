@@ -1,0 +1,75 @@
+title: Refund eligibility check with the evidence and the exact amount
+summary: Compares a refund request with the order, delivery, policy, refund history and open disputes, then gives a person one question with the amount already worked out by Shopify.
+effort: L
+tags: [refunds, shopify, zendesk, approval, fraud-checks]
+problem: >
+  To answer one refund request, an agent opens the ticket, the order, the tracking page and the policy, and works out the amount by hand.
+  Under pressure steps get skipped. A refund goes out while the bank is already returning the same money, a request made in time
+  is refused because the reply came late, or somebody with a stranger's order number learns what they bought.
+who: [Online shops, Support teams that handle refunds, Payments and risk teams]
+bottlenecks:
+  - {before: Agents compare dates and policy pages by hand, after: "Each item is checked against its own rule, counted from the delivery to the day the customer asked"}
+  - {before: "The amount is a guess once discounts, tax and shipping are involved", after: Shopify calculates the amount and the same figures are used for the refund}
+  - {before: A manager approves everything or nothing, after: Clear requests go to an agent and doubtful ones to a lead with the reason for the doubt}
+  - {before: Refunds are paid on top of a chargeback, after: "An open or lost dispute stops the refund, also when it appears during the approval"}
+trigger: {type: webhook, detail: "A Zendesk trigger posts ticket_id when a ticket with the refund form arrives, when the customer answers a question, or when the warehouse adds the tag item-returned."}
+inputs:
+  - {name: ticket, type: "{id, email, reason, createdAt, returned}", source: Zendesk, required: true, notes: "reason is changed_mind, damaged, wrong_item or not_received"}
+  - {name: orderName and photos, type: text and number, source: Zendesk form and attachments, required: true, notes: Only images sent by the customer count}
+  - {name: order, type: "{id, name, email, currency, cancelledAt, refundedCents, disputes} or null", source: Shopify, required: true}
+  - {name: items and unknown, type: arrays, source: Shopify and the form, required: true, notes: "Requested items with quantity, refundable quantity, shipping and delivery dates. unknown lists SKUs that are not in the order"}
+  - {name: quote, type: "{amountCents, transactions} or null", source: Shopify suggestedRefund, required: true, notes: Null when the request cannot be priced}
+  - {name: history, type: "array of {name, totalCents, refundedCents, refundedAt}", source: Shopify, required: true, notes: Last 50 orders with the same email address}
+  - {name: policy, type: "array of {productType, windowDays, finalSale}", source: Google Sheet, required: true, notes: The row named default covers all other types}
+  - {name: previous and problem, type: object or null and text or null, source: Decision log and Shopify, required: false}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Limits in cents and days, described in the rules below"}
+outputs:
+  - {name: outcome, type: "agent, lead, return_first, ask, wait, decline, dispute, manual or done", destination: Routing}
+  - {name: route, type: number from 0 to 3, destination: Switch node}
+  - {name: amountCents, type: number, destination: Slack approval and log, notes: Zero unless the request is payable}
+  - {name: facts and doubts, type: arrays of text, destination: "Slack, private note and log"}
+  - {name: summary and reply, type: text, destination: Private note, notes: The agent sends the reply}
+  - {name: idempotencyKey, type: text, destination: Shopify, notes: "Built from the ticket, the order and the amount refunded so far"}
+steps:
+  - {name: Read the request, kind: trigger, detail: "Loads the ticket and looks for photos. Reads order number, reason and items from the form.", make: Zendesk, zapier: Zendesk}
+  - {name: Check the log, kind: decision, detail: A ticket that was refunded before is logged as a repeat and nothing else happens., make: Google Sheets and Router, zapier: Google Sheets and Paths}
+  - {name: Collect evidence, kind: fetch, detail: "Finds the order, its parcels and disputes, all orders with the same email address, and the policy table.", make: Shopify and HTTP, zapier: Shopify and Webhooks by Zapier}
+  - {name: Ask Shopify for the amount, kind: fetch, detail: "Uses suggestedRefund, so discounts, tax, shipping and split payments are right.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Apply the policy, kind: logic, detail: Checks each item and collects facts and doubts., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Get a decision, kind: human, detail: "An agent confirms clear requests. A lead decides on large, late or unusual ones.", make: Slack, zapier: Slack}
+  - {name: Refund, kind: action, detail: "Reads the order again, then creates the refund with a key that Shopify accepts only once.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Close the loop, kind: action, detail: "Logs the result, adds a private note with a reply to send, and tags the ticket.", make: Google Sheets and Zendesk, zapier: Google Sheets and Zendesk}
+  - {name: Warn payments, kind: action, detail: "Reports disputes, failed refunds and orders that changed during the wait.", make: Slack, zapier: Slack}
+decision_rules:
+  - Days are counted from delivery to the day the customer asked, not to the day somebody answers.
+  - "For a change of mind the window comes from the policy table, and final sale items are declined. A damaged or wrong item has 30 days and needs a photo, also when it was final sale."
+  - "A parcel that did not arrive counts as lost 14 days after shipping. If the carrier reports delivery, a lead decides."
+  - "If the ticket's email address differs from the order's, the reply says only that no match was found."
+  - "A dispute that needs a response, is under review, was lost or was accepted stops the refund."
+  - "A change of mind is paid after the item is back, unless the refund is 10.00 or less."
+  - "A lead decides above 50.00, after more than 3 refunds in 90 days, when more than half of the money from 3 or more orders was refunded, or when only some of the items qualify."
+  - "Habits never decline a request. They only change who looks at it."
+failure_modes:
+  - {what: Shopify is slow or limits requests, handling: "Reads are tried three times. If Shopify still answers with an error, the note asks the agent to check by hand"}
+  - {what: Nobody answers the approval, handling: "After 1 day for agents or 2 days for leads the ticket is tagged refund-not_approved, with a note. Watch that tag in a view"}
+  - {what: The refund is created but the log write fails, handling: "A second run sees a different refunded amount or uses the same key, so Shopify does not pay the first refund twice. The log row has to be added by hand"}
+  - {what: The carrier never reports delivery, handling: The time limit cannot be checked and a lead decides}
+  - {what: The customer types the SKU wrong, handling: The reply asks which items are meant}
+idempotency: "The log is read first. The Shopify key holds ticket, order and amount refunded so far, so a repeated request cannot pay twice. The order is read again after the approval, and any new refund or dispute stops the payment."
+security: "The flow can move money, so give the Shopify token only read_orders, read_customers and write_orders, and limit who can post in the two approval channels. Use a header secret on the webhook. No card data is read. Order details go only into private notes and Slack."
+limits: "Works for one shop and orders from the last 60 days unless Shopify grants read_all_orders. It does not restock items, create return labels or refund duties. It pays shipping back only when the shop is at fault, but EU rules on withdrawal can require more. Have a lawyer check the policy table and replies for the countries you sell to."
+metrics: [Time from request to decision, Share of requests an agent could close without a lead, Refunds that were followed by a dispute, Declined requests that were reopened]
+setup:
+  - "In Zendesk create a form with fields for order number, reason and items. Put the field IDs in Settings. The reason tags must be changed_mind, damaged, wrong_item and not_received."
+  - "Create a Google Sheet with two tabs. Policy: productType, windowDays, finalSale (yes or no), with a row named default. Decisions: loggedAt, ticketId, orderName, status, amount, doubts, detail."
+  - "Create a Shopify app token. In n8n store it as Header Auth with the name X-Shopify-Access-Token. Python and Rust read SHOPIFY_ACCESS_TOKEN."
+  - "Connect Zendesk, Google Sheets and Slack. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token."
+  - "Set the limits in cents to match your policy. Test with a Shopify development store and a test order before you connect the real one."
+  - "Add a Zendesk trigger that posts {\"ticket_id\": \"{{ticket.id}}\"} to the webhook."
+sources:
+  - {title: "Shopify: refundCreate", url: "https://shopify.dev/docs/api/admin-graphql/latest/mutations/refundCreate", note: "Input fields, user errors, and the idempotency key that is required since version 2026-07"}
+  - {title: "Shopify: SuggestedRefund", url: "https://shopify.dev/docs/api/admin-graphql/latest/objects/SuggestedRefund", note: Amount and transactions worked out by Shopify}
+  - {title: "Shopify: DisputeStatus", url: "https://shopify.dev/docs/api/admin-graphql/latest/enums/DisputeStatus", note: The status values used to stop a refund}
+  - {title: "Stripe: refund abuse", url: "https://stripe.com/resources/more/refund-abuse", note: "Suggests a review after more than three claims in 90 days or above a set share of purchases"}
+  - {title: "Shopify: serial returns and refunds", url: "https://www.shopify.com/retail/serial-returns-refunds", note: How shops spot repeated or false claims today}
+  - {title: "Your Europe: returns", url: "https://europa.eu/youreurope/citizens/consumers/shopping/returns/index_en.htm", note: The 14 day right of withdrawal and its exceptions}

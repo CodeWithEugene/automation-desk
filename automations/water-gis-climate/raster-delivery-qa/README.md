@@ -10,7 +10,7 @@ Compares the gdalinfo report of every delivered raster with the order, then acce
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/water-gis-climate/raster-delivery-qa/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin raster-delivery-qa` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin raster-delivery-qa` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 

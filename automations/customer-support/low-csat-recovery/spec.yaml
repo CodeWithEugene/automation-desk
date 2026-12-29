@@ -1,0 +1,75 @@
+title: Low CSAT recovery with a proven cause, an owner and a deadline
+summary: Turns a bad survey rating into a personal follow-up with the reason in the customer's own words, then checks that somebody really made contact.
+effort: M
+tags: [csat, zendesk, claude, retention, escalation]
+problem: >
+  Bad ratings are often read once a week in a report. By then the customer has moved on.
+  When somebody does follow up, they may not know what went wrong, the criticised agent may be asked to handle it, and nobody checks that the contact took place.
+who: [Support managers, Customer success teams, Companies that send Zendesk surveys]
+bottlenecks:
+  - {before: Bad ratings wait for the weekly report, after: "An owner and a deadline in working hours are set as soon as the rating arrives"}
+  - {before: Somebody rereads the whole ticket to guess the reason, after: "The note names one cause and quotes the customer, or says that the cause is a guess"}
+  - {before: Follow-ups are promised and forgotten, after: The flow reads the ticket at the deadline and tells a manager if nobody made contact}
+  - {before: The same complaint returns every month, after: Every fifth rating with the same cause asks for one fix and an owner}
+trigger: {type: webhook, detail: "Zendesk posts ticket_id when a customer answers the satisfaction survey."}
+inputs:
+  - {name: rating, type: "{responseId, score, comment, ratedAt}", source: Zendesk survey responses, required: true, notes: The latest rating of the ticket. Only the category bad starts a recovery}
+  - {name: ticket, type: "{id, subject, status, priority, groupId, assigneeId, requesterId}", source: Zendesk, required: true}
+  - {name: customer, type: "{name, tier}", source: Zendesk user and organization, required: true, notes: "tier comes from the organization field support_tier, or standard"}
+  - {name: customerText, type: text, source: Zendesk comments, required: true, notes: Used to check the quotes from Claude}
+  - {name: recentTickets, type: number, source: Zendesk, required: true, notes: Tickets by this customer in the last 30 days}
+  - {name: lead, type: "{id, name, slackId}", source: Google Sheet, required: true}
+  - {name: answer, type: "{cause, causeQuote, threat, threatQuote, stillOpen, need, praise} or {error}", source: Claude, required: true}
+  - {name: log, type: "array of {cause, loggedAt}", source: Google Sheet, required: true}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Tiers, minutes, working hours and pattern size"}
+outputs:
+  - {name: level, type: "call, reply or check", destination: Zendesk and Slack}
+  - {name: action, type: "reopen, followup, note or log", destination: Switch node}
+  - {name: owner and priority, type: "{id, name, slackId} and text or null", destination: Zendesk and Slack, notes: The priority is only raised and never lowered}
+  - {name: dueAt and waitMinutes, type: date and number, destination: Wait node and log}
+  - {name: cause and threat, type: text and text or null, destination: Log}
+  - {name: note and slackText, type: text, destination: Private note and Slack}
+  - {name: pattern, type: text or null, destination: Improvement channel}
+steps:
+  - {name: Read the rating, kind: trigger, detail: "Fetches the survey answers. Good, old and repeated ratings are logged and the flow ends.", make: Webhooks and Zendesk, zapier: Webhooks by Zapier}
+  - {name: Collect the story, kind: fetch, detail: "Reads the ticket, its public messages, the customer's other tickets and the list of team leads.", make: Zendesk and Google Sheets, zapier: Zendesk and Google Sheets}
+  - {name: Find the cause, kind: ai, detail: Claude picks one cause and copies the words that support it., make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Choose the response, kind: logic, detail: "Checks the quotes, then sets level, owner and deadline.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Assign the ticket, kind: action, detail: "Reopens the ticket, or creates a follow-up when it is closed, with a private note.", make: Zendesk, zapier: Zendesk}
+  - {name: Personal contact, kind: human, detail: The owner fixes the problem and writes or calls. The flow never writes to the customer., make: Outside the flow, zapier: Outside the flow}
+  - {name: Check at the deadline, kind: decision, detail: "Looks for a public reply, or a private note with #contacted.", make: Sleep and Zendesk, zapier: Delay and Zendesk}
+  - {name: Escalate, kind: action, detail: "Tells a manager, sets the ticket to urgent and looks again a day later.", make: Slack and Zendesk, zapier: Slack and Zendesk}
+  - {name: Keep the record, kind: store, detail: "Logs cause, deadline and result, which also shows repeated causes.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "A cause or threat counts only if the quote has at least 8 characters and appears in the customer's own text."
+  - "A proven threat to leave, complain in public or take legal action needs a call within 2 working hours."
+  - "A problem that is still open also needs a call if the customer has a priority tier or 3 or more tickets in 30 days."
+  - "All other recoveries need a personal reply within 9 working hours, which is one working day."
+  - "A low score with positive words, or with no words and no proven cause, gets only a private note."
+  - "The team lead takes calls, careless replies, tickets without an owner, and cases where Claude failed. Otherwise the ticket owner follows up."
+  - "Every fifth rating in 30 days with the same proven cause asks for one fix."
+ai:
+  role: Chooses one cause from a fixed list, copies the supporting words, and says whether the problem is still open.
+  guardrail: "Quotes are compared with the customer's text, and unproven causes and threats are dropped. Claude does not set the owner or the deadline and does not write to the customer. stillOpen and praise are not proven by a quote, so a person should read the ticket."
+failure_modes:
+  - {what: Claude fails or refuses, handling: The team lead gets the ticket with the error and a normal deadline}
+  - {what: A mail scanner clicks the survey link, handling: "A bare score without a proven cause gets a private note, and the customer is not contacted"}
+  - {what: The owner calls but writes no note, handling: "The manager is told although contact was made. Ask the team to write #contacted"}
+  - {what: The owner sends a public reply that does not help, handling: It counts as contact. Managers should read a sample of recoveries}
+  - {what: The Python or Rust process stops while it waits, handling: The deadline check is lost. The log still shows the status started without a result}
+idempotency: "The survey response ID is logged with the status started or quiet, and a repeated webhook then stops. Two webhooks in the same few seconds can still both run. If the log write fails after the ticket was reopened, a repeat adds a second note."
+security: "Public messages and the survey comment are sent to Claude, so check your data agreement. Private notes are not sent. Slack receives the customer's name, the subject and short quotes. The Zendesk user must be an admin to read survey responses. Use a header secret on the webhook."
+limits: "Works with the newer Zendesk survey, not the older good or bad rating. Working hours are one UTC window from Monday to Friday, without holidays. It reads the first page of comments and tickets, and up to 20 public messages. Quotes work in any language, but the notes are in English. It does not offer refunds or credits, and it does not measure whether the customer stayed."
+metrics: [Share of low ratings with contact before the deadline, Time from rating to first contact, Low ratings for each cause and month, New tickets from recovered customers within 30 days]
+setup:
+  - "Create a Google Sheet with two tabs. Leads: groupId, agentId, name, slackId, with a row for groupId 0. Recoveries: loggedAt, ticketId, responseId, status, cause, level, dueAt, detail."
+  - "In Zendesk add the organization field support_tier, or change the field name in the Build input node."
+  - "Create a Zendesk webhook and send {\"ticket_id\": \"{{ticket.id}}\"} when a survey is answered. Check in your account which trigger condition or event is offered for the newer survey."
+  - "Connect Zendesk, Google Sheets, Slack and Anthropic. For Python and Rust, ZENDESK_EMAIL_TOKEN is the admin address followed by /token."
+  - "Set tiers, working hours in UTC and channels in Settings. Test with a ticket of your own."
+sources:
+  - {title: "Zendesk: CSAT survey responses", url: "https://developer.zendesk.com/api-reference/ticketing/ticket-management/csat_survey_responses/", note: "Answer types, rating categories, filters and the admin requirement"}
+  - {title: "Zendesk: tickets", url: "https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/", note: Follow-up tickets for closed tickets and the list of requested tickets}
+  - {title: "NotifyMe: how to follow up on a bad CSAT", url: "https://notifymeintercom.netlify.app/how-to-follow-up-bad-csat", note: "Vendor advice to respond the same day, find the cause first and log it. Its retention figures are not used here"}
+  - {title: "eesel: win back customers after a bad experience", url: "https://www.eesel.ai/blog/how-to-win-back-customers-after-a-bad-experience", note: "One owner, a fix before the apology, and link scanners that create false bad ratings"}
+  - {title: "Qualtrics: principles of customer recovery", url: "https://www.qualtrics.com/articles/customer-experience/five-principles-customer-recovery/", note: Consistent follow-up within case types}

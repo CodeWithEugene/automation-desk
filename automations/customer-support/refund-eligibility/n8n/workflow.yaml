@@ -1,0 +1,278 @@
+nodes:
+  - name: Refund requested
+    section: 1. Read the request
+    type: webhook
+    params: {httpMethod: POST, path: refund-eligibility, authentication: headerAuth, options: {}}
+    note: Zendesk trigger sends ticket_id
+  - name: Settings
+    type: set
+    json:
+      zendeskUrl: https://example.zendesk.com
+      shopifyUrl: https://example.myshopify.com/admin/api/2026-10/graphql.json
+      sheetId: YOUR_SHEET_ID
+      orderField: 3601
+      reasonField: 3602
+      itemsField: 3603
+      returnedTag: item-returned
+      agentChannel: "#refunds"
+      leadChannel: "#refund-leads"
+      paymentsChannel: "#payments"
+      agentLimitCents: 5000
+      keepItemCents: 1000
+      claimDays: 30
+      lostAfterDays: 14
+      maxRefundsIn90Days: 3
+      maxRefundSharePct: 50
+  - name: Fetch ticket
+    type: httpRequest
+    params: &zendesk
+      url: "={{ $json.zendeskUrl }}/api/v2/tickets/{{ Number($('Refund requested').first().json.body.ticket_id) }}?include=users"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+  - name: Fetch comments
+    type: httpRequest
+    note: To see whether a photo is attached
+    params: {<<: *zendesk, url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.ticket.id }}/comments?sort_order=desc"}
+  - name: Read form
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const s = $('Settings').first().json;
+      const { ticket, users } = $('Fetch ticket').first().json;
+      const field = (id) => String(ticket.custom_fields.find((f) => f.id === id)?.value ?? '').trim();
+      // "MUG-02 x2, TEA-01" becomes two items. An empty field means the whole order.
+      const asked = {};
+      for (const part of field(s.itemsField).toUpperCase().split(/[,;\n]/).map((p) => p.trim()).filter(Boolean)) {
+        const at = part.lastIndexOf(' X');
+        const tail = at > 0 ? part.slice(at + 2).trim() : '';
+        const counted = /^[0-9]{1,4}$/.test(tail) && Number(tail) > 0;
+        const sku = counted ? part.slice(0, at).trim() : part;
+        asked[sku] = (asked[sku] ?? 0) + (counted ? Number(tail) : 1);
+      }
+      const digits = field(s.orderField).replace(/[^A-Za-z0-9-]/g, '');
+      const photos = $input.first().json.comments.filter((c) => c.author_id === ticket.requester_id)
+        .flatMap((c) => c.attachments ?? []).filter((a) => a.content_type.startsWith('image/')).length;
+      return [{ json: {
+        now, photos, orderName: digits ? `#${digits}` : null,
+        asked: Object.entries(asked).map(([sku, quantity]) => ({ sku, quantity })).sort((a, b) => (a.sku < b.sku ? -1 : 1)),
+        ticket: { id: ticket.id, email: users.find((u) => u.id === ticket.requester_id)?.email ?? '', reason: field(s.reasonField), createdAt: ticket.created_at, returned: ticket.tags.includes(s.returnedTag) },
+      } }];
+  - name: Read refund log
+    type: googleSheets
+    always: true
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &log {__rl: true, mode: name, value: Decisions}
+  - name: Check history
+    type: code
+    note: One ticket is refunded once
+    code: |
+      const form = $('Read form').first().json;
+      const hit = $input.all().map((i) => i.json).find((r) => Number(r.ticketId) === form.ticket.id && r.status === 'refunded');
+      return [{ json: { previous: hit ? { status: hit.status, loggedAt: hit.loggedAt } : null, lookUp: !hit && form.orderName !== null } }];
+  - {name: "Look up the order?", type: if, when: "$json.lookUp"}
+
+  - name: Find order
+    section: 2. Collect evidence
+    type: httpRequest
+    after: "Look up the order?:true"
+    retry: true
+    params: &shopify
+      method: POST
+      url: "={{ $('Settings').first().json.shopifyUrl }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: >-
+        ={{ JSON.stringify({ query: 'query($q: String!) { orders(first: 5, query: $q) { nodes { id name email cancelledAt presentmentCurrencyCode totalRefundedSet { presentmentMoney { amount } } disputes { status }
+        fulfillments(first: 20) { createdAt deliveredAt fulfillmentLineItems(first: 50) { nodes { lineItem { id } } } } lineItems(first: 50) { nodes { id sku title refundableQuantity product { productType } } } } } }',
+        variables: { q: `name:${$('Read form').first().json.orderName}` } }) }}
+    note: Read only
+  - name: Match items
+    type: code
+    code: |
+      const form = $('Read form').first().json;
+      const answer = $input.first().json;
+      const problem = answer.data?.orders ? null : `Shopify did not answer: ${answer.errors?.[0]?.message ?? 'unknown error'}`;
+      const found = (answer.data?.orders?.nodes ?? []).find((o) => o.name.toUpperCase() === form.orderName.toUpperCase());
+      const cents = (a) => Math.round(Number(a) * 100);
+      if (!found) return [{ json: { problem, order: null, items: [], unknown: [], priced: false } }];
+      const last = (list) => list.filter(Boolean).sort().at(-1) ?? null;
+      const items = found.lineItems.nodes.map((l) => {
+        const parcels = found.fulfillments.filter((f) => f.fulfillmentLineItems.nodes.some((n) => n.lineItem.id === l.id));
+        return { id: l.id, sku: (l.sku ?? '').toUpperCase(), title: l.title, productType: l.product?.productType ?? '', refundableQuantity: l.refundableQuantity, shippedAt: last(parcels.map((f) => f.createdAt)),
+          deliveredAt: parcels.length && parcels.every((f) => f.deliveredAt) ? last(parcels.map((f) => f.deliveredAt)) : null };
+      });
+      const wanted = form.asked.length ? form.asked.flatMap((a) => { const i = items.find((x) => x.sku === a.sku); return i ? [{ ...i, quantity: a.quantity }] : []; })
+        : items.filter((i) => i.refundableQuantity > 0).map((i) => ({ ...i, quantity: i.refundableQuantity }));
+      const unknown = form.asked.filter((a) => !items.some((i) => i.sku === a.sku)).map((a) => a.sku);
+      return [{ json: {
+        problem, unknown, items: wanted, priced: wanted.length > 0 && wanted.every((i) => i.quantity <= i.refundableQuantity),
+        order: { id: found.id, name: found.name, email: found.email ?? '', currency: found.presentmentCurrencyCode, cancelledAt: found.cancelledAt, refundedCents: cents(found.totalRefundedSet.presentmentMoney.amount), disputes: found.disputes.map((d) => d.status) },
+      } }];
+  - {name: "Can it be priced?", type: if, when: "$json.priced"}
+  - name: Ask Shopify for the amount
+    type: httpRequest
+    after: "Can it be priced?:true"
+    retry: true
+    note: "Discounts, tax and shipping are already worked out"
+    params:
+      <<: *shopify
+      jsonBody: >-
+        ={{ JSON.stringify({ query: 'query($id: ID!, $lines: [RefundLineItemInput!], $shipping: Boolean) { order(id: $id) { suggestedRefund(refundLineItems: $lines, refundShipping: $shipping) { amountSet { presentmentMoney { amount } }
+        suggestedTransactions { gateway amountSet { presentmentMoney { amount } } parentTransaction { id } } } } }',
+        variables: { id: $json.order.id, lines: $json.items.map((i) => ({ lineItemId: i.id, quantity: i.quantity, restockType: 'NO_RESTOCK' })), shipping: $('Read form').first().json.ticket.reason !== 'changed_mind' } }) }}
+  - name: Find other orders
+    type: httpRequest
+    after: "Can it be priced?:true"
+    retry: true
+    note: "By email, so guest orders count too"
+    params:
+      <<: *shopify
+      jsonBody: >-
+        ={{ JSON.stringify({ query: 'query($q: String!) { orders(first: 50, reverse: true, query: $q) { nodes { name totalPriceSet { shopMoney { amount } } totalRefundedSet { shopMoney { amount } } refunds(first: 10) { createdAt } } } }',
+        variables: { q: `email:${JSON.stringify($json.order.email)}` } }) }}
+  - name: Read policy
+    type: googleSheets
+    after: "Can it be priced?:true"
+    always: true
+    params:
+      documentId: *sheet
+      sheetName: {__rl: true, mode: name, value: Policy}
+  - name: Wait for evidence
+    type: merge
+    after: [Ask Shopify for the amount, Find other orders, Read policy]
+    params: {}
+  - name: Build input
+    section: 3. Apply the policy
+    type: code
+    after: ["Look up the order?:false", "Can it be priced?:false", Wait for evidence]
+    code: |
+      const form = $('Read form').first().json;
+      const { previous, lookUp } = $('Check history').first().json;
+      const { agentLimitCents, keepItemCents, claimDays, lostAfterDays, maxRefundsIn90Days, maxRefundSharePct } = $('Settings').first().json;
+      const match = lookUp ? $('Match items').first().json : { problem: null, order: null, items: [], unknown: [], priced: false };
+      const cents = (a) => Math.round(Number(a) * 100);
+      let quote = null, history = [], policy = [];
+      if (match.priced) {
+        const s = $('Ask Shopify for the amount').first().json.data?.order?.suggestedRefund;
+        if (s) quote = { amountCents: cents(s.amountSet.presentmentMoney.amount), transactions: s.suggestedTransactions.map((t) => ({ gateway: t.gateway, amount: t.amountSet.presentmentMoney.amount, parentId: t.parentTransaction?.id ?? null })) };
+        history = ($('Find other orders').first().json.data?.orders.nodes ?? []).map((o) => ({ name: o.name, totalCents: cents(o.totalPriceSet.shopMoney.amount), refundedCents: cents(o.totalRefundedSet.shopMoney.amount), refundedAt: o.refunds.map((r) => r.createdAt) }));
+        policy = $('Read policy').all().map((i) => i.json).filter((r) => r.productType).map((r) => ({ productType: r.productType, windowDays: Number(r.windowDays), finalSale: String(r.finalSale).toLowerCase() === 'yes' }));
+      }
+      return [{ json: {
+        now: form.now, ticket: form.ticket, photos: form.photos, orderName: form.orderName, previous, problem: match.problem, order: match.order, items: match.items, unknown: match.unknown, quote, history, policy,
+        settings: { agentLimitCents, keepItemCents, claimDays, lostAfterDays, maxRefundsIn90Days, maxRefundSharePct },
+      } }];
+  - {name: Refund policy, type: logic}
+  - {name: Route, type: switch, route: "$json.route", outputs: 4, labels: [agent, lead, reply only, already settled]}
+  - name: Log repeat
+    type: googleSheets
+    after: "Route:3"
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", ticketId: "={{ $('Build input').first().json.ticket.id }}", status: repeat, detail: Already settled}, schema: []}
+
+  - name: Ask support agent
+    section: 4. A person releases the money
+    type: slack
+    after: "Route:0"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.agentChannel }}"}
+      message: &question "={{ $json.summary.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nRefund it now?"
+      approvalOptions: {values: {approvalType: double, approveLabel: Refund, disapproveLabel: Do not refund}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 1, resumeUnit: days}}}
+  - name: Ask support lead
+    type: slack
+    after: "Route:1"
+    note: Large or unusual requests
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}
+      message: *question
+      approvalOptions: {values: {approvalType: double, approveLabel: Refund, disapproveLabel: Do not refund}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 2, resumeUnit: days}}}
+  - {name: "Approved?", type: if, after: [Ask support agent, Ask support lead], when: "$json.data?.approved === true"}
+  - name: Look at order again
+    type: httpRequest
+    after: "Approved?:true"
+    retry: true
+    note: Hours may have passed
+    params:
+      <<: *shopify
+      jsonBody: "={{ JSON.stringify({ query: 'query($id: ID!) { order(id: $id) { totalRefundedSet { presentmentMoney { amount } } disputes { status } } }', variables: { id: $('Build input').first().json.order.id } }) }}"
+  - {name: "Still the same?", type: if, when: "Math.round(Number($json.data?.order?.totalRefundedSet.presentmentMoney.amount ?? -1) * 100) === $('Build input').first().json.order.refundedCents && $json.data.order.disputes.length === $('Build input').first().json.order.disputes.length"}
+  - name: Create refund
+    type: httpRequest
+    after: "Still the same?:true"
+    note: The key stops a second refund on a retry
+    params:
+      <<: *shopify
+      jsonBody: >-
+        ={{ JSON.stringify({ query: 'mutation($input: RefundInput!, $key: String!) { refundCreate(input: $input) @idempotent(key: $key) { refund { id totalRefundedSet { presentmentMoney { amount } } } userErrors { field message } } }',
+        variables: { key: $('Refund policy').first().json.idempotencyKey, input: { orderId: $('Build input').first().json.order.id, currency: $('Build input').first().json.order.currency, notify: false,
+        note: `Ticket ${$('Build input').first().json.ticket.id}: ${$('Build input').first().json.ticket.reason}`,
+        refundLineItems: $('Build input').first().json.items.map((i) => ({ lineItemId: i.id, quantity: i.quantity, restockType: 'NO_RESTOCK' })),
+        shipping: { fullRefund: $('Build input').first().json.ticket.reason !== 'changed_mind' },
+        transactions: $('Build input').first().json.quote.transactions.map((t) => ({ orderId: $('Build input').first().json.order.id, kind: 'REFUND', gateway: t.gateway, amount: t.amount, parentId: t.parentId })) } } }) }}
+
+  - name: Hold changed order
+    section: 5. Close the loop
+    type: code
+    after: "Still the same?:false"
+    code: |
+      return [{ json: { held: 'The order changed while the request waited. Look at it again and resend.' } }];
+  - name: Settle outcome
+    type: code
+    after: ["Route:2", "Approved?:false", Hold changed order, Create refund]
+    code: |
+      const r = $('Refund policy').first().json;
+      const j = $input.first().json;
+      const created = j.data?.refundCreate;
+      let status, detail = '', reply = r.reply;
+      if (r.route === 2) status = r.outcome;
+      else if (created?.refund) { status = 'refunded'; detail = created.refund.id; }
+      else if (created || j.errors) { status = 'failed'; reply = null; detail = `Shopify refused the refund: ${(created?.userErrors ?? j.errors).map((e) => e.message).join('; ')}`; }
+      else if (j.held) { status = 'changed'; reply = null; detail = j.held; }
+      else { status = 'not_approved'; reply = null; detail = 'Nobody approved the refund. Decide by hand, then write the reply.'; }
+      const note = [r.summary, ...(detail ? ['', detail] : []), ...(reply ? ['', 'Suggested reply:', reply] : [])].join('\n');
+      return [{ json: { status, detail, note, alert: ['dispute', 'failed', 'changed'].includes(status) } }];
+  - name: Log decision
+    type: googleSheets
+    note: Before the ticket note, so a repeat finds it
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", ticketId: "={{ $('Build input').first().json.ticket.id }}", orderName: "={{ $('Build input').first().json.orderName ?? '' }}", status: "={{ $json.status }}", amount: "={{ $json.status === 'refunded' ? $('Refund policy').first().json.amountCents / 100 : '' }}", doubts: "={{ $('Refund policy').first().json.doubts.join('; ') }}", detail: "={{ $json.detail }}"}, schema: []}
+  - name: Add private note
+    type: httpRequest
+    note: The agent sends the reply
+    params:
+      <<: *zendesk
+      method: PUT
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Build input').first().json.ticket.id }}"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ticket: { comment: { body: $('Settle outcome').first().json.note, public: false } } }) }}"
+  - name: Tag ticket
+    type: httpRequest
+    note: Adds one tag and keeps the others
+    params:
+      <<: *zendesk
+      method: PUT
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Build input').first().json.ticket.id }}/tags"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ tags: [`refund-${$('Settle outcome').first().json.status}`] }) }}"
+  - {name: "Payments team needed?", type: if, when: "$('Settle outcome').first().json.alert"}
+  - name: Tell payments team
+    type: slack
+    after: "Payments team needed?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.paymentsChannel }}"}, text: "=:warning: Refund for ticket {{ $('Build input').first().json.ticket.id }} was not made ({{ $('Settle outcome').first().json.status }}). {{ $('Settle outcome').first().json.detail || 'A payment dispute is open or lost. Answer it with the evidence in the ticket.' }}"}

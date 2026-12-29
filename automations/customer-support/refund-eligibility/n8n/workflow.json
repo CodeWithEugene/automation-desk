@@ -1,0 +1,1577 @@
+{
+  "name": "Refund eligibility check with the evidence and the exact amount",
+  "nodes": [
+    {
+      "id": "18a01c0c-459e-54bb-8ebb-08f65729d94e",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Refund eligibility check with the evidence and the exact amount\nCompares a refund request with the order, delivery, policy, refund history and open disputes, then gives a person one question with the amount already worked out by Shopify.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. In Zendesk create a form with fields for order number, reason and items. Put the field IDs in Settings. The reason tags must be changed_mind, damaged, wrong_item and not_received.\n2. Create a Google Sheet with two tabs. Policy: productType, windowDays, finalSale (yes or no), with a row named default. Decisions: loggedAt, ticketId, orderName, status, amount, doubts, detail.\n3. Create a Shopify app token. In n8n store it as Header Auth with the name X-Shopify-Access-Token. Python and Rust read SHOPIFY_ACCESS_TOKEN.\n4. Connect Zendesk, Google Sheets and Slack. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token.\n5. Set the limits in cents to match your policy. Test with a Shopify development store and a test order before you connect the real one.\n6. Add a Zendesk trigger that posts {\"ticket_id\": \"{{ticket.id}}\"} to the webhook.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 582
+      }
+    },
+    {
+      "id": "6abfe612-67dd-5a04-b6a9-aed1e9afc7bc",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Read the request",
+        "width": 1900,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "74b476fc-f6ed-5a56-9778-eae795c10431",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1910,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect evidence",
+        "width": 1180,
+        "height": 690,
+        "color": 3
+      }
+    },
+    {
+      "id": "6b91b07b-714a-5c99-8dfa-51172bb6918c",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3170,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Apply the policy",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "5c7cdf32-37b4-585d-998a-79efbec67072",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. A person releases the money",
+        "width": 1180,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "45b5a04a-de90-5884-ab1e-88e20a66de25",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Close the loop",
+        "width": 1660,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "aa271030-63a5-5407-ae35-4a4a5c34680e",
+      "name": "Refund requested",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "refund-eligibility",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "webhookId": "0643392a-dbf3-5f47-b4f8-8ce431ffa668",
+      "notes": "Zendesk trigger sends ticket_id",
+      "notesInFlow": true
+    },
+    {
+      "id": "6c73cb35-73cb-570b-b9f8-6c9d00e374e8",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"zendeskUrl\": \"https://example.zendesk.com\",\n  \"shopifyUrl\": \"https://example.myshopify.com/admin/api/2026-10/graphql.json\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"orderField\": 3601,\n  \"reasonField\": 3602,\n  \"itemsField\": 3603,\n  \"returnedTag\": \"item-returned\",\n  \"agentChannel\": \"#refunds\",\n  \"leadChannel\": \"#refund-leads\",\n  \"paymentsChannel\": \"#payments\",\n  \"agentLimitCents\": 5000,\n  \"keepItemCents\": 1000,\n  \"claimDays\": 30,\n  \"lostAfterDays\": 14,\n  \"maxRefundsIn90Days\": 3,\n  \"maxRefundSharePct\": 50\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "0f926f8d-88a8-54b0-81a2-270612171b1a",
+      "name": "Fetch ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.zendeskUrl }}/api/v2/tickets/{{ Number($('Refund requested').first().json.body.ticket_id) }}?include=users",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "04ba83b8-225c-54db-a1cc-949da06f7d71",
+      "name": "Fetch comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.ticket.id }}/comments?sort_order=desc",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "To see whether a photo is attached",
+      "notesInFlow": true
+    },
+    {
+      "id": "8a810982-03a1-5d0c-8cba-8eb4168f964f",
+      "name": "Read form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst s = $('Settings').first().json;\nconst { ticket, users } = $('Fetch ticket').first().json;\nconst field = (id) => String(ticket.custom_fields.find((f) => f.id === id)?.value ?? '').trim();\n// \"MUG-02 x2, TEA-01\" becomes two items. An empty field means the whole order.\nconst asked = {};\nfor (const part of field(s.itemsField).toUpperCase().split(/[,;\\n]/).map((p) => p.trim()).filter(Boolean)) {\n  const at = part.lastIndexOf(' X');\n  const tail = at > 0 ? part.slice(at + 2).trim() : '';\n  const counted = /^[0-9]{1,4}$/.test(tail) && Number(tail) > 0;\n  const sku = counted ? part.slice(0, at).trim() : part;\n  asked[sku] = (asked[sku] ?? 0) + (counted ? Number(tail) : 1);\n}\nconst digits = field(s.orderField).replace(/[^A-Za-z0-9-]/g, '');\nconst photos = $input.first().json.comments.filter((c) => c.author_id === ticket.requester_id)\n  .flatMap((c) => c.attachments ?? []).filter((a) => a.content_type.startsWith('image/')).length;\nreturn [{ json: {\n  now, photos, orderName: digits ? `#${digits}` : null,\n  asked: Object.entries(asked).map(([sku, quantity]) => ({ sku, quantity })).sort((a, b) => (a.sku < b.sku ? -1 : 1)),\n  ticket: { id: ticket.id, email: users.find((u) => u.id === ticket.requester_id)?.email ?? '', reason: field(s.reasonField), createdAt: ticket.created_at, returned: ticket.tags.includes(s.returnedTag) },\n} }];"
+      }
+    },
+    {
+      "id": "dae60231-bc07-5fc1-b234-2c4bdc3a6c3d",
+      "name": "Read refund log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Decisions"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "6c511daa-df91-58d6-b175-1551b8965e1c",
+      "name": "Check history",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const form = $('Read form').first().json;\nconst hit = $input.all().map((i) => i.json).find((r) => Number(r.ticketId) === form.ticket.id && r.status === 'refunded');\nreturn [{ json: { previous: hit ? { status: hit.status, loggedAt: hit.loggedAt } : null, lookUp: !hit && form.orderName !== null } }];"
+      },
+      "notes": "One ticket is refunded once",
+      "notesInFlow": true
+    },
+    {
+      "id": "881781a8-bd22-5728-9239-e0e492198fad",
+      "name": "Look up the order?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b5188515-cf0b-5432-80a7-d52e6cb53c53",
+              "leftValue": "={{ $json.lookUp }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7ac2cf96-e6c2-5fed-b6fe-6e46a9b37a85",
+      "name": "Find order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.shopifyUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: 'query($q: String!) { orders(first: 5, query: $q) { nodes { id name email cancelledAt presentmentCurrencyCode totalRefundedSet { presentmentMoney { amount } } disputes { status } fulfillments(first: 20) { createdAt deliveredAt fulfillmentLineItems(first: 50) { nodes { lineItem { id } } } } lineItems(first: 50) { nodes { id sku title refundableQuantity product { productType } } } } } }', variables: { q: `name:${$('Read form').first().json.orderName}` } }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Read only",
+      "notesInFlow": true
+    },
+    {
+      "id": "d3808495-ee1d-591d-b6f0-6f1af9442ea7",
+      "name": "Match items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const form = $('Read form').first().json;\nconst answer = $input.first().json;\nconst problem = answer.data?.orders ? null : `Shopify did not answer: ${answer.errors?.[0]?.message ?? 'unknown error'}`;\nconst found = (answer.data?.orders?.nodes ?? []).find((o) => o.name.toUpperCase() === form.orderName.toUpperCase());\nconst cents = (a) => Math.round(Number(a) * 100);\nif (!found) return [{ json: { problem, order: null, items: [], unknown: [], priced: false } }];\nconst last = (list) => list.filter(Boolean).sort().at(-1) ?? null;\nconst items = found.lineItems.nodes.map((l) => {\n  const parcels = found.fulfillments.filter((f) => f.fulfillmentLineItems.nodes.some((n) => n.lineItem.id === l.id));\n  return { id: l.id, sku: (l.sku ?? '').toUpperCase(), title: l.title, productType: l.product?.productType ?? '', refundableQuantity: l.refundableQuantity, shippedAt: last(parcels.map((f) => f.createdAt)),\n    deliveredAt: parcels.length && parcels.every((f) => f.deliveredAt) ? last(parcels.map((f) => f.deliveredAt)) : null };\n});\nconst wanted = form.asked.length ? form.asked.flatMap((a) => { const i = items.find((x) => x.sku === a.sku); return i ? [{ ...i, quantity: a.quantity }] : []; })\n  : items.filter((i) => i.refundableQuantity > 0).map((i) => ({ ...i, quantity: i.refundableQuantity }));\nconst unknown = form.asked.filter((a) => !items.some((i) => i.sku === a.sku)).map((a) => a.sku);\nreturn [{ json: {\n  problem, unknown, items: wanted, priced: wanted.length > 0 && wanted.every((i) => i.quantity <= i.refundableQuantity),\n  order: { id: found.id, name: found.name, email: found.email ?? '', currency: found.presentmentCurrencyCode, cancelledAt: found.cancelledAt, refundedCents: cents(found.totalRefundedSet.presentmentMoney.amount), disputes: found.disputes.map((d) => d.status) },\n} }];"
+      }
+    },
+    {
+      "id": "e78207d7-efe3-5b99-864f-68f3bd2c9c93",
+      "name": "Can it be priced?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "376bebe3-a2e8-587d-a83a-d5a5bbca34fb",
+              "leftValue": "={{ $json.priced }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3adc9c92-f467-53f9-a3e6-8f54dd650213",
+      "name": "Ask Shopify for the amount",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.shopifyUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: 'query($id: ID!, $lines: [RefundLineItemInput!], $shipping: Boolean) { order(id: $id) { suggestedRefund(refundLineItems: $lines, refundShipping: $shipping) { amountSet { presentmentMoney { amount } } suggestedTransactions { gateway amountSet { presentmentMoney { amount } } parentTransaction { id } } } } }', variables: { id: $json.order.id, lines: $json.items.map((i) => ({ lineItemId: i.id, quantity: i.quantity, restockType: 'NO_RESTOCK' })), shipping: $('Read form').first().json.ticket.reason !== 'changed_mind' } }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Discounts, tax and shipping are already worked out",
+      "notesInFlow": true
+    },
+    {
+      "id": "03300b1a-fb72-53ed-9d65-4ccdb70c8749",
+      "name": "Find other orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2700,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.shopifyUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: 'query($q: String!) { orders(first: 50, reverse: true, query: $q) { nodes { name totalPriceSet { shopMoney { amount } } totalRefundedSet { shopMoney { amount } } refunds(first: 10) { createdAt } } } }', variables: { q: `email:${JSON.stringify($json.order.email)}` } }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "By email, so guest orders count too",
+      "notesInFlow": true
+    },
+    {
+      "id": "0076abd4-f302-50ed-a814-8430bcf57f7f",
+      "name": "Read policy",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2700,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Policy"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "cdd8ed37-b92c-5c53-8f68-914836931abe",
+      "name": "Wait for evidence",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "6cc95923-4019-5d54-ae75-ef3ec18f4b76",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const form = $('Read form').first().json;\nconst { previous, lookUp } = $('Check history').first().json;\nconst { agentLimitCents, keepItemCents, claimDays, lostAfterDays, maxRefundsIn90Days, maxRefundSharePct } = $('Settings').first().json;\nconst match = lookUp ? $('Match items').first().json : { problem: null, order: null, items: [], unknown: [], priced: false };\nconst cents = (a) => Math.round(Number(a) * 100);\nlet quote = null, history = [], policy = [];\nif (match.priced) {\n  const s = $('Ask Shopify for the amount').first().json.data?.order?.suggestedRefund;\n  if (s) quote = { amountCents: cents(s.amountSet.presentmentMoney.amount), transactions: s.suggestedTransactions.map((t) => ({ gateway: t.gateway, amount: t.amountSet.presentmentMoney.amount, parentId: t.parentTransaction?.id ?? null })) };\n  history = ($('Find other orders').first().json.data?.orders.nodes ?? []).map((o) => ({ name: o.name, totalCents: cents(o.totalPriceSet.shopMoney.amount), refundedCents: cents(o.totalRefundedSet.shopMoney.amount), refundedAt: o.refunds.map((r) => r.createdAt) }));\n  policy = $('Read policy').all().map((i) => i.json).filter((r) => r.productType).map((r) => ({ productType: r.productType, windowDays: Number(r.windowDays), finalSale: String(r.finalSale).toLowerCase() === 'yes' }));\n}\nreturn [{ json: {\n  now: form.now, ticket: form.ticket, photos: form.photos, orderName: form.orderName, previous, problem: match.problem, order: match.order, items: match.items, unknown: match.unknown, quote, history, policy,\n  settings: { agentLimitCents, keepItemCents, claimDays, lostAfterDays, maxRefundsIn90Days, maxRefundSharePct },\n} }];"
+      }
+    },
+    {
+      "id": "43820e36-581f-5325-90bf-ff1c9de108ad",
+      "name": "Refund policy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst money = (cents, currency) => `${(cents / 100).toFixed(2)} ${currency}`;\nconst days = (from, to) => Math.floor((Date.parse(to) - Date.parse(from)) / DAY);\nconst REASONS = { changed_mind: 'changed their mind', damaged: 'arrived damaged', wrong_item: 'wrong item', not_received: 'did not arrive' };\nconst OPEN_DISPUTE = ['NEEDS_RESPONSE', 'UNDER_REVIEW'];\nconst LOST_DISPUTE = ['LOST', 'ACCEPTED'];\n\n// What the policy says about one item: block, ask, wait or doubt, always with a sentence for the evidence list.\nfunction checkItem(item, { reason, askedAt, photos, policy, settings }) {\n  const name = `${item.title} x${item.quantity}`;\n  if (item.quantity > item.refundableQuantity) return { block: `${name}: only ${item.refundableQuantity} can still be refunded` };\n  if (reason === 'not_received') {\n    if (item.deliveredAt) return { doubt: `${name}: the carrier reports delivery on ${item.deliveredAt.slice(0, 10)}` };\n    if (!item.shippedAt) return { doubt: `${name}: not shipped yet, so stop the shipment first` };\n    const waited = days(item.shippedAt, askedAt);\n    if (waited < settings.lostAfterDays) return { wait: `${name}: shipped ${waited} days before the request, counted as lost after ${settings.lostAfterDays}` };\n    return { fact: `${name}: shipped ${waited} days before the request and never delivered` };\n  }\n  if (!item.deliveredAt) return { doubt: `${name}: no delivery date, so the time limit cannot be checked` };\n  const since = days(item.deliveredAt, askedAt);\n  const rule = policy.find((p) => p.productType.toLowerCase() === item.productType.toLowerCase()) ?? policy.find((p) => p.productType === 'default') ?? { windowDays: 0, finalSale: false };\n  const limit = reason === 'changed_mind' ? rule.windowDays : settings.claimDays;\n  if (reason === 'changed_mind' && rule.finalSale) return { block: `${name}: ${item.productType || 'this product'} is final sale` };\n  if (since > limit) return { block: `${name}: asked ${since} days after delivery, the limit is ${limit}` };\n  if (reason !== 'changed_mind' && photos === 0) return { ask: 'a photo that shows the problem' };\n  return { fact: `${name}: asked ${since} days after delivery, the limit is ${limit}` };\n}\n\n// Patterns that need a second look. They are never a reason to refuse by themselves.\nfunction habits(history, askedAt, s) {\n  const recent = history.flatMap((o) => o.refundedAt).filter((t) => days(t, askedAt) < 90).length;\n  const [spent, back] = [history.reduce((n, o) => n + o.totalCents, 0), history.reduce((n, o) => n + o.refundedCents, 0)];\n  const share = spent > 0 ? Math.round((back / spent) * 100) : 0;\n  return [\n    ...(recent > s.maxRefundsIn90Days ? [`${recent} refunds in the last 90 days`] : []),\n    ...(history.length >= 3 && share > s.maxRefundSharePct ? [`${share}% of what this customer spent was refunded`] : []),\n  ];\n}\n\nmodule.exports = function run(input) {\n  const { ticket, orderName, order, items, unknown, quote, history, previous, problem, settings: s } = input;\n  const facts = [], doubts = [];\n  const finish = (outcome, reply, why) => {\n    const amount = quote && order ? money(quote.amountCents, order.currency) : null;\n    const heading = { agent: `Within policy: refund ${amount}.`, lead: `Needs a lead: refund ${amount}.`, return_first: 'Within policy, after the item is back.', ask: 'Something is missing.', wait: 'Too early to refund.',\n      decline: 'Outside the policy.', dispute: 'Do not refund. A payment dispute is open or lost.', manual: 'Check this one by hand.', done: 'Already handled.' }[outcome];\n    const route = { agent: 0, lead: 1, done: 3 }[outcome] ?? 2;\n    return {\n      route, outcome, amountCents: ['agent', 'lead'].includes(outcome) ? quote.amountCents : 0, facts, doubts, reply,\n      summary: [`Refund request in ticket ${ticket.id}${order ? `, order ${order.name}` : ''} (${REASONS[ticket.reason] ?? 'no reason given'}). ${heading}`, ...(why ? [`- ${why}`] : []), ...facts.map((f) => `- ${f}`), ...doubts.map((d) => `- Check: ${d}`)].join('\\n'),\n      idempotencyKey: order ? `refund-${ticket.id}-${order.id.split('/').at(-1)}-${order.refundedCents}` : null,\n    };\n  };\n\n  if (previous) return finish('done', null, `This ticket was already settled as ${previous.status} on ${previous.loggedAt.slice(0, 10)}`);\n  if (problem) return finish('manual', null, problem);\n  if (!REASONS[ticket.reason]) return finish('ask', 'Could you tell us why you would like a refund?', 'The form has no reason');\n  if (!orderName) return finish('ask', 'Could you send us your order number? It is in your confirmation email.', 'The form has no order number');\n  // Nothing about the order may reach somebody who only knows its number.\n  if (!order || order.email.toLowerCase() !== ticket.email.toLowerCase()) {\n    return finish('ask', `We could not match order ${orderName} to your email address. Could you check the number, or write to us from the address you ordered with?`, order ? 'The order belongs to a different email address' : `Shopify has no order ${orderName}`);\n  }\n  const dispute = order.disputes.find((d) => [...OPEN_DISPUTE, ...LOST_DISPUTE].includes(d));\n  if (dispute) return finish('dispute', 'Your bank is already handling a claim for this payment, so we cannot refund it separately. We will reply to your bank with what we know.', `Dispute status is ${dispute}. A refund now could pay the customer twice`);\n  if (unknown.length) return finish('ask', `Which items is this about? We could not find ${unknown.join(', ')} in order ${order.name}.`, `Not in the order: ${unknown.join(', ')}`);\n  if (!items.length) return finish('decline', `Everything in order ${order.name} has already been refunded.`, 'Nothing is left to refund');\n\n  const checks = items.map((i) => checkItem(i, { ...input, reason: ticket.reason, askedAt: ticket.createdAt }));\n  for (const c of checks) if (c.fact || c.wait) facts.push(c.fact ?? c.wait);\n  const blocks = checks.filter((c) => c.block).map((c) => c.block);\n  if (blocks.length === checks.length) {\n    facts.push(...blocks);\n    return finish('decline', `We checked your request for order ${order.name}, and our refund policy does not cover it:\\n${blocks.map((b) => `- ${b}`).join('\\n')}\\nIf something is wrong with the product itself, tell us and we will look again.`, null);\n  }\n  const asks = [...new Set(checks.filter((c) => c.ask).map((c) => c.ask))];\n  if (asks.length) return finish('ask', `We are sorry about this. Could you send us ${asks.join(' and ')}?`, `Missing: ${asks.join(' and ')}`);\n  if (checks.some((c) => c.wait)) return finish('wait', `Your parcel is still on its way. If it has not arrived ${s.lostAfterDays} days after it was shipped, write to us and we will refund you.`, null);\n  if (!quote || quote.amountCents <= 0) return finish('manual', null, 'Shopify suggests no refund for these items');\n\n  // From here on the request is payable. Doubts decide who has to agree.\n  doubts.push(...blocks.map((b) => `outside policy: ${b}`), ...checks.filter((c) => c.doubt).map((c) => c.doubt), ...habits(history, ticket.createdAt, s));\n  if (order.cancelledAt) doubts.push(`the order was cancelled on ${order.cancelledAt.slice(0, 10)}`);\n  if (order.disputes.length) doubts.push(`an earlier dispute ended as ${order.disputes[0]}`);\n  if (quote.amountCents > s.agentLimitCents) doubts.push(`the amount is above ${money(s.agentLimitCents, order.currency)}`);\n  if (ticket.reason === 'changed_mind' && !ticket.returned && quote.amountCents > s.keepItemCents) {\n    return finish('return_first', 'You can return this order. Please send the items back in their original condition. We refund you as soon as they reach us.', null);\n  }\n  return finish(doubts.length ? 'lead' : 'agent', `We have refunded ${money(quote.amountCents, order.currency)} to your original payment method. Your bank may need a few days to show it.`, null);\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "57accc70-6ed1-5da2-a73e-28054c2f9b42",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ $json.route }}"
+      },
+      "notes": "agent | lead | reply only | already settled",
+      "notesInFlow": true
+    },
+    {
+      "id": "3a16f2f0-b965-5294-8298-5c6760961eee",
+      "name": "Log repeat",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Decisions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "ticketId": "={{ $('Build input').first().json.ticket.id }}",
+            "status": "repeat",
+            "detail": "Already settled"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "3bdeda4b-5895-509e-821a-7b1534c430c1",
+      "name": "Ask support agent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.agentChannel }}"
+        },
+        "message": "={{ $json.summary.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nRefund it now?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Refund",
+            "disapproveLabel": "Do not refund"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 1,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "e9fc30b6-061a-501f-9277-8defee6f8d95",
+      "name": "Ask support lead",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4260,
+        200
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "message": "={{ $json.summary.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}\n\nRefund it now?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Refund",
+            "disapproveLabel": "Do not refund"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 2,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      },
+      "notes": "Large or unusual requests",
+      "notesInFlow": true
+    },
+    {
+      "id": "dd1ed1b5-7695-5ca8-ba74-cd2e18c1274d",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0ef56e90-2151-513f-be90-168cbd30bec6",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "11e77461-3ad4-5106-94e0-2fe55ac18d20",
+      "name": "Look at order again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.shopifyUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: 'query($id: ID!) { order(id: $id) { totalRefundedSet { presentmentMoney { amount } } disputes { status } } }', variables: { id: $('Build input').first().json.order.id } }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Hours may have passed",
+      "notesInFlow": true
+    },
+    {
+      "id": "91966a07-7638-593e-9d56-407fcdda911e",
+      "name": "Still the same?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e0844bca-9356-53d2-8240-008d4d84e7ed",
+              "leftValue": "={{ Math.round(Number($json.data?.order?.totalRefundedSet.presentmentMoney.amount ?? -1) * 100) === $('Build input').first().json.order.refundedCents && $json.data.order.disputes.length === $('Build input').first().json.order.disputes.length }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0afda45d-230c-5943-9184-d8dcb6a2d7c4",
+      "name": "Create refund",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5220,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.shopifyUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: 'mutation($input: RefundInput!, $key: String!) { refundCreate(input: $input) @idempotent(key: $key) { refund { id totalRefundedSet { presentmentMoney { amount } } } userErrors { field message } } }', variables: { key: $('Refund policy').first().json.idempotencyKey, input: { orderId: $('Build input').first().json.order.id, currency: $('Build input').first().json.order.currency, notify: false, note: `Ticket ${$('Build input').first().json.ticket.id}: ${$('Build input').first().json.ticket.reason}`, refundLineItems: $('Build input').first().json.items.map((i) => ({ lineItemId: i.id, quantity: i.quantity, restockType: 'NO_RESTOCK' })), shipping: { fullRefund: $('Build input').first().json.ticket.reason !== 'changed_mind' }, transactions: $('Build input').first().json.quote.transactions.map((t) => ({ orderId: $('Build input').first().json.order.id, kind: 'REFUND', gateway: t.gateway, amount: t.amount, parentId: t.parentId })) } } }) }}"
+      },
+      "notes": "The key stops a second refund on a retry",
+      "notesInFlow": true
+    },
+    {
+      "id": "7bbc1739-f458-52bf-a935-83feac7b5245",
+      "name": "Hold changed order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { held: 'The order changed while the request waited. Look at it again and resend.' } }];"
+      }
+    },
+    {
+      "id": "92074ead-fed8-50cd-bbc2-15c0bb54332f",
+      "name": "Settle outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $('Refund policy').first().json;\nconst j = $input.first().json;\nconst created = j.data?.refundCreate;\nlet status, detail = '', reply = r.reply;\nif (r.route === 2) status = r.outcome;\nelse if (created?.refund) { status = 'refunded'; detail = created.refund.id; }\nelse if (created || j.errors) { status = 'failed'; reply = null; detail = `Shopify refused the refund: ${(created?.userErrors ?? j.errors).map((e) => e.message).join('; ')}`; }\nelse if (j.held) { status = 'changed'; reply = null; detail = j.held; }\nelse { status = 'not_approved'; reply = null; detail = 'Nobody approved the refund. Decide by hand, then write the reply.'; }\nconst note = [r.summary, ...(detail ? ['', detail] : []), ...(reply ? ['', 'Suggested reply:', reply] : [])].join('\\n');\nreturn [{ json: { status, detail, note, alert: ['dispute', 'failed', 'changed'].includes(status) } }];"
+      }
+    },
+    {
+      "id": "8ae811c8-25c8-5cc9-9019-2f9a473bb183",
+      "name": "Log decision",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Decisions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "ticketId": "={{ $('Build input').first().json.ticket.id }}",
+            "orderName": "={{ $('Build input').first().json.orderName ?? '' }}",
+            "status": "={{ $json.status }}",
+            "amount": "={{ $json.status === 'refunded' ? $('Refund policy').first().json.amountCents / 100 : '' }}",
+            "doubts": "={{ $('Refund policy').first().json.doubts.join('; ') }}",
+            "detail": "={{ $json.detail }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Before the ticket note, so a repeat finds it",
+      "notesInFlow": true
+    },
+    {
+      "id": "9d0306a8-68f2-5048-9025-997f0d0c4243",
+      "name": "Add private note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6240,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Build input').first().json.ticket.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "method": "PUT",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { comment: { body: $('Settle outcome').first().json.note, public: false } } }) }}"
+      },
+      "notes": "The agent sends the reply",
+      "notesInFlow": true
+    },
+    {
+      "id": "084c791d-9148-5031-9bc9-930709f41ed7",
+      "name": "Tag ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $('Build input').first().json.ticket.id }}/tags",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "method": "PUT",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tags: [`refund-${$('Settle outcome').first().json.status}`] }) }}"
+      },
+      "notes": "Adds one tag and keeps the others",
+      "notesInFlow": true
+    },
+    {
+      "id": "2ac786ff-27b6-58ff-bef9-6a8e6c07bed4",
+      "name": "Payments team needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8459c213-7585-5630-b85a-81508d59ae44",
+              "leftValue": "={{ $('Settle outcome').first().json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1427fe77-6941-5111-aa67-a0e57a1198f7",
+      "name": "Tell payments team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6960,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.paymentsChannel }}"
+        },
+        "text": "=:warning: Refund for ticket {{ $('Build input').first().json.ticket.id }} was not made ({{ $('Settle outcome').first().json.status }}). {{ $('Settle outcome').first().json.detail || 'A payment dispute is open or lost. Answer it with the evidence in the ticket.' }}"
+      }
+    }
+  ],
+  "connections": {
+    "Refund requested": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Fetch ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch ticket": {
+      "main": [
+        [
+          {
+            "node": "Fetch comments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch comments": {
+      "main": [
+        [
+          {
+            "node": "Read form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read form": {
+      "main": [
+        [
+          {
+            "node": "Read refund log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read refund log": {
+      "main": [
+        [
+          {
+            "node": "Check history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check history": {
+      "main": [
+        [
+          {
+            "node": "Look up the order?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up the order?": {
+      "main": [
+        [
+          {
+            "node": "Find order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find order": {
+      "main": [
+        [
+          {
+            "node": "Match items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match items": {
+      "main": [
+        [
+          {
+            "node": "Can it be priced?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can it be priced?": {
+      "main": [
+        [
+          {
+            "node": "Ask Shopify for the amount",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find other orders",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read policy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Shopify for the amount": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find other orders": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read policy": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for evidence": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Refund policy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refund policy": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Ask support agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask support lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Settle outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log repeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask support agent": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask support lead": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Look at order again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Settle outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look at order again": {
+      "main": [
+        [
+          {
+            "node": "Still the same?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still the same?": {
+      "main": [
+        [
+          {
+            "node": "Create refund",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hold changed order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hold changed order": {
+      "main": [
+        [
+          {
+            "node": "Settle outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create refund": {
+      "main": [
+        [
+          {
+            "node": "Settle outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settle outcome": {
+      "main": [
+        [
+          {
+            "node": "Log decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log decision": {
+      "main": [
+        [
+          {
+            "node": "Add private note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add private note": {
+      "main": [
+        [
+          {
+            "node": "Tag ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag ticket": {
+      "main": [
+        [
+          {
+            "node": "Payments team needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payments team needed?": {
+      "main": [
+        [
+          {
+            "node": "Tell payments team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Refund requested": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "ticket_id": "5201"
+          }
+        }
+      }
+    ],
+    "Fetch ticket": [
+      {
+        "json": {
+          "ticket": {
+            "id": 5201,
+            "subject": "Broken mug",
+            "status": "open",
+            "tags": [
+              "email",
+              "refund-request"
+            ],
+            "requester_id": 700202,
+            "created_at": "2026-03-10T09:00:00Z",
+            "updated_at": "2026-03-10T09:00:00Z",
+            "custom_fields": [
+              {
+                "id": 3601,
+                "value": "1001"
+              },
+              {
+                "id": 3602,
+                "value": "damaged"
+              },
+              {
+                "id": 3603,
+                "value": "mug-02 x1"
+              }
+            ]
+          },
+          "users": [
+            {
+              "id": 700202,
+              "name": "Ada Example",
+              "email": "ada@example.com",
+              "role": "end-user"
+            }
+          ]
+        }
+      }
+    ],
+    "Fetch comments": [
+      {
+        "json": {
+          "comments": [
+            {
+              "id": 1,
+              "author_id": 700202,
+              "public": true,
+              "plain_body": "The mug arrived in two pieces, see the photo.",
+              "attachments": [
+                {
+                  "id": 11,
+                  "file_name": "mug.jpg",
+                  "content_type": "image/jpeg"
+                }
+              ]
+            },
+            {
+              "id": 2,
+              "author_id": 800001,
+              "public": false,
+              "plain_body": "Looks real",
+              "attachments": [
+                {
+                  "id": 12,
+                  "file_name": "scan.png",
+                  "content_type": "image/png"
+                }
+              ]
+            }
+          ],
+          "count": 2
+        }
+      }
+    ],
+    "Read refund log": [
+      {
+        "json": {
+          "loggedAt": "2026-03-01T10:00:00.000Z",
+          "ticketId": 5100,
+          "orderName": "#0990",
+          "status": "refunded",
+          "amount": 12,
+          "doubts": "",
+          "detail": "gid://shopify/Refund/71"
+        }
+      }
+    ],
+    "Find order": [
+      {
+        "json": {
+          "data": {
+            "orders": {
+              "nodes": [
+                {
+                  "id": "gid://shopify/Order/450789469",
+                  "name": "#1001",
+                  "email": "Ada@example.com",
+                  "cancelledAt": null,
+                  "presentmentCurrencyCode": "EUR",
+                  "totalRefundedSet": {
+                    "presentmentMoney": {
+                      "amount": "0.0"
+                    }
+                  },
+                  "disputes": [],
+                  "fulfillments": [
+                    {
+                      "createdAt": "2026-02-26T08:00:00Z",
+                      "deliveredAt": "2026-03-01T12:00:00Z",
+                      "fulfillmentLineItems": {
+                        "nodes": [
+                          {
+                            "lineItem": {
+                              "id": "gid://shopify/LineItem/1"
+                            }
+                          },
+                          {
+                            "lineItem": {
+                              "id": "gid://shopify/LineItem/2"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "lineItems": {
+                    "nodes": [
+                      {
+                        "id": "gid://shopify/LineItem/1",
+                        "sku": "TEA-01",
+                        "title": "Green tea",
+                        "refundableQuantity": 2,
+                        "product": {
+                          "productType": "Food"
+                        }
+                      },
+                      {
+                        "id": "gid://shopify/LineItem/2",
+                        "sku": "MUG-02",
+                        "title": "Blue mug",
+                        "refundableQuantity": 1,
+                        "product": {
+                          "productType": "Kitchen"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "Ask Shopify for the amount": [
+      {
+        "json": {
+          "data": {
+            "order": {
+              "suggestedRefund": {
+                "amountSet": {
+                  "presentmentMoney": {
+                    "amount": "29.0"
+                  }
+                },
+                "suggestedTransactions": [
+                  {
+                    "gateway": "shopify_payments",
+                    "amountSet": {
+                      "presentmentMoney": {
+                        "amount": "29.0"
+                      }
+                    },
+                    "parentTransaction": {
+                      "id": "gid://shopify/OrderTransaction/9001"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Find other orders": [
+      {
+        "json": {
+          "data": {
+            "orders": {
+              "nodes": [
+                {
+                  "name": "#1001",
+                  "totalPriceSet": {
+                    "shopMoney": {
+                      "amount": "64.0"
+                    }
+                  },
+                  "totalRefundedSet": {
+                    "shopMoney": {
+                      "amount": "0.0"
+                    }
+                  },
+                  "refunds": []
+                },
+                {
+                  "name": "#0950",
+                  "totalPriceSet": {
+                    "shopMoney": {
+                      "amount": "40.0"
+                    }
+                  },
+                  "totalRefundedSet": {
+                    "shopMoney": {
+                      "amount": "40.0"
+                    }
+                  },
+                  "refunds": [
+                    {
+                      "createdAt": "2025-12-20T10:00:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "Read policy": [
+      {
+        "json": {
+          "productType": "default",
+          "windowDays": 30,
+          "finalSale": "no"
+        }
+      },
+      {
+        "json": {
+          "productType": "Food",
+          "windowDays": 0,
+          "finalSale": "yes"
+        }
+      }
+    ],
+    "Log repeat": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask support agent": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Ask support lead": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Look at order again": [
+      {
+        "json": {
+          "data": {
+            "order": {
+              "totalRefundedSet": {
+                "presentmentMoney": {
+                  "amount": "0.0"
+                }
+              },
+              "disputes": []
+            }
+          }
+        }
+      }
+    ],
+    "Create refund": [
+      {
+        "json": {
+          "data": {
+            "refundCreate": {
+              "refund": {
+                "id": "gid://shopify/Refund/77",
+                "totalRefundedSet": {
+                  "presentmentMoney": {
+                    "amount": "29.0"
+                  }
+                }
+              },
+              "userErrors": []
+            }
+          }
+        }
+      }
+    ],
+    "Log decision": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Add private note": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tag ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell payments team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

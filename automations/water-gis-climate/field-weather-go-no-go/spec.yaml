@@ -1,0 +1,66 @@
+title: Weather go or no-go for field crews
+summary: Checks every planned outdoor job against its own weather limits in two forecasts, tells crews to go, wait or hold, and asks a dispatcher before it moves a job to a better slot.
+effort: M
+tags: [weather, field-crews, scheduling, safety, open-meteo]
+problem: >
+  A crew lead looks at a weather app at 06:00, sees a rain icon, and guesses. The icon does not know that a basket lift
+  is limited by gusts, that paint needs dry hours after the work ends, or that concrete minds rain and cold but not wind.
+  One forecast is treated as certain, although another may say the opposite.
+  Crews travel to jobs that cannot run, or stay home on days that would have worked, and the concrete truck arrives anyway.
+who: [Utility and line crews, Building contractors, Survey and inspection teams, Facility maintenance]
+bottlenecks:
+  - {before: "The same rain icon decides painting, lifting and concrete work", after: "Each task has its own limits for gusts, rain, heat, cold, dew and drying time, checked hour by hour"}
+  - {before: One forecast app is taken as fact, after: "Two weather models must agree. If they do not, the crew is told to wait for the early check"}
+  - {before: A no-go means a round of calls to find another day, after: "The nearest clear slot is found around weekends and the crew's other jobs, ready to approve"}
+  - {before: The crew hears of the change but the supplier does not, after: "An approved change updates the job, the crew and the booked delivery together"}
+trigger: {type: schedule, detail: "05:00 and 16:00 every day. The afternoon run plans the next day. The early run settles jobs that were still open."}
+inputs:
+  - {name: jobs, type: "array of {id, crew, site, task, date, hour, durationHours, earliest, latest, limits, lastTold, refused, crewBusy, localNow, models}", source: Postgres and Open-Meteo, required: true, notes: "Hours are local. Each model holds 120 hourly values from local midnight today"}
+  - {name: jobs.limits, type: "{maxGustMs, maxRainMm, minTempC, maxFeelsC, minDewSpreadC, dryHoursAfter} or null", source: "task_limits table", required: false, notes: A blank limit is not checked. A task without limits goes to a person}
+  - {name: settings, type: "{finalHours, noticeHours, workDays}", source: Settings, required: true, notes: "Forecasts may disagree until 14 hours before the start. A new start needs 2 hours of notice. Day 0 is Sunday"}
+outputs:
+  - {name: calls, type: "array of {jobId, route, outcome, toDate, toHour, safety, hold, reasons, subject, text, sms}", destination: "Gmail, Twilio and Postgres", notes: "Outcome is go, watch, move, postpone or check"}
+  - {name: question, type: text, destination: Dispatcher in Slack, notes: All proposed changes with their reasons}
+  - {name: board, type: text, destination: Slack, notes: One line for each job}
+steps:
+  - {name: Read the jobs, kind: trigger, detail: "Twice a day. Reads jobs of the next two days with task limits, earlier messages and the crew's other dates.", make: Scheduler and PostgreSQL, zapier: Schedule and PostgreSQL}
+  - {name: Set broken rows aside, kind: decision, detail: "A job without coordinates, email or sensible hours is reported to the office and does not stop the others.", make: Router, zapier: Paths}
+  - {name: Fetch two forecasts, kind: fetch, detail: "Asks Open-Meteo for the ECMWF and ICON models for all sites in one request.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Test every hour, kind: logic, detail: "Compares each working hour, and the drying hours after it, with the limits of the task in both models.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Find a better slot, kind: logic, detail: "Looks for the clear start nearest to the plan on the same day, then on later work days when the crew is free.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell the crews, kind: action, detail: "Emails a go or a wait. A crew that was told to go gets a text message to hold as soon as the call changes.", make: Gmail and Twilio, zapier: Gmail and Twilio}
+  - {name: Ask the dispatcher, kind: human, detail: Shows every proposed change with its reasons in one message. Keeping the plan is always possible., make: Slack, zapier: Slack}
+  - {name: Carry out the change, kind: action, detail: "Moves the job if it has not moved in the meantime, then emails the crew and the supplier.", make: PostgreSQL and Gmail, zapier: PostgreSQL and Gmail}
+  - {name: Keep the record, kind: store, detail: "Stores every call with its reasons, who was told and what the dispatcher answered.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "A job is clear only if every working hour is inside every limit in both forecasts. A value exactly at the limit passes."
+  - "Open-Meteo stamps gusts and rain at the end of the hour they cover, so the work from 08:00 to 09:00 is judged by the value stamped 09:00. Temperatures and weather codes are judged at both ends of the hour."
+  - "Rain above the task's limit during the drying hours after the job counts as a failure too."
+  - "Thunder in either end of a working hour is always a failure, whatever the task."
+  - "If one forecast is clear and the other is not, the crew waits. From 14 hours before the start the cautious forecast wins."
+  - "The new slot is the clear start nearest to the planned hour on the same day, with at least 2 hours of notice. Otherwise it is the next work day when the crew has no other job. If there is none within 5 days the job goes on hold."
+  - "A crew gets a message only if the call differs from the last one it received for the same plan. A refused change is not proposed again unless the new slot is different."
+failure_modes:
+  - {what: Both models are wrong, handling: "A grid cell is several kilometres wide and does not see a ridge or a local storm. The message says so, and the people on site keep the right to stop"}
+  - {what: The forecast has a gap or the task has no limits, handling: No call is made. The office is asked to decide by hand}
+  - {what: Open-Meteo does not answer, handling: "Three tries, then the run fails and nobody gets a call. Set an error workflow in n8n so that the office knows"}
+  - {what: Nobody answers the change question, handling: The job stays as planned and crews that had a go have already been told to hold. The next run asks again with a fresh forecast}
+  - {what: Someone clicks an old question, handling: The update matches the date and hour that were on the job when the question was asked. If the job has moved nothing happens}
+  - {what: An email or text message fails, handling: The run stops and the job is not marked as told. The next run sends the message again}
+idempotency: Calls are stored under the run time and the job. Messages depend on the last call that was marked as told, so a repeated run stays quiet. A crash between sending and marking can repeat one message, which is safer than losing it.
+security: "Only site coordinates go to Open-Meteo. Crew phone numbers stay in Postgres and Twilio. Give the database user access to jobs, task_limits, weather_calls and weather_runs only."
+limits: "It supports a decision and does not replace a site risk assessment, an anemometer or the limits in the equipment manual. Gusts are forecast at 10 m above ground, and wind is often stronger at height. The dispatcher answers all changes in a run together. A change of clocks inside the forecast period can shift hours by one. Two jobs moved in the same run for the same crew can land on one day, so read the question before approving."
+metrics: [Crew trips that ended in a weather stop, Jobs moved with more than 12 hours of notice, Go calls that turned into a hold, Share of changes the dispatcher refuses]
+setup:
+  - "Create the tables. jobs: id, crew, crew_email, crew_phone, supplier_email, site, latitude, longitude, task, work_date date, start_hour, duration_hours, earliest_hour, latest_hour, status. task_limits: task, max_gust_ms, max_rain_mm, min_temp_c, max_feels_c, min_dew_spread_c, dry_hours_after. weather_calls: run_at timestamptz, job_id, outcome, route, for_date text, for_hour int, to_date text, to_hour int, reasons json, told_at timestamptz, answer, with a unique key on (run_at, job_id). weather_runs: run_at, jobs."
+  - "Fill task_limits from your equipment manuals, product data sheets and safety plan. Set dry_hours_after to 0 where it does not apply. The sample limits only show the format."
+  - "Connect Postgres, Slack, Gmail and Twilio, and set the office channel and the sender number in Settings."
+  - "Set the workflow timezone in n8n, so that 05:00 and 16:00 are local."
+  - "Run it for two weeks next to your current habit and compare the calls with what crews found on site."
+  - "Open-Meteo is free for non-commercial use. A company needs its paid plan and the customer address of the API."
+sources:
+  - {title: "Open-Meteo forecast API", url: "https://open-meteo.com/en/docs", note: "Fields, models, and the rule that gusts and rain describe the preceding hour. The combined request for two models was tried on 29 December 2026"}
+  - {title: "SafeWork NSW: high winds in construction", url: "https://www.safework.nsw.gov.au/hazards-a-z/high-winds-in-construction", note: "There is no single unsafe wind speed. Agree triggers for each activity, check forecasts first and monitor on site"}
+  - {title: "OSHA 1926.1431: hoisting personnel", url: "https://www.osha.gov/laws-regs/regulations/standardnumber/1926/1926.1431", note: "Above 20 mph (8.9 m/s) at the platform, a qualified person must judge whether lifting is safe. Used as the sample gust limit"}
+  - {title: "OSHA and NOAA: lightning safety when working outdoors", url: "https://www.osha.gov/sites/default/files/publications/OSHA3863.pdf", note: "Check forecasts before the work and stay in shelter for 30 minutes after the last thunder"}
+  - {title: "Sherwin-Williams: exterior product application questions", url: "https://www.sherwin-williams.com/painting-contractors/resources/faqs/exterior-product-application-faqs", note: "Most products need at least 4 hours to dry before moisture settles, and must stay above the dew point"}

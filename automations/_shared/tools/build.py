@@ -3,7 +3,7 @@
 
 Usage: python3 automations/_shared/tools/build.py     Edit the sources in each folder, never the generated files.
 """
-import json, re, subprocess
+import json, re, subprocess, sys
 from pathlib import Path
 import yaml
 from flow import render, render_graph
@@ -26,12 +26,16 @@ def clip(text, lines):
     return text if len(rows) <= lines else "\n".join(rows[:lines]) + f"\n... {len(rows) - lines} more lines in cases.json"
 
 def secrets(d):
-    """Environment variables the live Python run reads, taken from the code."""
+    """Environment variables the live Python run reads: keys from the code, settings from the code and a recorded run."""
     src = (d / "python/main.py").read_text()
     names = {n for a in re.findall(r"""["']((?:bearer|header|basic):[\w:-]+)["']""", src) for n in a.split(":")[1:] if n.isupper()}
     for call, name in (("k.slack(", "SLACK_BOT_TOKEN"), ("k.approval(", "SLACK_BOT_TOKEN"), ("k.gmail(", "GOOGLE_ACCESS_TOKEN"), ("k.sheet_", "GOOGLE_ACCESS_TOKEN"), ("k.sql_", "DATABASE_URL"), ("k.claude(", "ANTHROPIC_API_KEY")):
         if call in src: names.add(name)
-    return sorted(names), sorted(set(re.findall(r"""k\.setting\(\s*["'](\w+)""", src))), "k.event(" in src, "k.claude(" in src
+    names |= set(re.findall(r"""os\.environ(?:\.get\(|\[)\s*["'](\w+)""", src))
+    r = subprocess.run([sys.executable, d / "python/main.py", "--dump"], capture_output=True, text=True, check=False)
+    if r.returncode: raise RuntimeError(f"python/main.py: {r.stderr[-900:]}")
+    read = set(json.loads(r.stdout).get("settings", [])) | set(re.findall(r"""k\.setting\(\s*["'](\w+)""", src))
+    return sorted(names), sorted(read - names), "k.event(" in src, "k.claude(" in src
 
 def readme(d, s, graph, sample, output):
     slug, cat = d.name, d.parent.name
@@ -42,7 +46,7 @@ def readme(d, s, graph, sample, output):
     parts = [
         f"# {s['title']}", s["summary"], f"![Flow of {s['title']}: inputs, steps, outputs and the bottlenecks removed](flow.svg)",
         f"**Category:** [{CATS[cat]['title']}](../README.md) · **Trigger:** {s['trigger']['type']} · **Effort to adopt:** {EFFORT[s['effort']]} · **Tags:** {', '.join(s['tags'])}",
-        table(["Version", "File", "Try it on recorded data"], [("n8n", "[`n8n/workflow.json`](n8n/workflow.json)", "Import it and press **Execute workflow**"), ("Python", "[`python/main.py`](python/main.py)", f"`python3 automations/{cat}/{slug}/python/main.py`"), ("Rust", "[`rust/main.rs`](rust/main.rs)", f"`cargo run --bin {slug}`")]),
+        table(["Version", "File", "Try it on recorded data"], [("n8n", "[`n8n/workflow.json`](n8n/workflow.json)", "Import it and press **Execute workflow**"), ("Python", "[`python/main.py`](python/main.py)", f"`python3 automations/{cat}/{slug}/python/main.py`"), ("Rust", "[`rust/main.rs`](rust/main.rs)", f"`cargo run --manifest-path automations/_shared/Cargo.toml --bin {slug}`")]),
         "All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.",
         "## The problem", flat(s["problem"]), "**Who it helps:** " + ", ".join(s["who"]) + ".",
         "## Bottlenecks it removes", table(["Before", "After"], [(b["before"], b["after"]) for b in s["bottlenecks"]]),

@@ -1,0 +1,68 @@
+title: CRM field hygiene
+summary: Cleans the contact and company fields that changed today, asks people about the doubtful ones, and notices when another tool undoes its work.
+effort: L
+tags: [data-quality, hubspot, crm, postgres, revops]
+problem: >
+  The same country is spelled five ways, phone numbers cannot be dialled from another country, and web domains hold whole links.
+  Lists, routing and duplicate checks then miss records. A one-off clean-up lasts a few weeks, because imports, forms and other tools keep adding bad values.
+  Blind automatic fixes are worse: they guess, they overwrite somebody's edit, and they fight with integrations that write the old value back.
+who: [Revenue operations, CRM administrators, Sales managers]
+bottlenecks:
+  - {before: Somebody exports and cleans the CRM twice a year, after: Every record is checked on the night after it changes}
+  - {before: "A script guesses the country code of a phone number", after: "A number is changed only when its country and length are certain. The rest are questions"}
+  - {before: A wrong rule rewrites thousands of records before anybody notices, after: "More than 100 changes, or more than half of one field, wait for a person"}
+  - {before: Two tools change a field back and forth for months, after: "The second reversal is noticed, left alone and reported with the source from the property history"}
+trigger: {type: schedule, detail: "Every night at 02:00."}
+inputs:
+  - {name: records, type: "array of {kind, id, ownerId, stage, values}", source: HubSpot, required: true, notes: "Up to 200 contacts and 200 companies changed since the last run"}
+  - {name: countries, type: "array of {name, names, dial, trunk, min, max}", source: Countries tab, required: true, notes: "One row per country you sell to, with its spellings and phone lengths"}
+  - {name: earlier, type: "array of {kind, id, field, from, to, on}", source: Postgres, required: true, notes: The newest fix of each field}
+  - {name: known, type: "array of {kind, id, field, issue}", source: Postgres, required: true, notes: Problems already reported}
+  - {name: owners, type: "array of {id, name}", source: HubSpot, required: true}
+  - {name: rules, type: object, source: Settings, required: true, notes: "Required fields by lifecycle stage, limits and typing mistakes"}
+outputs:
+  - {name: fixes, type: "array of {kind, id, field, from, to, rule}", destination: HubSpot and Postgres, notes: With the old value for undo}
+  - {name: conflicts, type: array, destination: Slack, notes: Fields that somebody or something changed back}
+  - {name: messages, type: array, destination: Slack, notes: One per owner}
+  - {name: newIssues, type: array, destination: Postgres, notes: So each problem is mentioned once}
+  - {name: solved, type: array, destination: Postgres, notes: Problems that are gone}
+  - {name: hold, type: text or null, destination: CRM administrator, notes: The question when too much would change}
+steps:
+  - {name: Find changed records, kind: trigger, detail: "Reads contacts and companies changed since the last successful run, oldest first.", make: Scheduler and HubSpot, zapier: Schedule and HubSpot}
+  - {name: Load rules and memory, kind: fetch, detail: "Reads the country table, owners, earlier fixes and known problems.", make: Google Sheets and Postgres, zapier: Google Sheets and Postgres}
+  - {name: Check every field, kind: logic, detail: "Separates certain fixes, questions for a person and fields that were changed back.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Hold unusual nights, kind: decision, detail: "Counts the changes per field and stops when there are too many.", make: Router, zapier: Paths}
+  - {name: Ask the CRM admin, kind: human, detail: "Shows examples of each change. No, or no answer in 18 hours, discards the night's fixes.", make: Slack, zapier: Slack}
+  - {name: Write the safe fixes, kind: action, detail: "Reads the fields again, saves the old values, then writes only the fields that nobody touched.", make: HubSpot batch update, zapier: Webhooks by Zapier}
+  - {name: Ask people about the rest, kind: action, detail: Sends each owner one message with links to their records., make: Slack, zapier: Slack}
+  - {name: Report the tool that undoes fixes, kind: action, detail: "Reads the property history and names the source of the last change.", make: HubSpot and Slack, zapier: Webhooks and Slack}
+  - {name: Remember, kind: store, detail: "Saves new problems, clears solved ones and moves the start of the next run.", make: Postgres, zapier: Postgres}
+decision_rules:
+  - "Country: changed to the name in the table when the spelling is listed. Otherwise it is a question."
+  - "Phone: a number with + or 00 must match a listed country code and length. A local number needs a known country. Extensions and letters are questions."
+  - "Domain: reduced to the host name. Free mail domains, and two companies with one domain in the same batch, are questions."
+  - "Email: only spaces are removed. Known typing mistakes such as gmial.com are questions, because the address may belong to somebody else."
+  - "Names: only spaces are fixed. Capitals are a question, because LEE may be an abbreviation."
+  - "Required fields depend on the lifecycle stage. A lead may be incomplete, a customer may not."
+  - "The night is held above 100 fixes, or when more than 50% of a field with at least 20 values would change."
+  - "A field that returned to its old value within 30 days of our fix is not fixed again."
+failure_modes:
+  - {what: Somebody edits a record while the run waits for approval, handling: "Fields are read again just before writing. A changed value is left alone"}
+  - {what: HubSpot refuses a batch, handling: "The run stops before it saves its position, so the next run checks the same records. The fixes table then lists a change that was not written, and the next night sees it as changed back"}
+  - {what: "More than 200 records changed", handling: "The next run starts at the last record read, so a large import is worked off over several nights. If over 200 records share one timestamp, raise the page size or add paging"}
+  - {what: A country is missing from the table, handling: "Its records become questions, and nothing is guessed"}
+idempotency: "The run position is saved last. A repeated run reads the same records, finds the clean values and changes nothing. Each problem has one row in hygiene_issues, so owners are not told twice."
+security: "The token needs read and write access to contacts, companies and owners only. Old values are personal data: delete rows of hygiene_fixes after 90 days, and delete a person's rows when they ask to be erased. Slack messages show names and field values, so use a private channel."
+limits: "It checks format, not truth: a well-formed number may still be wrong. It does not merge duplicates, see crm-duplicate-merge-review for that. Phone lengths come from your table and are simpler than a full numbering plan. Its own writes change the records, so they are read once more on the next night."
+metrics: [Share of records without a problem, Questions answered within a week, Fields changed back by other tools, Nights on hold]
+setup:
+  - "Create the tables: hygiene_runs (until timestamptz, records int, fixes int, held boolean, conflicts int), hygiene_fixes (kind text, record_id text, field text, old_value text, new_value text, rule text, changed_at timestamptz), hygiene_issues (kind text, record_id text, field text, issue text, PRIMARY KEY (kind, record_id, field, issue))."
+  - "Create a Google Sheet with a Countries tab: name, code, variants, dial, trunk, min, max. Variants are separated by commas. Trunk is the leading digit dropped abroad, and min and max count the digits after the country code. Format trunk as plain text."
+  - "Turn off automatic phone formatting in HubSpot, or accept its format as the standard and leave phone out of the checks."
+  - "Connect HubSpot, Google Sheets, Postgres and Slack. Enter the portal ID, sheet ID, channels and required fields in Settings."
+  - "Run it by hand on a quiet day first. The first night often goes on hold, which is a good time to read the examples."
+sources:
+  - {title: "HubSpot: Format phone numbers using workflows", url: "https://knowledge.hubspot.com/workflows/format-phone-numbers-using-workflows", note: "What the built-in action does, and that it cannot correct invalid numbers"}
+  - {title: "HubSpot: Search the CRM", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm.md", note: "Filters, sorting, page size and the short delay before a change can be found"}
+  - {title: "HubSpot: Contacts", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/objects/contacts/guide.md", note: propertiesWithHistory and batch updates}
+  - {title: "libphonenumber: Falsehoods Programmers Believe About Phone Numbers", url: "https://github.com/google/libphonenumber/blob/master/FALSEHOODS.md", note: "One calling code can serve several countries, so uncertain numbers go to a person"}

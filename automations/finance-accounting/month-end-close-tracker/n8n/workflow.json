@@ -1,0 +1,1886 @@
+{
+  "name": "Month-end close tracker that checks the ledger",
+  "nodes": [
+    {
+      "id": "b218db47-3749-50d0-bb64-715a2baef3f7",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Month-end close tracker that checks the ledger\nWorks out each morning which close tasks can be done now, checks finished tasks against Xero, forecasts the closing day, and follows the period until it is really locked.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet. Tasks: id, name, owner, dueWorkday, days, dependsOn, check. Status: period, taskId, status, by, on, note. Runs: period, on, workday, done, tasks, forecast, outcome.\n2. Fill Tasks with your own close. Put the ids of earlier tasks in dependsOn, separated by commas. The owner is an email address.\n3. Finish a task by adding a row to Status with the period (such as 2026-03), the task id and the word done.\n4. Set the country, the region, the target day and the code of your suspense account in Settings.\n5. Connect Xero with read access to reports, transactions and settings, and connect Google Sheets, Slack and Gmail.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 535
+      }
+    },
+    {
+      "id": "3bcdb53f-f526-5936-95c7-781ce7435715",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Is there work today",
+        "width": 1900,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "1a559394-f5e5-500a-bc73-5aa5f3377e50",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1910,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect tasks and evidence",
+        "width": 700,
+        "height": 1290,
+        "color": 3
+      }
+    },
+    {
+      "id": "92e6c2cb-e460-5991-8664-b9373c4aa81e",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide where the close stands",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "7cc27161-47b3-5a2a-b13a-a9ed7b841155",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Keep the work moving",
+        "width": 460,
+        "height": 1090,
+        "color": 5
+      }
+    },
+    {
+      "id": "36c7b578-e238-5a47-891b-45cd922ce72b",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Sign off and lock",
+        "width": 940,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "234f37c9-ce56-5205-b66a-78108ef5839e",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4790,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Closed, or no usable plan",
+        "width": 460,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "bbdce302-3231-5abc-bd03-904fe343ae4f",
+      "name": "Every weekday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "25c9bec4-5a2e-5dd9-9536-4505e2562835",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"xeroTenantId\": \"YOUR_TENANT_ID\",\n  \"slackChannel\": \"#month-end\",\n  \"controllerEmail\": \"controller@example.com\",\n  \"country\": \"GB\",\n  \"region\": \"GB-ENG\",\n  \"targetWorkday\": 5,\n  \"suspenseCode\": \"850\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "b09510f2-95c9-5f4c-bd0c-8d392b05b8e4",
+      "name": "Read public holidays",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "=https://date.nager.at/api/v3/PublicHolidays/{{ new Date().toISOString().slice(0, 4) }}/{{ $json.country }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Due dates count working days, so Easter moves them",
+      "notesInFlow": true
+    },
+    {
+      "id": "04b97170-dab8-5e06-ba79-7e83c2c480f6",
+      "name": "Work out the day",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst today = now.slice(0, 10);\nconst { region } = $('Settings').first().json;\nconst off = new Set($input.all().map((i) => i.json).filter((h) => h.types.includes('Public') && (h.global || h.counties.includes(region))).map((h) => h.date));\nconst works = (d) => ![0, 6].includes(new Date(d).getUTCDay()) && !off.has(d);\nconst month = [...Array(Number(today.slice(8)))].map((_, i) => `${today.slice(0, 8)}${String(i + 1).padStart(2, '0')}`);\nconst periodEnd = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 0)).toISOString().slice(0, 10);\nreturn [{ json: { now, today, working: works(today), workday: month.filter(works).length, period: periodEnd.slice(0, 7), periodEnd } }];"
+      }
+    },
+    {
+      "id": "a6c76149-785c-559f-b9a6-0034232efd96",
+      "name": "Working day?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "66d7b901-e67a-58aa-8734-808d09013c3e",
+              "leftValue": "={{ $json.working }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9b5f96ce-be55-5a77-b0d5-7b0c18828096",
+      "name": "Read run log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "a7ebdb42-601b-5c57-9309-fe8f9023de26",
+      "name": "Find last run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { period } = $('Work out the day').first().json;\nconst mine = $input.all().map((i) => i.json).filter((r) => r.period === period);\nconst last = mine.at(-1);\nreturn [{ json: { closed: mine.some((r) => r.outcome === 'closed'), previous: last ? { outcome: last.outcome, forecast: Number(last.forecast) || null } : null } }];"
+      }
+    },
+    {
+      "id": "9b91b064-6bf1-53f1-9eac-20e223a7533e",
+      "name": "Still open?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3813461c-dd34-5ae5-ba55-c98968d20791",
+              "leftValue": "={{ !$json.closed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "98034310-f36c-5b0a-b98c-41f06446ba2b",
+      "name": "Read task list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Tasks"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "c1a50ec1-a334-572e-b40e-17a17f06b248",
+      "name": "Read task status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Status"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "One row per change. The last row counts",
+      "notesInFlow": true
+    },
+    {
+      "id": "4497d756-d62e-5175-ac33-a52f07b8fdcd",
+      "name": "Read trial balance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Reports/TrialBalance",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "date",
+              "value": "={{ $('Work out the day').first().json.periodEnd }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "9416fa04-09e4-555a-89b1-0f171650f93a",
+      "name": "Read unapproved invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        600
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "=Date<=DateTime({{ $('Work out the day').first().json.periodEnd.split('-').map(Number).join(',') }})"
+            },
+            {
+              "name": "Statuses",
+              "value": "DRAFT,SUBMITTED"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "8c4c4e54-0f59-58e7-be2a-4c9fb6469618",
+      "name": "Read bank transactions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        800
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/BankTransactions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "={{ (({ period, periodEnd }) => `Status==\"AUTHORISED\" AND IsReconciled==false AND Date>=DateTime(${period.split('-').map(Number).join(',')},1) AND Date<=DateTime(${periodEnd.split('-').map(Number).join(',')})`)($('Work out the day').first().json) }}"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "5b6af068-6db1-5dcd-b3f9-c29220c24939",
+      "name": "Read lock date",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        1000
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Organisation",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Proof that the period is really closed",
+      "notesInFlow": true
+    },
+    {
+      "id": "565a3794-222b-54a5-9d52-546baf5aa04e",
+      "name": "Wait for evidence",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 6
+      }
+    },
+    {
+      "id": "af4d9b53-6f56-508d-bd44-ec32bb181b72",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const day = $('Work out the day').first().json;\nconst s = $('Settings').first().json;\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);\nconst last = new Map(rows('Read task status', 'taskId').filter((r) => r.period === day.period).map((r) => [r.taskId, r.status]));\nconst tasks = rows('Read task list', 'id').map((t) => ({\n  id: t.id, name: t.name, owner: t.owner ?? '', dueWorkday: Number(t.dueWorkday) || 0, days: Number(t.days) || 0,\n  dependsOn: String(t.dependsOn ?? '').split(',').map((d) => d.trim()).filter(Boolean), check: t.check ?? '', status: last.get(t.id) === 'done' ? 'done' : 'open',\n}));\n// Cells: account, debit, credit, debit for the year, credit for the year.\nconst accounts = $('Read trial balance').first().json.Reports[0].Rows.flatMap((x) => x.Rows ?? []).filter((r) => r.RowType === 'Row')\n  .map((r) => ({ name: r.Cells[0].Value, balance: (Number(r.Cells[3].Value) || 0) - (Number(r.Cells[4].Value) || 0) }));\nconst sum = (list) => Math.round((list.reduce((t, a) => t + a.balance, 0) + Number.EPSILON) * 100) / 100;\nconst lock = /\\/Date\\((-?\\d+)/.exec($('Read lock date').first().json.Organisations[0].PeriodLockDate ?? '');\nreturn [{ json: {\n  now: day.now, today: day.today, period: day.period, periodEnd: day.periodEnd, workday: day.workday, targetWorkday: s.targetWorkday, tasks,\n  evidence: {\n    suspense: sum(accounts.filter((a) => a.name.endsWith(`(${s.suspenseCode})`))), difference: sum(accounts),\n    drafts: $('Read unapproved invoices').first().json.Invoices.length,\n    unreconciled: $('Read bank transactions').first().json.BankTransactions.filter((b) => !b.IsReconciled).length,\n  },\n  lockDate: lock ? new Date(Number(lock[1])).toISOString().slice(0, 10) : null, previous: $('Find last run').first().json.previous,\n} }];"
+      }
+    },
+    {
+      "id": "3ff4b20c-93a1-5aca-bdfc-3009e9fd3f0e",
+      "name": "Weigh the close",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;\n\n// What the ledger says about a task that somebody calls done. Null means that nothing speaks against it.\nconst CHECKS = {\n  suspense: (e) => (Math.abs(e.suspense) >= 0.005 ? `the suspense account still holds ${e.suspense.toFixed(2)}` : null),\n  drafts: (e) => (e.drafts > 0 ? `${e.drafts} invoice(s) or bill(s) dated in the period are still draft or awaiting approval` : null),\n  bank: (e) => (e.unreconciled > 0 ? `${e.unreconciled} bank transaction(s) in the period are not reconciled` : null),\n  balance: (e) => (Math.abs(e.difference) >= 0.005 ? `the trial balance is out by ${e.difference.toFixed(2)}` : null),\n};\n\n// Orders tasks so that each comes after everything it depends on. Tasks in a loop never get a place.\nfunction inOrder(tasks) {\n  const placed = [];\n  const has = new Set();\n  for (let grew = true; grew;) {\n    grew = false;\n    for (const t of tasks) {\n      if (!has.has(t.id) && t.dependsOn.every((d) => has.has(d))) { placed.push(t); has.add(t.id); grew = true; }\n    }\n  }\n  return placed;\n}\n\nfunction planErrors(tasks) {\n  if (!tasks.length) return ['the Tasks tab is empty'];\n  const errors = [];\n  const ids = tasks.map((t) => t.id);\n  tasks.forEach((t, i) => {\n    if (ids.indexOf(t.id) !== i) errors.push(`${t.id} is listed twice`);\n    if (!t.owner) errors.push(`${t.id} has no owner`);\n    if (!(t.days > 0) || !(t.dueWorkday >= 1)) errors.push(`${t.id} needs a duration above 0 and a due workday from 1`);\n    if (t.check && !(t.check in CHECKS)) errors.push(`${t.id} names the unknown check \"${t.check}\"`);\n    t.dependsOn.filter((d) => !ids.includes(d)).forEach((d) => errors.push(`${t.id} waits for ${d}, which does not exist`));\n  });\n  if (!errors.length) {\n    const placed = inOrder(tasks);\n    if (placed.length < tasks.length) errors.push(`these tasks wait for each other: ${tasks.filter((t) => !placed.includes(t)).map((t) => t.id).join(', ')}`);\n  }\n  return errors;\n}\n\nmodule.exports = function run({ period, periodEnd, workday, targetWorkday, tasks, evidence, lockDate, previous }) {\n  const errors = planErrors(tasks);\n  const head = `Close of ${period}, workday ${workday} (target ${targetWorkday})`;\n  const none = { doneCount: 0, taskCount: tasks.length, forecast: null, critical: [], reopened: [], owners: [], escalate: false, escalation: '' };\n  if (errors.length) return { stage: 'plan', ...none, board: `${head}: the task list cannot be used.\\n${errors.map((e) => `- ${e}`).join('\\n')}` };\n\n  const order = inOrder(tasks);\n  const byId = new Map(tasks.map((t) => [t.id, t]));\n  const finished = new Set();\n  const reopened = [];\n  for (const t of order) {\n    if (t.status !== 'done') continue;\n    const early = t.dependsOn.filter((d) => !finished.has(d));\n    const problem = (t.check ? CHECKS[t.check](evidence) : null) ?? (early.length ? `it was signed off before ${early.join(', ')}` : null);\n    if (problem) reopened.push({ taskId: t.id, name: t.name, owner: t.owner, reason: problem });\n    else finished.add(t.id);\n  }\n\n  // Forward pass: the earliest end of each open task, in workdays. Backward pass: how much work still follows it.\n  const open = order.filter((t) => !finished.has(t.id));\n  const end = new Map();\n  for (const t of open) end.set(t.id, round(Math.max(workday - 1, ...t.dependsOn.map((d) => end.get(d) ?? 0)) + t.days));\n  const after = new Map(open.map((t) => [t.id, 0]));\n  for (const t of [...open].reverse()) for (const d of t.dependsOn) if (after.has(d)) after.set(d, Math.max(after.get(d), round(after.get(t.id) + t.days)));\n  const last = Math.max(0, ...end.values());\n  const forecast = open.length ? Math.ceil(last) : null;\n  const critical = open.filter((t) => round(end.get(t.id) + after.get(t.id)) >= last).map((t) => t.id);\n\n  const locked = lockDate !== null && lockDate >= periodEnd;\n  const signed = previous !== null && ['signed off', 'waiting for lock'].includes(previous.outcome);\n  const stage = open.length ? 'working' : locked ? 'closed' : signed ? 'lock' : 'signoff';\n\n  const why = (t) => reopened.find((r) => r.taskId === t.id)?.reason;\n  const lateBy = (t) => Math.max(0, workday - t.dueWorkday);\n  const ready = open.filter((t) => t.dependsOn.every((d) => finished.has(d)));\n  const describe = (t) => {\n    const marks = [`due workday ${t.dueWorkday}`, ...(lateBy(t) ? [`${lateBy(t)} day(s) late`] : []), ...(critical.includes(t.id) ? ['sets the closing date'] : []), ...(why(t) ? [`reopened: ${why(t)}`] : [])];\n    return `- ${t.id} ${t.name}: ${marks.join(', ')}`;\n  };\n  const owners = [...new Set(ready.map((t) => t.owner))].map((owner) => {\n    const mine = ready.filter((t) => t.owner === owner);\n    const blocked = open.filter((t) => t.owner !== owner && t.dependsOn.some((d) => mine.some((m) => m.id === d)));\n    return { owner, taskIds: mine.map((t) => t.id), text: [`You can work on these tasks now for the close of ${period}:`, ...mine.map(describe),\n      ...(blocked.length ? ['', `Waiting for you: ${blocked.map((t) => `${t.name} (${t.owner})`).join(', ')}.`] : []), '', 'Add a row with status \"done\" in the Status tab when you finish one.'].join('\\n') };\n  });\n\n  const stuck = ready.filter((t) => critical.includes(t.id) && lateBy(t) >= 2);\n  const slipped = forecast !== null && forecast > targetWorkday && forecast !== (previous?.forecast ?? null);\n  const escalate = slipped || stuck.length > 0;\n  const chain = critical.map((id) => `- ${id} ${byId.get(id).name}, ${byId.get(id).owner}, ${byId.get(id).days} day(s)`).join('\\n');\n  const waiting = open.filter((t) => !ready.includes(t));\n  const board = [`${head}: ${finished.size} of ${tasks.length} tasks done.${open.length ? ` Forecast: workday ${forecast}.` : ''}`,\n    ...(locked && open.length ? [`The books are already locked to ${lockDate}, but tasks are open.`] : []),\n    ...(ready.length ? ['Can be done now:', ...ready.map((t) => `${describe(t)} (${t.owner})`)] : []),\n    ...(waiting.length ? ['Waiting:', ...waiting.map((t) => `- ${t.id} ${t.name}: needs ${t.dependsOn.filter((d) => !finished.has(d)).join(', ')}`)] : [])].join('\\n');\n  return {\n    stage, doneCount: finished.size, taskCount: tasks.length, forecast, critical, reopened, owners, escalate, board,\n    escalation: escalate ? [`The close of ${period} is heading for workday ${forecast}. The target is ${targetWorkday}.`, 'These tasks set the date:', chain,\n      ...(stuck.length ? [`Late by 2 days or more: ${stuck.map((t) => t.id).join(', ')}.`] : [])].join('\\n') : '',\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "65333dcc-d397-5d13-be1c-1ba03e89feed",
+      "name": "Route by stage",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 5,
+        "output": "={{ ['working', 'signoff', 'lock', 'closed', 'plan'].indexOf($json.stage) }}"
+      }
+    },
+    {
+      "id": "4862b7ce-5480-5ece-b847-dd18012149ca",
+      "name": "Post the board",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.board }}"
+      }
+    },
+    {
+      "id": "3bf2af6e-0ef7-5940-948f-a30d9b117117",
+      "name": "One item per owner",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3300,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "owners",
+        "options": {}
+      }
+    },
+    {
+      "id": "f8442853-f538-5834-ab81-8f4f8bc95322",
+      "name": "Email owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.owner }}",
+        "subject": "=Month-end close {{ $('Build input').first().json.period }}: {{ $json.taskIds.length }} task(s) for you today",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      },
+      "notes": "Only people who can act today",
+      "notesInFlow": true
+    },
+    {
+      "id": "b35cbd05-904e-5e26-8a52-95780e9ca25c",
+      "name": "One item per reopened task",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3300,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "reopened",
+        "options": {}
+      }
+    },
+    {
+      "id": "607076d4-d7a2-54f7-9a99-d7af498c28f8",
+      "name": "Reopen task",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3540,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Status"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $('Build input').first().json.period }}",
+            "taskId": "={{ $json.taskId }}",
+            "status": "reopened",
+            "by": "close tracker",
+            "on": "={{ $('Build input').first().json.today }}",
+            "note": "={{ $json.reason }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Their owner sees the reason in the email",
+      "notesInFlow": true
+    },
+    {
+      "id": "25ad05a9-90ad-54ad-8dc8-79894c98e0e3",
+      "name": "Date in danger?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        600
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4debd49b-8649-51a1-b331-4b39e01cc1f4",
+              "leftValue": "={{ $json.escalate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ba4e7ff0-46ef-5bbd-9628-ff412abab5bc",
+      "name": "Email controller",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3540,
+        600
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.controllerEmail }}",
+        "subject": "=The close of {{ $('Build input').first().json.period }} is heading for workday {{ $json.forecast }}",
+        "emailType": "text",
+        "message": "={{ $json.escalation }}"
+      }
+    },
+    {
+      "id": "9cf7e5e8-fddc-5826-978e-64b5f97faf45",
+      "name": "Log working day",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3300,
+        800
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $('Build input').first().json.period }}",
+            "on": "={{ $('Build input').first().json.today }}",
+            "workday": "={{ $('Build input').first().json.workday }}",
+            "done": "={{ $('Weigh the close').first().json.doneCount }}",
+            "tasks": "={{ $('Weigh the close').first().json.taskCount }}",
+            "forecast": "={{ $('Weigh the close').first().json.forecast }}",
+            "outcome": "working"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "d2ee53f7-cd6f-5e41-a9a2-ea1d35a2ecd1",
+      "name": "Ask for sign-off",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.board }}\nThe ledger checks agree. Controller, do you sign off {{ $('Build input').first().json.period }}?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 20,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "0563496d-a66a-571d-9533-25bfb37fbc39",
+      "name": "Signed off?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7497a431-3de0-58eb-9890-cf41d3188ffb",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dc9bcd08-2a9b-51d2-8302-d167ca676196",
+      "name": "Log sign-off",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $('Build input').first().json.period }}",
+            "on": "={{ $('Build input').first().json.today }}",
+            "workday": "={{ $('Build input').first().json.workday }}",
+            "done": "={{ $('Weigh the close').first().json.doneCount }}",
+            "tasks": "={{ $('Weigh the close').first().json.taskCount }}",
+            "outcome": "signed off"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "9910db2a-f7d8-5555-b311-7d37647888d6",
+      "name": "Ask to set the lock date",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4320,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.controllerEmail }}",
+        "subject": "=Please lock {{ $('Build input').first().json.period }} in Xero",
+        "emailType": "text",
+        "message": "=The close of {{ $('Build input').first().json.period }} is signed off. Please set the lock date in Xero to {{ $('Build input').first().json.periodEnd }}. The next run reads the lock date and marks the period as closed."
+      },
+      "notes": "The Xero API can read the lock date but not set it",
+      "notesInFlow": true
+    },
+    {
+      "id": "6a4ac0b5-c76d-5049-8a33-884bfc3ac522",
+      "name": "Report no sign-off",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $('Build input').first().json.period }} was not signed off. Reopen the task that needs work in the Status tab. The question comes back on the next working day."
+      }
+    },
+    {
+      "id": "04bc94e7-6d12-5b13-9963-12303a1b7e3c",
+      "name": "Log no sign-off",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4560,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $('Build input').first().json.period }}",
+            "on": "={{ $('Build input').first().json.today }}",
+            "workday": "={{ $('Build input').first().json.workday }}",
+            "done": "={{ $('Weigh the close').first().json.doneCount }}",
+            "tasks": "={{ $('Weigh the close').first().json.taskCount }}",
+            "outcome": "not signed off"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "2e2da2f6-55b8-5a24-b5d6-3da4996f9e01",
+      "name": "Log missing lock",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $('Build input').first().json.period }}",
+            "on": "={{ $('Build input').first().json.today }}",
+            "workday": "={{ $('Build input').first().json.workday }}",
+            "done": "={{ $('Weigh the close').first().json.doneCount }}",
+            "tasks": "={{ $('Weigh the close').first().json.taskCount }}",
+            "outcome": "waiting for lock"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "8ac02c24-d332-5a7f-87ef-5537a9553866",
+      "name": "Announce the close",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:lock: {{ $('Build input').first().json.period }} is closed and locked on workday {{ $('Build input').first().json.workday }}. The target was workday {{ $('Build input').first().json.targetWorkday }}."
+      }
+    },
+    {
+      "id": "a496d201-a14e-5b00-bbf8-a03606bf56ba",
+      "name": "Log close",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $('Build input').first().json.period }}",
+            "on": "={{ $('Build input').first().json.today }}",
+            "workday": "={{ $('Build input').first().json.workday }}",
+            "done": "={{ $('Weigh the close').first().json.doneCount }}",
+            "tasks": "={{ $('Weigh the close').first().json.taskCount }}",
+            "outcome": "closed"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "4ee48075-9b30-5a28-944c-5900c4ba3e1e",
+      "name": "Report plan errors",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4860,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.controllerEmail }}",
+        "subject": "=The close plan for {{ $('Build input').first().json.period }} has errors",
+        "emailType": "text",
+        "message": "={{ $json.board }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every weekday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read public holidays",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read public holidays": {
+      "main": [
+        [
+          {
+            "node": "Work out the day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Work out the day": {
+      "main": [
+        [
+          {
+            "node": "Working day?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Working day?": {
+      "main": [
+        [
+          {
+            "node": "Read run log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read run log": {
+      "main": [
+        [
+          {
+            "node": "Find last run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find last run": {
+      "main": [
+        [
+          {
+            "node": "Still open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still open?": {
+      "main": [
+        [
+          {
+            "node": "Read task list",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read task status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read trial balance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read unapproved invoices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read bank transactions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read lock date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read task list": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read task status": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read trial balance": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read unapproved invoices": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read bank transactions": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Read lock date": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Wait for evidence": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Weigh the close",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weigh the close": {
+      "main": [
+        [
+          {
+            "node": "Route by stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by stage": {
+      "main": [
+        [
+          {
+            "node": "Post the board",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per reopened task",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Date in danger?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log working day",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask for sign-off",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask to set the lock date",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log missing lock",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Announce the close",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report plan errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per owner": {
+      "main": [
+        [
+          {
+            "node": "Email owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per reopened task": {
+      "main": [
+        [
+          {
+            "node": "Reopen task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Date in danger?": {
+      "main": [
+        [
+          {
+            "node": "Email controller",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for sign-off": {
+      "main": [
+        [
+          {
+            "node": "Signed off?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signed off?": {
+      "main": [
+        [
+          {
+            "node": "Log sign-off",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ask to set the lock date",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report no sign-off",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report no sign-off": {
+      "main": [
+        [
+          {
+            "node": "Log no sign-off",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Announce the close": {
+      "main": [
+        [
+          {
+            "node": "Log close",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read public holidays": [
+      {
+        "json": {
+          "date": "2026-01-01",
+          "localName": "x",
+          "name": "x",
+          "countryCode": "GB",
+          "fixed": false,
+          "global": true,
+          "counties": null,
+          "launchYear": null,
+          "types": [
+            "Public"
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-04-03",
+          "localName": "x",
+          "name": "x",
+          "countryCode": "GB",
+          "fixed": false,
+          "global": true,
+          "counties": null,
+          "launchYear": null,
+          "types": [
+            "Public"
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-04-06",
+          "localName": "x",
+          "name": "x",
+          "countryCode": "GB",
+          "fixed": false,
+          "global": false,
+          "counties": [
+            "GB-ENG",
+            "GB-WLS",
+            "GB-NIR"
+          ],
+          "launchYear": null,
+          "types": [
+            "Public"
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-04-02",
+          "localName": "x",
+          "name": "x",
+          "countryCode": "GB",
+          "fixed": false,
+          "global": false,
+          "counties": [
+            "GB-SCT"
+          ],
+          "launchYear": null,
+          "types": [
+            "Public"
+          ]
+        }
+      }
+    ],
+    "Read run log": [
+      {
+        "json": {
+          "period": "2026-02",
+          "on": "2026-03-06",
+          "workday": 5,
+          "done": 8,
+          "tasks": 8,
+          "forecast": "",
+          "outcome": "closed"
+        }
+      },
+      {
+        "json": {
+          "period": "2026-03",
+          "on": "2026-04-07",
+          "workday": 3,
+          "done": 2,
+          "tasks": 8,
+          "forecast": 6,
+          "outcome": "working"
+        }
+      }
+    ],
+    "Read task list": [
+      {
+        "json": {
+          "id": "T1",
+          "name": "Reconcile bank accounts",
+          "owner": "ana.silva@example.com",
+          "dueWorkday": 1,
+          "days": 1,
+          "dependsOn": "",
+          "check": "bank"
+        }
+      },
+      {
+        "json": {
+          "id": "T2",
+          "name": "Approve supplier bills",
+          "owner": "ben.okafor@example.com",
+          "dueWorkday": 2,
+          "days": 1,
+          "dependsOn": "",
+          "check": "drafts"
+        }
+      },
+      {
+        "json": {
+          "id": "T3",
+          "name": "Post payroll journal",
+          "owner": "ana.silva@example.com",
+          "dueWorkday": 2,
+          "days": 0.5,
+          "dependsOn": "",
+          "check": ""
+        }
+      },
+      {
+        "json": {
+          "id": "T4",
+          "name": "Post accruals",
+          "owner": "ben.okafor@example.com",
+          "dueWorkday": 3,
+          "days": 1,
+          "dependsOn": "T2",
+          "check": ""
+        }
+      },
+      {
+        "json": {
+          "id": "T5",
+          "name": "Run depreciation",
+          "owner": "ana.silva@example.com",
+          "dueWorkday": 3,
+          "days": 0.5,
+          "dependsOn": "",
+          "check": ""
+        }
+      },
+      {
+        "json": {
+          "id": "T6",
+          "name": "Clear suspense",
+          "owner": "ben.okafor@example.com",
+          "dueWorkday": 4,
+          "days": 0.5,
+          "dependsOn": "T1",
+          "check": "suspense"
+        }
+      },
+      {
+        "json": {
+          "id": "T7",
+          "name": "Review trial balance",
+          "owner": "ines.costa@example.com",
+          "dueWorkday": 4,
+          "days": 1,
+          "dependsOn": "T3, T4, T5, T6",
+          "check": "balance"
+        }
+      },
+      {
+        "json": {
+          "id": "T8",
+          "name": "Send management report",
+          "owner": "ines.costa@example.com",
+          "dueWorkday": 5,
+          "days": 1,
+          "dependsOn": "T7",
+          "check": ""
+        }
+      }
+    ],
+    "Read task status": [
+      {
+        "json": {
+          "period": "2026-02",
+          "taskId": "T8",
+          "status": "done",
+          "by": "x",
+          "on": "2026-03-05",
+          "note": ""
+        }
+      },
+      {
+        "json": {
+          "period": "2026-03",
+          "taskId": "T1",
+          "status": "done",
+          "by": "x",
+          "on": "2026-04-07",
+          "note": ""
+        }
+      },
+      {
+        "json": {
+          "period": "2026-03",
+          "taskId": "T2",
+          "status": "done",
+          "by": "x",
+          "on": "2026-04-07",
+          "note": ""
+        }
+      },
+      {
+        "json": {
+          "period": "2026-03",
+          "taskId": "T3",
+          "status": "done",
+          "by": "x",
+          "on": "2026-04-07",
+          "note": ""
+        }
+      },
+      {
+        "json": {
+          "period": "2026-03",
+          "taskId": "T6",
+          "status": "done",
+          "by": "x",
+          "on": "2026-04-07",
+          "note": ""
+        }
+      }
+    ],
+    "Read trial balance": [
+      {
+        "json": {
+          "Reports": [
+            {
+              "ReportID": "TrialBalance",
+              "Rows": [
+                {
+                  "RowType": "Header",
+                  "Cells": [
+                    {
+                      "Value": "Account"
+                    }
+                  ]
+                },
+                {
+                  "RowType": "Section",
+                  "Title": "All",
+                  "Rows": [
+                    {
+                      "RowType": "Row",
+                      "Cells": [
+                        {
+                          "Value": "Sales (200)"
+                        },
+                        {
+                          "Value": ""
+                        },
+                        {
+                          "Value": "5000.00"
+                        },
+                        {
+                          "Value": ""
+                        },
+                        {
+                          "Value": "5000.00"
+                        }
+                      ]
+                    },
+                    {
+                      "RowType": "Row",
+                      "Cells": [
+                        {
+                          "Value": "Current account (090)"
+                        },
+                        {
+                          "Value": "4874.50"
+                        },
+                        {
+                          "Value": ""
+                        },
+                        {
+                          "Value": "4874.50"
+                        },
+                        {
+                          "Value": ""
+                        }
+                      ]
+                    },
+                    {
+                      "RowType": "Row",
+                      "Cells": [
+                        {
+                          "Value": "Suspense (850)"
+                        },
+                        {
+                          "Value": "125.50"
+                        },
+                        {
+                          "Value": ""
+                        },
+                        {
+                          "Value": "125.50"
+                        },
+                        {
+                          "Value": ""
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "RowType": "Section",
+                  "Title": "",
+                  "Rows": [
+                    {
+                      "RowType": "SummaryRow",
+                      "Cells": [
+                        {
+                          "Value": "Total"
+                        },
+                        {
+                          "Value": ""
+                        },
+                        {
+                          "Value": ""
+                        },
+                        {
+                          "Value": "5000.00"
+                        },
+                        {
+                          "Value": "5000.00"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "Read unapproved invoices": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "InvoiceID": "a1",
+              "Status": "DRAFT"
+            },
+            {
+              "InvoiceID": "a2",
+              "Status": "SUBMITTED"
+            }
+          ]
+        }
+      }
+    ],
+    "Read bank transactions": [
+      {
+        "json": {
+          "BankTransactions": []
+        }
+      }
+    ],
+    "Read lock date": [
+      {
+        "json": {
+          "Organisations": [
+            {
+              "Name": "Example Ltd",
+              "PeriodLockDate": "/Date(1772236800000+0000)/"
+            }
+          ]
+        }
+      }
+    ],
+    "Post the board": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email owner": [
+      {
+        "json": {
+          "id": "m1"
+        }
+      },
+      {
+        "json": {
+          "id": "m2"
+        }
+      }
+    ],
+    "Reopen task": [
+      {
+        "json": {
+          "ok": true
+        }
+      },
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email controller": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log working day": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask for sign-off": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Log sign-off": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to set the lock date": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report no sign-off": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log no sign-off": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log missing lock": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Announce the close": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log close": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report plan errors": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

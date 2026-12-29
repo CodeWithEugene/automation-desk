@@ -89,7 +89,7 @@ fn build_input(k: &mut Kit) -> Result<Value> {
     let (providers, start, end) = (providers.join(","), (today - Days::new(lookback + backfill)).to_string(), today.to_string());
     let query = [("base", &*home), ("quotes", &*codes), ("providers", &*providers), ("expand", "providers"), ("from", &*start), ("to", &*end)];
     let rows = k.fetch("Fetch central bank rates", "GET", "https://api.frankfurter.dev/v2/rates", Req { query: &query, ..Default::default() })?;
-    let second = k.fetch("Fetch second source", "GET", &format!("https://open.er-api.com/v6/latest/{home}"), Req::default())?;
+    let second = k.fetch("Fetch second source", "GET", &format!("https://open.er-api.com/v6/latest/{home}"), Req { soft: true, ..Default::default() })?;
     for c in &mut currencies {
         c["published"] = published_rates(list(&rows, "rates")?, &c["code"], &c["provider"]).into();
         c["secondRate"] = if second["result"] == "success" { second["rates"][text(&c["code"])].clone() } else { Value::Null };

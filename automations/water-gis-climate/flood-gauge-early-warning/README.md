@@ -10,7 +10,7 @@ Every 15 minutes, reads river gauges and official forecasts, turns stage, rate o
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/water-gis-climate/flood-gauge-early-warning/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin flood-gauge-early-warning` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin flood-gauge-early-warning` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 
@@ -31,7 +31,7 @@ Teams with sites beside a river watch gauge pages by hand and learn about a fast
 
 ## How it works
 
-**Trigger.** Every 15 minutes
+**Trigger.** Every 15 minutes, the usual recording interval of USGS gauges.
 
 1. **Start every 15 minutes** (trigger). Reads the gauge list with contacts and any local limits.
 2. **Collect stage and forecast** (fetch). Gets six hours of stage from USGS, and flood stages, a second reading and the river forecast from the National Weather Service.

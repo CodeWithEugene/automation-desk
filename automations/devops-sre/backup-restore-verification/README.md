@@ -10,7 +10,7 @@ Restores the newest PostgreSQL backup into a throwaway cluster every week, compa
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/devops-sre/backup-restore-verification/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin backup-restore-verification` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin backup-restore-verification` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 
@@ -269,8 +269,8 @@ The workflow has 42 nodes. Every node that reaches an outside service carries pi
 
 ### Python and Rust
 
-Set `DATABASE_URL`, `DIGITALOCEAN_TOKEN`, `GOOGLE_ACCESS_TOKEN`, `JIRA_API_TOKEN`, `JIRA_EMAIL`, `SLACK_BOT_TOKEN` in the environment.
-Optional settings: `CLUSTER_ID`, `DATABASE_NAME`, `ESCALATION_CHANNEL`, `JIRA_ISSUE_TYPE_ID`, `JIRA_PROJECT_ID`, `JIRA_URL`, `OWNER_EMAIL`, `RUNNER_IP`, `SLACK_CHANNEL`.
+Set `DATABASE_URL`, `DIGITALOCEAN_TOKEN`, `GOOGLE_ACCESS_TOKEN`, `JIRA_API_TOKEN`, `JIRA_EMAIL`, `SLACK_BOT_TOKEN`, `SOURCE_DATABASE_URL` in the environment.
+Optional settings: `CLUSTER_ID`, `DATABASE_NAME`, `ESCALATE_AFTER`, `ESCALATION_CHANNEL`, `JIRA_ISSUE_TYPE_ID`, `JIRA_PROJECT_ID`, `JIRA_URL`, `MAX_LAG_MINUTES`, `MAX_ROW_GAP_PCT`, `MIN_SIZE_PCT`, `OWNER_EMAIL`, `RPO_HOURS`, `RTO_MINUTES`, `RUNNER_IP`, `SLACK_CHANNEL`, `TABLES`.
 
 ```bash
 python3 automations/devops-sre/backup-restore-verification/python/main.py --live

@@ -10,7 +10,7 @@ Sends each website lead to the person who already owns the account or to the lea
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/sales-crm/inbound-lead-routing/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin inbound-lead-routing` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin inbound-lead-routing` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 

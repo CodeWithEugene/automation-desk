@@ -1,0 +1,1706 @@
+{
+  "name": "New Sentinel-2 scenes that are clear over your own area",
+  "nodes": [
+    {
+      "id": "17b00495-8a52-56dc-b4fe-c608459a3a16",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## New Sentinel-2 scenes that are clear over your own area\nChecks every new Sentinel-2 pass for cloud over the area itself, starts processing for clear ones, asks an analyst about doubtful ones, and warns when an area has gone too long without a usable image.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with two tabs. Areas: id, name, west, south, east, north, maxCloudPct, minCoveragePct, maxGapDays, watchFrom, channel. Passes: loggedAt, area, pass, sensedAt, tiles, status, cloudPct, coveragePct, note. Format watchFrom, loggedAt and sensedAt as plain text.\n2. Start with maxCloudPct 10, minCoveragePct 95 and maxGapDays 15, then adjust each area after a month of log rows.\n3. Put the sheet ID, the Slack channel and the address of your processing job in Settings. The job receives {key, area, bbox, sensedAt, items, replaces} and should ignore a key it has already seen.\n4. Connect Google Sheets and Slack and add a header credential for the processing job. The satellite services need no key.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 504
+      }
+    },
+    {
+      "id": "16ea943f-cc70-5218-ba80-f3a720829722",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Plan the searches",
+        "width": 1660,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "bb63cc15-7ecf-5e2d-b48d-49cb11a3dceb",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Find and measure new tiles",
+        "width": 1420,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "17b91e40-fa29-5926-9831-b89c3511f391",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3170,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Judge every pass",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "ddc306d8-cf9d-5a95-85ad-f34879c1c1c0",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Release clear passes",
+        "width": 700,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "d58afad6-aec8-57b5-8ad0-3dbeed1e0f3e",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4490,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Ask about doubtful passes",
+        "width": 1420,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "56e8ebcf-5c8d-580c-b314-688bd8ca85ee",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Handle long gaps",
+        "width": 940,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "b094cc61-ea68-5ca6-95c7-370d5ad32374",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        7010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Report and record",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "e9fd556f-de9a-5a8a-a366-a325c6c5d3ed",
+      "name": "Every six hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7a3a72cb-b006-5d8f-84a2-37012feeba58",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"defaultChannel\": \"#imagery\",\n  \"processingUrl\": \"https://gis.example.com/jobs/sentinel2\",\n  \"lookbackDays\": 12,\n  \"reviewMarginPct\": 15,\n  \"maxUnclassifiedPct\": 30,\n  \"reviewSkipDays\": 5,\n  \"remindDays\": 7\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "05437def-10da-5289-91f9-5347f1426d1f",
+      "name": "Read watch areas",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Areas"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "19667dd8-7ba2-5d68-bef0-92ea724920fd",
+      "name": "Read pass log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Passes"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Every pass judged so far, with the tile versions used",
+      "notesInFlow": true
+    },
+    {
+      "id": "220a9c8a-9917-5c22-b6ae-2faf926848d8",
+      "name": "Plan searches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst { lookbackDays } = $('Settings').first().json;\nconst from = new Date(Date.parse(now) - lookbackDays * 86400000).toISOString().slice(0, 10);\nconst seen = new Set(), areas = [], rejected = [];\nfor (const { json: a } of $('Read watch areas').all()) {\n  if (a.id === undefined) continue; // an empty tab still sends one empty item\n  const numbers = ['west', 'south', 'east', 'north', 'maxCloudPct', 'minCoveragePct', 'maxGapDays'];\n  const missing = numbers.filter((k) => typeof a[k] !== 'number');\n  const problem = missing.length ? `${missing.join(', ')} must be a number`\n    : !(a.west < a.east && a.south < a.north && a.east - a.west <= 1 && a.north - a.south <= 1) ? 'the box must run west to east and south to north, at most 1 degree wide and high'\n    : !/^\\d{4}-\\d\\d-\\d\\d$/.test(a.watchFrom) ? 'watchFrom must be a date like 2026-09-01'\n    : seen.has(a.id) ? 'the id is used twice' : null;\n  if (problem) { rejected.push({ id: String(a.id), problem }); continue; }\n  seen.add(a.id);\n  areas.push({ id: a.id, name: a.name, west: a.west, south: a.south, east: a.east, north: a.north, maxCloudPct: a.maxCloudPct, minCoveragePct: a.minCoveragePct, maxGapDays: a.maxGapDays, watchFrom: a.watchFrom, channel: a.channel || $('Settings').first().json.defaultChannel });\n}\nreturn [{ json: { now, from, areas, rejected } }];"
+      }
+    },
+    {
+      "id": "1684862e-9bff-5be0-aaf3-521174cbcf2c",
+      "name": "Any valid area?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f2e49021-d664-54d4-ab6c-de2984ab452d",
+              "leftValue": "={{ $json.areas.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cd0a7f02-28b1-5ad8-a884-d1f44640fd3c",
+      "name": "Report empty area table",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.defaultChannel }}"
+        },
+        "text": "=:warning: No satellite scenes are being watched. {{ $json.rejected.map((r) => r.id + ': ' + r.problem).join('; ') || 'The Areas tab is empty.' }}"
+      }
+    },
+    {
+      "id": "636438da-ae89-55b5-87a0-5392d36af927",
+      "name": "One item per area",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "areas",
+        "options": {}
+      }
+    },
+    {
+      "id": "142649ce-3b70-5867-a5e8-0074a2987cf2",
+      "name": "Search scenes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://planetarycomputer.microsoft.com/api/stac/v1/search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ collections: ['sentinel-2-l2a'], bbox: [$json.west, $json.south, $json.east, $json.north], datetime: $('Plan searches').first().json.from + 'T00:00:00Z/' + $('Plan searches').first().json.now.slice(0, 19) + 'Z', limit: 100, sortby: [{ field: 'datetime', direction: 'desc' }] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "No filter on scene cloud, because it says little about a small area",
+      "notesInFlow": true
+    },
+    {
+      "id": "360feedc-57c2-52ec-867f-d19989a8f07d",
+      "name": "Pick new tiles",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { areas } = $('Plan searches').first().json;\nconst log = $('Read pass log').all().map((i) => i.json).filter((r) => r.pass);\nconst last = new Map(log.map((r) => [`${r.area}/${r.pass}`, r])); // the newest row wins\nconst tiles = [], history = [], incomplete = [];\n$input.all().forEach(({ json: found }, i) => {\n  const area = areas[i], passes = new Map();\n  if ((found.links ?? []).some((l) => l.rel === 'next')) incomplete.push({ id: area.id, problem: 'the search found more than 100 tiles, so older ones were left out' });\n  for (const f of found.features) {\n    const [, craft, start, tile, made] = f.id.match(/^(S2\\w)_MSIL2A_(\\d{8}T\\d{6})_R\\d{3}_T(\\w{5})_(\\d{8}T\\d{6})$/) ?? [];\n    if (!craft) continue;\n    const pass = `${craft}_${start}`, kept = passes.get(pass) ?? new Map();\n    passes.set(pass, kept);\n    // The same tile appears again after reprocessing. Keep the version that was made last.\n    if (!kept.has(tile) || kept.get(tile).made < made) kept.set(tile, { made, areaId: area.id, passId: pass, itemId: f.id, sensedAt: `${f.properties.datetime.slice(0, 19)}Z`, sceneCloudPct: f.properties['eo:cloud_cover'] });\n  }\n  for (const [pass, kept] of passes) {\n    const list = [...kept.values()].map(({ made, ...t }) => t).sort((a, b) => (a.itemId < b.itemId ? -1 : 1));\n    const before = last.get(`${area.id}/${pass}`);\n    if (before && before.tiles === list.map((t) => t.itemId).join(' ')) continue;\n    tiles.push(...list);\n    if (before) history.push({ areaId: area.id, passId: pass, tiles: before.tiles, status: before.status });\n  }\n});\nreturn [{ json: { tiles, history, incomplete } }];"
+      }
+    },
+    {
+      "id": "46468e5c-20d0-5913-ab2d-eaf44ab22af0",
+      "name": "Tiles to measure?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "314de9bd-3c25-5f29-9a97-21a2b94637f4",
+              "leftValue": "={{ $json.tiles.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "53f6557a-1305-5400-9fa8-9c7d3605768d",
+      "name": "One item per tile",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "tiles",
+        "options": {}
+      }
+    },
+    {
+      "id": "5e9111c7-c259-5bc5-b68a-363ca05ae6ec",
+      "name": "Count pixel classes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://planetarycomputer.microsoft.com/api/data/v1/item/statistics",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "collection",
+              "value": "sentinel-2-l2a"
+            },
+            {
+              "name": "item",
+              "value": "={{ $json.itemId }}"
+            },
+            {
+              "name": "assets",
+              "value": "SCL"
+            },
+            {
+              "name": "asset_as_band",
+              "value": "true"
+            },
+            {
+              "name": "categorical",
+              "value": "true"
+            },
+            {
+              "name": "max_size",
+              "value": "1024"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify([$('Plan searches').first().json.areas.find((a) => a.id === $json.areaId)].map((a) => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[[a.west, a.south], [a.east, a.south], [a.east, a.north], [a.west, a.north], [a.west, a.south]]] } }))[0]) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Sen2Cor scene classes inside the area only",
+      "notesInFlow": true
+    },
+    {
+      "id": "c945534d-f544-51eb-a543-127bee1ba9bd",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Plan searches').first().json, picked = $('Pick new tiles').first().json, s = $('Settings').first().json;\nconst log = $('Read pass log').all().map((i) => i.json).filter((r) => r.area);\nconst measured = picked.tiles.length ? $('Count pixel classes').all().map((i) => i.json) : [];\nconst latest = (rows, field) => rows.map((r) => r[field]).sort().at(-1) ?? null;\nreturn [{ json: {\n  now: plan.now,\n  areas: plan.areas.map((a) => ({ ...a,\n    lastUsable: latest(log.filter((r) => r.area === a.id && ['ready', 'approved'].includes(r.status)), 'sensedAt'),\n    lastReminder: latest(log.filter((r) => r.area === a.id && r.status === 'overdue'), 'loggedAt') })),\n  tiles: picked.tiles.map((t, i) => {\n    const c = measured[i].properties.statistics.SCL;\n    const [counts, codes] = c.histogram;\n    return { ...t, totalPixels: c.valid_pixels + c.masked_pixels, classes: codes.map((code, j) => ({ code, pixels: counts[j] })) };\n  }),\n  history: picked.history, problems: [...plan.rejected, ...picked.incomplete],\n  settings: { reviewMarginPct: s.reviewMarginPct, maxUnclassifiedPct: s.maxUnclassifiedPct, reviewSkipDays: s.reviewSkipDays, remindDays: s.remindDays },\n} }];"
+      }
+    },
+    {
+      "id": "9f9e7f81-ed11-5b50-9b1a-b42ced183812",
+      "name": "Judge passes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst sum = (list, f) => list.reduce((s, x) => s + f(x), 0);\nconst daysBetween = (a, b) => (Date.parse(a) - Date.parse(b)) / 86400000;\nconst CLOUD = [3, 8, 9, 10]; // cloud shadow, medium cloud, high cloud, cirrus\nconst UNSEEN = [0, 1]; // no data, defective\nconst RELEASED = ['ready', 'approved'];\n// The item id without the time it was made: the same tile and moment, whatever the processing version.\nconst place = (itemId) => itemId.slice(0, itemId.lastIndexOf('_'));\n\nfunction measure(tile) {\n  const count = (test) => sum(tile.classes.filter((c) => test(c.code)), (c) => c.pixels);\n  return { ...tile, seen: count((c) => !UNSEEN.includes(c)), cloud: count((c) => CLOUD.includes(c)), unclassified: count((c) => c === 7) };\n}\n\n// One tile is preferred. Neighbouring tiles overlap, so their summed coverage is an upper limit.\nfunction choose(tiles, minCoveragePct) {\n  const coverage = (t) => (t.totalPixels > 0 ? (t.seen / t.totalPixels) * 100 : 0);\n  const byCoverage = [...tiles].sort((a, b) => coverage(b) - coverage(a) || a.cloud - b.cloud || (a.itemId < b.itemId ? -1 : 1));\n  const used = round(coverage(byCoverage[0])) >= minCoveragePct ? [byCoverage[0]] : byCoverage.filter((t) => t.seen > 0);\n  const seen = sum(used, (t) => t.seen);\n  const share = (key) => (seen > 0 ? round((sum(used, (t) => t[key]) / seen) * 100) : null);\n  return { used, coveragePct: round(Math.min(100, sum(used, coverage))), cloudPct: share('cloud'), unclassifiedPct: share('unclassified') };\n}\n\nfunction judge(area, tiles, before, settings) {\n  const m = choose(tiles.map(measure), area.minCoveragePct);\n  const { maxCloudPct, minCoveragePct } = area;\n  let status = 'ready', note = '';\n  if (m.coveragePct < minCoveragePct) [status, note] = ['partial', `covers ${m.coveragePct}% of the area, ${minCoveragePct}% is needed`];\n  else if (m.cloudPct > maxCloudPct + settings.reviewMarginPct) [status, note] = ['cloudy', `cloud or shadow over ${m.cloudPct}% of the area`];\n  else if (m.cloudPct > maxCloudPct) [status, note] = ['review', `cloud or shadow over ${m.cloudPct}% of the area, the limit is ${maxCloudPct}%`];\n  else if (m.unclassifiedPct > settings.maxUnclassifiedPct) [status, note] = ['review', `${m.unclassifiedPct}% of the area is unclassified, which often hides thin cloud`];\n\n  let replaces = false;\n  if (before) {\n    const old = before.tiles.split(' ');\n    const remade = m.used.some((t) => old.some((o) => o !== t.itemId && place(o) === place(t.itemId)));\n    const settled = RELEASED.includes(before.status) || (before.status === 'declined' && status === 'review');\n    if (settled && !remade) return { ...m, status: before.status, settled: true, replaces, note: 'a neighbouring tile arrived, nothing changes' };\n    if (RELEASED.includes(before.status)) {\n      replaces = true;\n      if (status === 'ready') note = 'replaces an earlier version of the same pass';\n      else [status, note] = ['review', `a released pass was reprocessed and no longer passes: ${note}`];\n    }\n  }\n  return { ...m, status, settled: false, replaces, note };\n}\n\nmodule.exports = function run({ now, areas, tiles, history, problems, settings }) {\n  const ready = [], review = [], overdue = [], rows = [];\n  for (const area of areas) {\n    const mine = tiles.filter((t) => t.areaId === area.id);\n    const passes = [...new Set(mine.map((t) => t.passId))].map((passId) => {\n      const own = mine.filter((t) => t.passId === passId);\n      const before = history.find((h) => h.areaId === area.id && h.passId === passId);\n      return { passId, sensedAt: own[0].sensedAt, tiles: own, ...judge(area, own, before, settings) };\n    }).sort((a, b) => (a.sensedAt < b.sensedAt ? -1 : 1));\n\n    const usable = passes.filter((p) => p.status === 'ready').map((p) => p.sensedAt);\n    if (area.lastUsable) usable.push(area.lastUsable);\n    for (const p of passes) {\n      // A clear image from nearly the same day makes the question pointless.\n      const near = p.status === 'review' && !p.replaces ? usable.filter((u) => Math.abs(daysBetween(u, p.sensedAt)) <= settings.reviewSkipDays).sort().at(-1) : null;\n      if (near) [p.status, p.note] = ['skipped', `${p.note}; the clear pass of ${near.slice(0, 10)} is close enough`];\n      rows.push({ area: area.id, pass: p.passId, sensedAt: p.sensedAt, tiles: p.tiles.map((t) => t.itemId).join(' '), status: p.status, cloudPct: p.cloudPct, coveragePct: p.coveragePct, note: p.note });\n      if (p.settled || !['ready', 'review'].includes(p.status)) continue;\n      const items = p.used.map((t) => t.itemId).sort();\n      const scene = round(Math.min(...p.used.map((t) => t.sceneCloudPct)));\n      const text = `${area.name}: Sentinel-2 pass of ${p.sensedAt.slice(0, 16).replace('T', ' ')} UTC has ${p.cloudPct}% cloud over the area (${scene}% over the whole scene) and covers ${p.coveragePct}% of it${items.length > 1 ? `, as a mosaic of ${items.length} tiles` : ''}.${p.status === 'ready' && p.note ? ` It ${p.note}.` : ''}`;\n      (p.status === 'ready' ? ready : review).push({ channel: area.channel, note: p.note, text, job: {\n        key: `${area.id}/${items.join('+')}`, area: area.id, bbox: [area.west, area.south, area.east, area.north], sensedAt: p.sensedAt, cloudPct: p.cloudPct, coveragePct: p.coveragePct, replaces: p.replaces,\n        items: items.map((id) => `https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-2-l2a/items/${id}`) } });\n    }\n\n    if (passes.some((p) => p.status === 'review')) continue; // the answer may close the gap\n    const since = usable.sort().at(-1) ?? `${area.watchFrom}T00:00:00Z`;\n    const gapDays = Math.floor(daysBetween(now, since));\n    const reminded = area.lastReminder && daysBetween(now, area.lastReminder) < settings.remindDays;\n    if (gapDays > area.maxGapDays && !reminded) {\n      const until = `${now.slice(0, 19)}Z`;\n      overdue.push({ channel: area.channel, bbox: [area.west, area.south, area.east, area.north], since, until, gapDays, text: `:hourglass: ${area.name} has had no usable optical image for ${gapDays} days (limit ${area.maxGapDays}).` });\n      rows.push({ area: area.id, pass: '', sensedAt: '', tiles: '', status: 'overdue', cloudPct: null, coveragePct: null, note: `no usable image for ${gapDays} days` });\n    }\n  }\n  const list = review.map((r) => `- ${r.text} Doubt: ${r.note}. ${r.job.items.join(' ')}`).join('\\n');\n  return { ready, review, overdue, rows,\n    reviewText: review.length ? `${review.length} satellite pass(es) need a look before use:\\n${list}\\n\\nUse all of them?` : '',\n    problemText: problems.length ? `:warning: Satellite watch: ${problems.map((p) => `${p.id}: ${p.problem}`).join('; ')}` : '' };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "4aa395a5-7e17-571f-8742-704bcffcac6f",
+      "name": "One item per clear pass",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "ready",
+        "options": {}
+      }
+    },
+    {
+      "id": "ea74f2e4-b1e6-5739-aa57-324f80f5c35e",
+      "name": "Start processing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.processingUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.job) }}",
+        "options": {}
+      },
+      "notes": "The key lets your job runner ignore a repeat",
+      "notesInFlow": true
+    },
+    {
+      "id": "96d0f8a2-8cb9-57ff-8ce9-29e816ec399d",
+      "name": "Tell area owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('One item per clear pass').item.json.channel }}"
+        },
+        "text": "={{ $('One item per clear pass').item.json.text }}"
+      }
+    },
+    {
+      "id": "faa822c2-549b-517d-9e3d-f1b2f604eaf4",
+      "name": "Doubtful passes?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3a4ed3a6-9244-5bb9-8d79-dea3c563a885",
+              "leftValue": "={{ $json.review.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e0757f56-69e5-5e31-b723-ec9b80430528",
+      "name": "Ask analyst",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.defaultChannel }}"
+        },
+        "message": "={{ $json.reviewText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "e03434e6-1c44-50e7-bf3a-0712604e3fc8",
+      "name": "Use them?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ba49e11b-c0a6-5d05-8958-0551d41e6db9",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b25d4b93-cdc3-5f78-9956-d2da41f99659",
+      "name": "List approved passes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge passes').first().json.review.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "85e8e389-02ac-5bbe-8a38-f0041e08a755",
+      "name": "Start approved passes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.processingUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.job) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "8bae2305-5417-5f17-a253-146f86c823f5",
+      "name": "Announce approved pass",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('List approved passes').item.json.channel }}"
+        },
+        "text": "={{ $('List approved passes').item.json.text }} An analyst approved it."
+      }
+    },
+    {
+      "id": "964c614a-832b-504f-b864-deab58fdc662",
+      "name": "One item per overdue area",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "overdue",
+        "options": {}
+      }
+    },
+    {
+      "id": "61bdc690-375e-579a-a10d-5279bb3c285d",
+      "name": "Find radar passes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://planetarycomputer.microsoft.com/api/stac/v1/search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ collections: ['sentinel-1-grd'], bbox: $json.bbox, datetime: $json.since + '/' + $json.until, limit: 1, sortby: [{ field: 'datetime', direction: 'desc' }] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Sentinel-1 sees through cloud",
+      "notesInFlow": true
+    },
+    {
+      "id": "72f45508-5502-567a-a5e1-e3e856b15a30",
+      "name": "Write gap notice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const areas = $('One item per overdue area').all();\nreturn $input.all().map(({ json }, i) => {\n  const a = areas[i].json, radar = json.features[0];\n  const offer = radar ? `The newest radar pass is ${radar.id}, from ${radar.properties.datetime.slice(0, 10)}.` : 'No radar pass was found for this period either.';\n  return { json: { channel: a.channel, text: `${a.text} ${offer}` } };\n});"
+      }
+    },
+    {
+      "id": "a0386f2d-6513-5a92-a583-9a54426654d2",
+      "name": "Warn about gap",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6780,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "cdad46d4-9f8f-5dfb-871a-54fafa77bf0d",
+      "name": "Input problems?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f586ebb7-d1e1-5420-8505-efb2a7cbf163",
+              "leftValue": "={{ $json.problemText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "456ab668-389d-5383-8ce3-292832a300bf",
+      "name": "Report input problems",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7320,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.defaultChannel }}"
+        },
+        "text": "={{ $json.problemText }}"
+      }
+    },
+    {
+      "id": "5a633fdd-9767-51c2-91b3-c63d00276b92",
+      "name": "Wait for all outcomes",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        7560,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 7
+      }
+    },
+    {
+      "id": "d34a4811-c8cd-5669-b905-56511f45955b",
+      "name": "Rows to log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const out = $('Judge passes').first().json;\nconst approved = out.review.length > 0 && $('Ask analyst').first().json.data?.approved === true;\nreturn out.rows.map((r) => ({ json: { loggedAt: $('Build input').first().json.now, ...r, status: r.status !== 'review' ? r.status : approved ? 'approved' : 'declined' } }));"
+      }
+    },
+    {
+      "id": "cbd9e572-5545-59c9-9557-1cdc7742aeb1",
+      "name": "Append pass log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        8040,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Passes"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Written last, so a failed run is judged again",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Every six hours": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read watch areas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read watch areas": {
+      "main": [
+        [
+          {
+            "node": "Read pass log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read pass log": {
+      "main": [
+        [
+          {
+            "node": "Plan searches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan searches": {
+      "main": [
+        [
+          {
+            "node": "Any valid area?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any valid area?": {
+      "main": [
+        [
+          {
+            "node": "One item per area",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report empty area table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per area": {
+      "main": [
+        [
+          {
+            "node": "Search scenes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search scenes": {
+      "main": [
+        [
+          {
+            "node": "Pick new tiles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick new tiles": {
+      "main": [
+        [
+          {
+            "node": "Tiles to measure?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tiles to measure?": {
+      "main": [
+        [
+          {
+            "node": "One item per tile",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per tile": {
+      "main": [
+        [
+          {
+            "node": "Count pixel classes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count pixel classes": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge passes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge passes": {
+      "main": [
+        [
+          {
+            "node": "One item per clear pass",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Doubtful passes?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per overdue area",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Input problems?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per clear pass": {
+      "main": [
+        [
+          {
+            "node": "Start processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start processing": {
+      "main": [
+        [
+          {
+            "node": "Tell area owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Doubtful passes?": {
+      "main": [
+        [
+          {
+            "node": "Ask analyst",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait for all outcomes",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Ask analyst": {
+      "main": [
+        [
+          {
+            "node": "Use them?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use them?": {
+      "main": [
+        [
+          {
+            "node": "List approved passes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait for all outcomes",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "List approved passes": {
+      "main": [
+        [
+          {
+            "node": "Start approved passes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start approved passes": {
+      "main": [
+        [
+          {
+            "node": "Announce approved pass",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per overdue area": {
+      "main": [
+        [
+          {
+            "node": "Find radar passes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find radar passes": {
+      "main": [
+        [
+          {
+            "node": "Write gap notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write gap notice": {
+      "main": [
+        [
+          {
+            "node": "Warn about gap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input problems?": {
+      "main": [
+        [
+          {
+            "node": "Report input problems",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait for all outcomes",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Tell area owner": {
+      "main": [
+        [
+          {
+            "node": "Wait for all outcomes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Announce approved pass": {
+      "main": [
+        [
+          {
+            "node": "Wait for all outcomes",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Warn about gap": {
+      "main": [
+        [
+          {
+            "node": "Wait for all outcomes",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Report input problems": {
+      "main": [
+        [
+          {
+            "node": "Wait for all outcomes",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Wait for all outcomes": {
+      "main": [
+        [
+          {
+            "node": "Rows to log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows to log": {
+      "main": [
+        [
+          {
+            "node": "Append pass log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every six hours": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read watch areas": [
+      {
+        "json": {
+          "id": "naivasha",
+          "name": "Lake Naivasha",
+          "west": 36.32,
+          "south": -0.8,
+          "east": 36.42,
+          "north": -0.7,
+          "maxCloudPct": 10,
+          "minCoveragePct": 95,
+          "maxGapDays": 15,
+          "watchFrom": "2026-09-01",
+          "channel": "#naivasha"
+        }
+      },
+      {
+        "json": {
+          "id": "kajiado",
+          "name": "Kajiado rangeland",
+          "west": 36.55,
+          "south": -1.9,
+          "east": 36.85,
+          "north": -1.8,
+          "maxCloudPct": 10,
+          "minCoveragePct": 95,
+          "maxGapDays": 15,
+          "watchFrom": "2026-09-01",
+          "channel": ""
+        }
+      },
+      {
+        "json": {
+          "id": "nyando",
+          "name": "Nyando basin",
+          "west": 34.9,
+          "south": -0.3,
+          "east": 35.1,
+          "north": -0.1,
+          "maxCloudPct": 10,
+          "minCoveragePct": 80,
+          "maxGapDays": 15,
+          "watchFrom": "2026-09-01",
+          "channel": "#nyando"
+        }
+      },
+      {
+        "json": {
+          "id": "mara",
+          "name": "Upper Mara",
+          "west": 35.2,
+          "south": -1.0,
+          "east": "",
+          "north": -0.8,
+          "maxCloudPct": 10,
+          "minCoveragePct": 95,
+          "maxGapDays": 15,
+          "watchFrom": "2026-09-01",
+          "channel": ""
+        }
+      }
+    ],
+    "Read pass log": [
+      {
+        "json": {
+          "loggedAt": "2026-09-29T18:00:00.000Z",
+          "area": "nyando",
+          "pass": "S2B_20260929T073739",
+          "sensedAt": "2026-09-29T07:37:39Z",
+          "tiles": "S2B_MSIL2A_20260929T073739_R092_T36MXE_20260929T114112",
+          "status": "ready",
+          "cloudPct": 3.2,
+          "coveragePct": 100,
+          "note": ""
+        }
+      },
+      {
+        "json": {
+          "loggedAt": "2026-10-11T18:00:00.000Z",
+          "area": "naivasha",
+          "pass": "S2A_20261011T074021",
+          "sensedAt": "2026-10-11T07:40:21Z",
+          "tiles": "S2A_MSIL2A_20261011T074021_R092_T36MZE_20261011T130149 S2A_MSIL2A_20261011T074021_R092_T37MBV_20261011T130149",
+          "status": "cloudy",
+          "cloudPct": 41.7,
+          "coveragePct": 100,
+          "note": "cloud or shadow over 41.7% of the area"
+        }
+      }
+    ],
+    "Report empty area table": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Search scenes": [
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "id": "S2C_MSIL2A_20261019T073931_R092_T37MBV_20261019T111808",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-19T07:39:31.025000Z",
+                "platform": "Sentinel-2C",
+                "s2:mgrs_tile": "37MBV",
+                "eo:cloud_cover": 18.621437
+              }
+            },
+            {
+              "id": "S2C_MSIL2A_20261019T073931_R092_T36MZE_20261019T111808",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-19T07:39:31.025000Z",
+                "platform": "Sentinel-2C",
+                "s2:mgrs_tile": "36MZE",
+                "eo:cloud_cover": 14.524099
+              }
+            },
+            {
+              "id": "S2A_MSIL2A_20261011T074021_R092_T37MBV_20261011T130149",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-11T07:40:21.024000Z",
+                "platform": "Sentinel-2A",
+                "s2:mgrs_tile": "37MBV",
+                "eo:cloud_cover": 51.667148
+              }
+            },
+            {
+              "id": "S2A_MSIL2A_20261011T074021_R092_T36MZE_20261011T130149",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-11T07:40:21.024000Z",
+                "platform": "Sentinel-2A",
+                "s2:mgrs_tile": "36MZE",
+                "eo:cloud_cover": 33.915761
+              }
+            }
+          ],
+          "links": [
+            {
+              "rel": "root",
+              "type": "application/json",
+              "href": "https://planetarycomputer.microsoft.com/api/stac/v1/"
+            }
+          ],
+          "numberReturned": 4
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "id": "S2B_MSIL2A_20261014T073849_R092_T37MBU_20261015T021512",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-14T07:38:49.024000Z",
+                "platform": "Sentinel-2B",
+                "s2:mgrs_tile": "37MBU",
+                "eo:cloud_cover": 4.2
+              }
+            },
+            {
+              "id": "S2B_MSIL2A_20261014T073849_R092_T37MBU_20261014T113350",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-14T07:38:49.024000Z",
+                "platform": "Sentinel-2B",
+                "s2:mgrs_tile": "37MBU",
+                "eo:cloud_cover": 4.6
+              }
+            },
+            {
+              "id": "S2B_MSIL2A_20261014T073849_R092_T36MZD_20261014T113350",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-14T07:38:49.024000Z",
+                "platform": "Sentinel-2B",
+                "s2:mgrs_tile": "36MZD",
+                "eo:cloud_cover": 2.9
+              }
+            }
+          ],
+          "links": [
+            {
+              "rel": "root",
+              "type": "application/json",
+              "href": "https://planetarycomputer.microsoft.com/api/stac/v1/"
+            }
+          ],
+          "numberReturned": 3
+        }
+      },
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "id": "S2C_MSIL2A_20261019T073931_R092_T36MXE_20261019T111808",
+              "type": "Feature",
+              "collection": "sentinel-2-l2a",
+              "properties": {
+                "datetime": "2026-10-19T07:39:31.025000Z",
+                "platform": "Sentinel-2C",
+                "s2:mgrs_tile": "36MXE",
+                "eo:cloud_cover": 38.4
+              }
+            }
+          ],
+          "links": [
+            {
+              "rel": "root",
+              "type": "application/json",
+              "href": "https://planetarycomputer.microsoft.com/api/stac/v1/"
+            }
+          ],
+          "numberReturned": 1
+        }
+      }
+    ],
+    "Count pixel classes": [
+      {
+        "json": {
+          "type": "Feature",
+          "properties": {
+            "statistics": {
+              "SCL": {
+                "count": 100000,
+                "valid_percent": 100.0,
+                "masked_pixels": 0,
+                "valid_pixels": 100000,
+                "histogram": [
+                  [
+                    1000,
+                    20000,
+                    20000,
+                    56000,
+                    2000,
+                    1000
+                  ],
+                  [
+                    2,
+                    4,
+                    5,
+                    6,
+                    7,
+                    9
+                  ]
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "type": "Feature",
+          "properties": {
+            "statistics": {
+              "SCL": {
+                "count": 90000,
+                "valid_percent": 90.0,
+                "masked_pixels": 10000,
+                "valid_pixels": 90000,
+                "histogram": [
+                  [
+                    18000,
+                    18000,
+                    52000,
+                    2000
+                  ],
+                  [
+                    4,
+                    5,
+                    6,
+                    9
+                  ]
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "type": "Feature",
+          "properties": {
+            "statistics": {
+              "SCL": {
+                "count": 80000,
+                "valid_percent": 40.0,
+                "masked_pixels": 120000,
+                "valid_pixels": 80000,
+                "histogram": [
+                  [
+                    40000,
+                    40000
+                  ],
+                  [
+                    4,
+                    5
+                  ]
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "type": "Feature",
+          "properties": {
+            "statistics": {
+              "SCL": {
+                "count": 200000,
+                "valid_percent": 100.0,
+                "masked_pixels": 0,
+                "valid_pixels": 200000,
+                "histogram": [
+                  [
+                    6000,
+                    80000,
+                    80000,
+                    4000,
+                    20000,
+                    10000
+                  ],
+                  [
+                    3,
+                    4,
+                    5,
+                    7,
+                    8,
+                    9
+                  ]
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "type": "Feature",
+          "properties": {
+            "statistics": {
+              "SCL": {
+                "count": 100000,
+                "valid_percent": 100.0,
+                "masked_pixels": 0,
+                "valid_pixels": 100000,
+                "histogram": [
+                  [
+                    10000,
+                    30000,
+                    60000
+                  ],
+                  [
+                    0,
+                    4,
+                    9
+                  ]
+                ]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Start processing": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell area owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask analyst": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Start approved passes": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Announce approved pass": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Find radar passes": [
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "id": "S1C_IW_GRDH_1SDV_20261015T031916_20261015T031941_009875_013F21",
+              "type": "Feature",
+              "properties": {
+                "datetime": "2026-10-15T03:19:28.890215Z",
+                "platform": "sentinel-1c",
+                "sat:orbit_state": "descending"
+              }
+            }
+          ],
+          "numberReturned": 1
+        }
+      }
+    ],
+    "Warn about gap": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report input problems": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Append pass log": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

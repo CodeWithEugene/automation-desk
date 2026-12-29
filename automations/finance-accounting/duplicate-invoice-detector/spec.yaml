@@ -1,0 +1,68 @@
+title: Duplicate supplier bill detector for Xero
+summary: Compares open and recently paid bills with a year of history before each payment run, warns inside Xero, asks before it voids a copy, and prepares the letter when money has already left twice.
+effort: L
+tags: [accounts-payable, duplicates, xero, bills, controls]
+problem: >
+  Suppliers send the same invoice twice, as a paper copy and as a PDF, or again as a reminder. Accounting software warns only when the number and the supplier match exactly. It misses 1041 and
+  INV-01041, a swapped digit, or a supplier who exists twice under slightly different names. The second payment is often found months later, when it is harder to get back.
+  Simple checks for equal amounts are no answer either. They flag the rent every month until nobody reads the list.
+who: [Accounts payable teams, Bookkeepers, Finance managers who release payment runs]
+bottlenecks:
+  - {before: "INV-01041 and 1041 count as two bills", after: "Numbers are compared after prefixes, zeros, copy marks and look-alike letters are removed"}
+  - {before: A supplier with two records hides the copy, after: "Records with the same tax number, bank account or name are treated as one supplier"}
+  - {before: Rent and subscriptions fill the list, after: Regular series and repeating bills are recognised and left out}
+  - {before: A paid duplicate is found at the year end, after: "Bills paid in the last 7 days are checked too, and the request for a credit is ready to send"}
+trigger: {type: schedule, detail: "06:00 on weekdays, before payments are prepared."}
+inputs:
+  - {name: bills, type: "array of {id, number, contactId, supplier, supplierEmail, group, date, total, currency, status, repeating, updated}", source: Xero invoices, required: true, notes: "Open bills, bills paid lately and a year of paid bills. group joins double supplier records"}
+  - {name: suspects, type: array of ids, source: Xero invoices, required: true, notes: Open bills and bills that changed to paid in the last 7 days}
+  - {name: credits, type: "array of {group, date, total, currency}", source: Xero credit notes, required: true}
+  - {name: reviewed, type: "array of {pair, verdict}", source: Findings tab, required: true}
+  - {name: settings, type: "{sameDays, changeDays}", source: Settings, required: true}
+outputs:
+  - {name: findings, type: "array of {pair, tier, action, text}", destination: Findings tab}
+  - {name: "voids, askText", type: "array, text", destination: Slack question and Xero, notes: Unpaid copies with the same number and amount}
+  - {name: notes, type: "array of {billId, text}", destination: Bill history in Xero}
+  - {name: recoveries, type: "array of {pair, subject, text}", destination: Email to accounts payable, notes: Contains the letter for the supplier}
+  - {name: reviewText, type: text, destination: Slack}
+steps:
+  - {name: Before the payment run, kind: trigger, detail: Starts at 06:00 on weekdays., make: Scheduler, zapier: Schedule}
+  - {name: Read bills and suppliers, kind: fetch, detail: "Reads open bills, bills paid lately and all supplier records.", make: Xero, zapier: Webhooks by Zapier}
+  - {name: Group supplier records, kind: logic, detail: "Joins records with the same tax number, bank account or name.", make: HTTP to serve.py, zapier: Code by Zapier}
+  - {name: Read paid history, kind: fetch, detail: "A year of paid bills for these suppliers, 40 suppliers in each request, and their credit notes.", make: "Iterator, Xero", zapier: "Looping, Webhooks"}
+  - {name: Compare bills, kind: logic, detail: "Compares numbers, amounts and dates and finds the strongest match for each bill.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Write note in Xero, kind: action, detail: Adds a warning to the history of the bill., make: Xero, zapier: Webhooks by Zapier}
+  - {name: Post review list, kind: action, detail: Shows the uncertain pairs with the reasons., make: Slack, zapier: Slack}
+  - {name: Ask to void, kind: human, detail: One question for all unpaid copies that are certain., make: Slack, zapier: Slack}
+  - {name: Void duplicate, kind: action, detail: "Reads the bills again, then voids approved bills and deletes drafts.", make: Xero, zapier: Webhooks by Zapier}
+  - {name: Record findings, kind: store, detail: "Keeps each pair and its verdict, so that it is not reported again.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Certain: the same number after tidying and the same amount. Unpaid copies go to the question, paid ones to the letter."
+  - "Likely: the same amount and a number with one slip (two neighbours swapped, or one character more). Or the same number and two swapped digits in the amount. Or the same amount within 10 days when a number is missing."
+  - "Possible: the same amount within 10 days under another number, or the same number within 90 days with another amount."
+  - "Numbers that differ in one digit are not a slip, because 1041 and 1042 are normal neighbours."
+  - "Three or more bills of the same amount, at least 6 days apart, are a series. They count only when the number is the same too, and then only as possible."
+  - "A number that appears on three or more bills is a customer number and proves nothing when the amounts differ."
+  - "Two bills from repeating templates are never compared with each other."
+  - "A supplier credit note for the same amount, dated on or after the first bill, lowers any match to possible."
+  - "The paid bill counts as the original. The unpaid one is the copy, whatever their dates."
+failure_modes:
+  - {what: Two real deliveries look the same, handling: "Nothing is voided without a yes. Write kept in the Findings tab and the pair does not return"}
+  - {what: Somebody pays the bill while the question is open, handling: The bills are read again and changed ones are not touched}
+  - {what: More than 1000 rows in one answer from Xero, handling: The run stops with an error instead of checking only a part}
+  - {what: Suppliers share a bank account through a factoring company, handling: "They are compared as one supplier. The reasons in the message show both names"}
+  - {what: Nobody answers, handling: "After 20 hours it counts as no. The warning stays in the bill history and the question returns"}
+idempotency: "Each pair of bills has one key. Notes, reports and letters are written once for each pair. Only the question about unpaid copies returns until somebody decides."
+security: "Give the Xero connection access to transactions and contacts only. Bank details are compared in memory and never written to Slack, the sheet or a log. Voiding needs a yes in Slack, so keep the channel to people who may decide that. The letter goes to your own team, never straight to the supplier."
+limits: "It compares header data, not line items or PDF files. A duplicate that is split over two bills, or posted in another currency, is not found. A note in the history does not block a payment in Xero. Voiding fails in Xero when the period is locked. History goes back one year."
+metrics: [Value of copies voided before payment, Money returned by suppliers, Share of reported pairs that were real duplicates]
+setup:
+  - "Create a Google Sheet. Findings: pair, verdict, on, supplier, detail. Runs: on, checked, toVoid, paidTwice, newFindings."
+  - "Connect Xero with access to transactions and contacts, and connect Google Sheets, Slack and Gmail."
+  - "Set the channel, the address of your payables team and the tenant id."
+  - "The first run may report many old pairs. Answer no to the question until you have gone through the list."
+  - "Write kept in the verdict column for pairs that are fine."
+sources:
+  - {title: "Corpay: duplicate payment detection", url: "https://www.corpay.com/resources/blog/duplicate-payment-detection", note: "Drifting references, double vendor records, checks against closed bills, and why recovery gets harder with time"}
+  - {title: "Docsumo: duplicate invoice detection", url: "https://www.docsumo.com/blog/duplicate-invoice-detection", note: "Near matches, resent invoices and replacements"}
+  - {title: "Xero OpenAPI description", url: "https://raw.githubusercontent.com/XeroAPI/Xero-OpenAPI/master/xero_accounting.yaml", note: "Filters for invoices, contact fields, history records and status values"}

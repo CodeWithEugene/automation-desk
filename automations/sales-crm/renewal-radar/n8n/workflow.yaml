@@ -1,0 +1,223 @@
+nodes:
+  - name: Every morning
+    section: 1. Find contracts
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 6}]}}
+  - name: Settings
+    type: set
+    json:
+      channel: "#renewals"
+      managerChannel: "#cs-leadership"
+      sponsorOwnerId: "900"
+      renewalPipeline: renewals
+      renewalStage: renewal_open
+      horizonDays: 270
+      rules: {milestones: [90, 60, 30, 14, 7], earlyMilestones: [180, 120], defaultNoticeDays: 60, highRisk: 5, mediumRisk: 2, usageDropPct: 30, lowSeatPct: 50, overdueDays: 30, renewedWithinDays: 180, repeatDays: 7, sponsorDays: 60, summaryWeekday: 1, currency: USD}
+  - name: Find contracts
+    type: httpRequest
+    note: From 60 days ago, so lapsed contracts are seen too
+    retry: true
+    params: &search
+      method: POST
+      url: https://api.hubapi.com/crm/objects/2026-09/companies/search
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'contract_end_date', operator: 'BETWEEN', value: String(Date.parse(new Date().toISOString().slice(0, 10)) - 60 * 864e5), highValue: String(Date.parse(new Date().toISOString().slice(0, 10)) + $json.horizonDays * 864e5) }] }], sorts: [{ propertyName: 'contract_end_date', direction: 'ASCENDING' }], properties: ['name', 'hubspot_owner_id', 'contract_end_date', 'notice_days', 'auto_renews', 'contract_value', 'contract_seats', 'stripe_customer_id'], limit: 200 }) }}"
+  - name: Contract list
+    type: code
+    code: |
+      const page = $input.first().json;
+      if (page.paging?.next) throw new Error('More than 200 contracts in the window: shorten horizonDays or add paging');
+      const accounts = page.results.map(({ id, properties: p }) => ({ id, ...p }));
+      return [{ json: { now: new Date().toISOString(), accounts, ids: accounts.map((a) => a.id), billed: accounts.filter((a) => a.stripe_customer_id).map((a) => ({ customer: a.stripe_customer_id })) } }];
+
+  - name: Read product usage
+    section: 2. Look up the evidence
+    type: postgres
+    always: true
+    note: People active in the last 28 days and the 28 before
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT company_id AS "companyId",
+          count(DISTINCT user_id) FILTER (WHERE occurred_at >= $2::timestamptz - interval '28 days')::int AS "now",
+          count(DISTINCT user_id) FILTER (WHERE occurred_at < $2::timestamptz - interval '28 days' AND occurred_at >= $2::timestamptz - interval '56 days')::int AS "before"
+        FROM product_events
+        WHERE company_id IN (SELECT jsonb_array_elements_text($1::jsonb)) AND occurred_at >= $2::timestamptz - interval '400 days' AND occurred_at < $2::timestamptz
+        GROUP BY company_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.ids), $json.now] }}"}
+  - name: Read alert history
+    type: postgres
+    after: Contract list
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT company_id AS "companyId", to_char(end_date, 'YYYY-MM-DD') AS "endDate", milestone, level, to_char(alerted_on, 'YYYY-MM-DD') AS "alertedOn", sponsor
+        FROM renewal_alerts WHERE company_id IN (SELECT jsonb_array_elements_text($1::jsonb))
+      options: {queryReplacement: "={{ [JSON.stringify($json.ids)] }}"}
+  - name: List owners
+    type: httpRequest
+    after: Contract list
+    note: Shows who has left
+    params: {url: "https://api.hubapi.com/crm/owners/2026-09?limit=500", authentication: predefinedCredentialType, nodeCredentialType: hubspotAppToken}
+  - name: One item per account
+    type: splitOut
+    after: Contract list
+    params: {fieldToSplitOut: accounts, options: {}}
+  - name: Find open tickets
+    type: httpRequest
+    retry: true
+    params:
+      <<: *search
+      url: https://api.hubapi.com/crm/objects/2026-09/tickets/search
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'associations.company', operator: 'EQ', value: $json.id }, { propertyName: 'closed_date', operator: 'NOT_HAS_PROPERTY' }] }], properties: ['hs_ticket_priority', 'createdate'], limit: 100 }) }}"
+      options: &slow {batching: {batch: {batchSize: 2, batchInterval: 1000}}}
+  - name: Find renewal deals
+    type: httpRequest
+    after: One item per account
+    retry: true
+    note: Search allows 5 calls a second
+    params:
+      <<: *search
+      url: https://api.hubapi.com/crm/objects/2026-09/deals/search
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'associations.company', operator: 'EQ', value: $json.id }, { propertyName: 'pipeline', operator: 'EQ', value: $('Settings').first().json.renewalPipeline }] }], properties: ['closedate', 'hs_is_closed_won', 'hs_is_closed_lost'], limit: 100 }) }}"
+      options: *slow
+  - name: One item per billed account
+    type: splitOut
+    after: Contract list
+    note: Without a customer ID Stripe would list everybody
+    params: {fieldToSplitOut: billed, options: {}}
+  - name: Fetch open invoices
+    type: httpRequest
+    params: {url: "=https://api.stripe.com/v1/invoices?customer={{ encodeURIComponent($json.customer) }}&status=open&limit=100", authentication: predefinedCredentialType, nodeCredentialType: stripeApi}
+  - name: Wait for evidence
+    type: merge
+    after: [Contract list, Read product usage, Read alert history, List owners, Find open tickets, Find renewal deals, Fetch open invoices]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      // A branch without accounts never runs, so its list is empty.
+      const all = (name) => { try { return $(name).all().map((i) => i.json); } catch { return []; } };
+      const { now, accounts, billed } = $('Contract list').first().json;
+      const number = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+      const [tickets, deals, usage, history, bills] = [all('Find open tickets'), all('Find renewal deals'), all('Read product usage'), all('Read alert history'), all('Fetch open invoices')];
+      return [{ json: {
+        now,
+        owners: $('List owners').first().json.results.map((o) => ({ id: o.id, name: [o.firstName, o.lastName].filter(Boolean).join(' ') || o.email })),
+        accounts: accounts.map((a, i) => {
+          const endDate = a.contract_end_date.slice(0, 10);
+          const seen = usage.find((u) => u.companyId === a.id);
+          const last = history.find((h) => h.companyId === a.id && h.endDate === endDate);
+          const won = deals[i].results.filter((d) => d.properties.hs_is_closed_won === 'true').map((d) => d.properties.closedate.slice(0, 10)).sort();
+          const bill = a.stripe_customer_id ? bills[billed.findIndex((b) => b.customer === a.stripe_customer_id)] : null;
+          return {
+            id: a.id, name: a.name || `Company ${a.id}`, ownerId: a.hubspot_owner_id || null, endDate, noticeDays: number(a.notice_days), autoRenews: a.auto_renews === 'true', value: number(a.contract_value), seats: number(a.contract_seats),
+            usage: seen ? { now: seen.now, before: seen.before } : null,
+            tickets: tickets[i].results.map((t) => ({ priority: t.properties.hs_ticket_priority || 'NONE', createdOn: t.properties.createdate.slice(0, 10) })),
+            // Stripe leaves due_date empty when it charges a card automatically.
+            unpaidSince: bill ? bill.data.map((v) => new Date((v.due_date ?? v.created) * 1000).toISOString().slice(0, 10)).sort() : [],
+            renewal: { open: deals[i].results.some((d) => d.properties.hs_is_closed_won !== 'true' && d.properties.hs_is_closed_lost !== 'true'), wonOn: won.at(-1) ?? null },
+            last: last ? { milestone: last.milestone, level: last.level, alertedOn: last.alertedOn, sponsor: last.sponsor ?? null } : null,
+          };
+        }),
+        rules: $('Settings').first().json.rules,
+      } }];
+
+  - {name: Judge every renewal, section: 3. Decide, type: logic}
+
+  - name: One item per missing deal
+    section: 4. Start the renewal
+    type: splitOut
+    params: {fieldToSplitOut: newDeals, options: {}}
+  - name: Create renewal deal
+    type: httpRequest
+    note: Puts the renewal in the forecast
+    params:
+      <<: *search
+      url: https://api.hubapi.com/crm/objects/2026-09/deals
+      jsonBody: "={{ JSON.stringify({ properties: { dealname: $json.name, pipeline: $('Settings').first().json.renewalPipeline, dealstage: $('Settings').first().json.renewalStage, closedate: $json.closeDate, ...($json.amount === null ? {} : { amount: $json.amount }), ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: [{ to: { id: $json.companyId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 341 }] }] }) }}"
+  - name: One item per task
+    type: splitOut
+    after: Judge every renewal
+    params: {fieldToSplitOut: tasks, options: {}}
+  - name: Create owner task
+    type: httpRequest
+    params: &task
+      <<: *search
+      url: https://api.hubapi.com/crm/objects/2026-09/tasks
+      jsonBody: "={{ JSON.stringify({ properties: { hs_timestamp: $json.dueAt, hs_task_subject: $json.subject, hs_task_body: $json.body, hs_task_priority: $json.priority, hs_task_status: 'NOT_STARTED', ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: [{ to: { id: $json.companyId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 192 }] }] }) }}"
+  - name: One item per owner
+    type: splitOut
+    after: Judge every renewal
+    params: {fieldToSplitOut: messages, options: {}}
+  - name: Tell account owners
+    type: slack
+    note: One message per owner. Accounts without an owner go to the manager
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.orphan ? $('Settings').first().json.managerChannel : $('Settings').first().json.channel }}"}, text: "={{ $json.text }}"}
+  - name: Wait for actions
+    type: merge
+    after: [Judge every renewal, Create renewal deal, Create owner task, Tell account owners]
+    params: {}
+  - name: Rows to save
+    type: code
+    code: |
+      const r = $('Judge every renewal').first().json;
+      return [{ json: { saves: r.saves, summary: r.summary, sponsor: r.sponsor } }];
+
+  - name: Save alert history
+    section: 5. Remember and report
+    type: postgres
+    always: true
+    note: After the messages, so a crash repeats rather than loses
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO renewal_alerts (company_id, end_date, milestone, level, alerted_on)
+        SELECT "companyId", "endDate", milestone, level, "alertedOn" FROM jsonb_to_recordset($1::jsonb) AS r("companyId" text, "endDate" date, milestone int, level text, "alertedOn" date)
+        ON CONFLICT (company_id, end_date) DO UPDATE SET milestone = EXCLUDED.milestone, level = EXCLUDED.level, alerted_on = EXCLUDED.alerted_on
+        RETURNING company_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.saves)] }}"}
+  - {name: "Weekly summary due?", type: if, after: Rows to save, when: "$json.summary !== null"}
+  - name: Post weekly summary
+    type: slack
+    after: "Weekly summary due?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managerChannel }}"}, text: "={{ $json.summary }}"}
+
+  - {name: "Sponsor needed?", section: 6. Bring in a sponsor, type: if, after: Save alert history, when: "$('Judge every renewal').first().json.sponsor.accounts.length > 0"}
+  - name: Ask for a sponsor
+    type: slack
+    after: "Sponsor needed?:true"
+    note: Asks again tomorrow if nobody answers
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managerChannel }}"}
+      message: "={{ $('Judge every renewal').first().json.sponsor.text }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Assign the sponsor, disapproveLabel: Not now}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 20, resumeUnit: hours}}}
+  - {name: "Sponsor agreed?", type: if, when: "$json.data?.approved === true"}
+  - name: One item per sponsored account
+    type: code
+    after: "Sponsor agreed?:true"
+    code: |
+      return $('Judge every renewal').first().json.sponsor.accounts.map((json) => ({ json: { ...json, ownerId: $('Settings').first().json.sponsorOwnerId } }));
+  - name: Create sponsor task
+    type: httpRequest
+    params: *task
+  - name: Record sponsor decision
+    type: postgres
+    after: [Create sponsor task, "Sponsor agreed?:false"]
+    always: true
+    note: No answer is not a refusal
+    params:
+      operation: executeQuery
+      query: |-
+        UPDATE renewal_alerts AS a SET sponsor = $2
+        FROM jsonb_to_recordset($1::jsonb) AS r("companyId" text, "endDate" date)
+        WHERE a.company_id = r."companyId" AND a.end_date = r."endDate" RETURNING a.company_id
+      options: {queryReplacement: "={{ [JSON.stringify($('Judge every renewal').first().json.sponsor.accounts), $('Ask for a sponsor').first().json.data?.approved === true ? 'approved' : $('Ask for a sponsor').first().json.data?.approved === false ? 'declined' : 'no answer'] }}"}
+      # shortcut: runs once per sponsored account with the same values, which is harmless

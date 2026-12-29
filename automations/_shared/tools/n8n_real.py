@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every generated workflow on a real n8n and compare the result with the tests.
 
-run                         do everything below in Docker, on this machine
+run [SLUG ...]              do everything below in Docker, on this machine, for all or the named automations
 prepare OUT_DIR             write importable copies in which each pinned node returns its recorded data
 check OUT_DIR SNAPSHOT_DIR  read the results of `n8n executeBatch --snapshot` and compare them
 
@@ -18,11 +18,11 @@ START = "Start (test)"
 IMAGE = "docker.n8n.io/n8nio/n8n:2.50.19"
 
 
-def prepare(out):
+def prepare(out, only=()):
     out.mkdir(parents=True, exist_ok=True)
     (out / "workflows").mkdir(exist_ok=True)
     ids = {}
-    for i, d in enumerate(build.folders(), 1):
+    for i, d in enumerate([d for d in build.folders() if not only or d.name in only], 1):
         wf = json.loads((d / "n8n/workflow.json").read_text())
         now = json.loads((d / "cases.json").read_text())[0]["input"]["now"]
         targets = {t["node"] for c in wf["connections"].values() for port in c["main"] for t in port}
@@ -75,12 +75,12 @@ def check(out, snapshots):
     sys.exit(bool(failed))
 
 
-def run():
+def run(only):
     # Docker Desktop shares the home folder, not every temporary folder.
     (SHARED / ".cache").mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="n8n-", dir=(SHARED / ".cache").resolve()))
     out.chmod(0o777)
-    prepare(out)
+    prepare(out, only)
     (out / "snapshots").mkdir()
     (out / "snapshots").chmod(0o777)
     steps = 'n8n import:workflow --separate --input=/real/workflows && n8n executeBatch --ids="$(cat /real/ids.txt)" --snapshot=/real/snapshots --output=/real/result.json --concurrency=4 --shortOutput'
@@ -89,7 +89,7 @@ def run():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["run"]: run()
+    if sys.argv[1:2] == ["run"]: run(sys.argv[2:])
     elif len(sys.argv) == 3 and sys.argv[1] == "prepare": prepare(Path(sys.argv[2]))
     elif len(sys.argv) == 4 and sys.argv[1] == "check": check(Path(sys.argv[2]), Path(sys.argv[3]))
     else: sys.exit(__doc__)

@@ -1,0 +1,74 @@
+title: Failed payment recovery for Stripe subscriptions
+summary: Finds out why a subscription payment failed, writes to the customer only when that helps, follows the invoice until it is settled, and lets a person decide before a subscription ends.
+effort: L
+tags: [stripe, dunning, subscriptions, churn, payments]
+problem: >
+  A failed card payment is not one problem. A technical fault between banks is solved by the next retry. An expired card never is, however often you try. A customer whose bank wants
+  a confirmation needs a link today, not a third reminder. Most setups send the same email for all of them. Some even tell a customer that the card was reported stolen, which Stripe
+  asks you not to do. And when the retries end, the subscription is cancelled by a setting that nobody has looked at since it was made.
+who: [Subscription businesses, Billing and support teams, Account managers with larger customers]
+bottlenecks:
+  - {before: One email text for every kind of failure, after: "The decline code decides who acts, what the text says, and whether an email is needed at all"}
+  - {before: Customers get mail about failures that solve themselves, after: "Technical failures stay quiet while a retry is planned, and nobody gets two messages within 3 days"}
+  - {before: Waiting for retries that cannot succeed, after: "Failures that need a new card get a follow-up with two messages in 8 days"}
+  - {before: Important customers are cancelled by a timer, after: Their owner is told first and a person decides about the subscription}
+trigger: {type: webhook, detail: "Stripe sends invoice.payment_failed. The event is read back from Stripe before anything happens, and each event is handled once."}
+inputs:
+  - {name: invoice, type: "{id, number, customerId, email, name, currency, amount, attempt, nextAttemptOn, payUrl, reason}", source: Stripe invoice, required: true, notes: "amount is what is still open, in the smallest currency unit"}
+  - {name: failure, type: "{code, advice} or null", source: Stripe PaymentIntent, required: true, notes: "Decline code and advice code. null when there was no payment method"}
+  - {name: subscription, type: "{id, status, ending} or null", source: Stripe subscriptions, required: true}
+  - {name: others, type: "array of {number, amount, currency}", source: Stripe invoices, required: true, notes: Other open invoices of the customer}
+  - {name: account, type: "{owner} or null", source: Accounts tab, required: true, notes: Customers that a person looks after}
+  - {name: notices, type: "array of {invoiceId, followUp, sentAt}", source: Postgres, required: true, notes: Messages of the last 30 days}
+  - {name: settings, type: "{minDaysBetween, followUpDays, supportEmail}", source: Settings, required: true}
+outputs:
+  - {name: route, type: "review, owner, customer or quiet", destination: Routing}
+  - {name: cause, type: "missing, risk, secret, confirm, card, technical, funds or bank", destination: Postgres}
+  - {name: retryOn, type: date or null, destination: Messages, notes: Only when a retry can succeed}
+  - {name: "followUp, canEnd", type: boolean, destination: Routing}
+  - {name: "customerText, reminderText, teamText and askText", type: text, destination: Gmail and Slack}
+steps:
+  - {name: Stripe event, kind: trigger, detail: "Checks the shape of the event and answers at once.", make: Custom webhook, zapier: Catch Hook}
+  - {name: Read event from Stripe, kind: fetch, detail: "Proves that the event is real. A claim in Postgres keeps out second copies.", make: "HTTP, PostgreSQL", zapier: "Webhooks, PostgreSQL"}
+  - {name: Look at the present state, kind: fetch, detail: "Reads the invoice, its last payment, subscriptions, open invoices, the owner and earlier messages.", make: "Stripe, Google Sheets", zapier: "Stripe, Google Sheets"}
+  - {name: Classify failure, kind: logic, detail: "Turns decline and advice codes into a cause, a route and the right words.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Who acts, kind: decision, detail: "The risk team, the account owner, the customer or nobody.", make: Router, zapier: Paths}
+  - {name: Email customer, kind: action, detail: "Sends the reason in safe words and the payment page of Stripe.", make: Gmail, zapier: Gmail}
+  - {name: Follow up, kind: logic, detail: "Waits, reads the invoice again, reminds once and waits again.", make: "Sleep, HTTP", zapier: "Delay, Webhooks"}
+  - {name: Ask to end subscription, kind: human, detail: "Only if nothing was paid. The invoice is read once more after the answer.", make: Slack, zapier: Slack}
+  - {name: End subscription at period close, kind: action, detail: Sets cancel_at_period_end. It can be undone until then., make: Stripe, zapier: Webhooks by Zapier}
+  - {name: Record the result, kind: store, detail: "Saves recovered, closed without payment, open debt or subscription ending.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "Codes for possible fraud go to the risk team, and the customer hears nothing yet."
+  - "Lost, stolen and restricted cards get the same neutral words as an unknown reason. The team message says not to disclose it."
+  - "After a hard decline, or the advice do_not_try_again, Stripe retries only with a new payment method. The message then promises no retry."
+  - "A technical failure is quiet while a retry is planned."
+  - "With a retry planned, a customer gets at most one message in 3 days, over all invoices."
+  - "The first payment of a new subscription is quiet, because the customer still sees the checkout page."
+  - "Customers in the Accounts tab, and customers without an email address, go to a person instead of an automatic email."
+  - "Without a useful retry there are two messages, 4 days apart, and another 4 days before anybody asks about the subscription. That stays inside the two weeks that Stripe suggests for retries."
+  - "A subscription that is already ending, or is no longer active, is not touched."
+failure_modes:
+  - {what: The webhook was not sent by Stripe, handling: "The event cannot be found in Stripe, so the run ends"}
+  - {what: The customer pays while a message is waiting, handling: The invoice is read again before every step}
+  - {what: Nobody answers the question about the subscription, handling: "After 3 days it counts as no. The subscription stays and the open debt is handed to the team"}
+  - {what: "Stripe, Postgres or Google fails after the answer to Stripe", handling: "The run stops with an error and Stripe does not send the event again. Set an error workflow in n8n and run it again from the failed step"}
+  - {what: Your Stripe settings cancel the subscription first, handling: "The request to end it then fails visibly. Set Stripe to leave the subscription past due after the last retry"}
+idempotency: "The Stripe event id is the key. A second copy of an event finds the claim and stops. Only one follow-up runs for an invoice at a time."
+security: "Nothing from the webhook is used except the event id. Use a restricted Stripe key that reads events, invoices, payments and subscriptions and writes subscriptions only. The payment page link lets anyone who has it pay and see the invoice, so keep the Slack channels private. The answer 200 does not reveal whether an event exists."
+limits: "It does not retry charges itself and does not change the retry schedule. Bank debits such as SEPA fail with other codes and get the neutral text. Texts are in English. It lists up to 100 open invoices and subscriptions for a customer. The Python and Rust versions wait by sleeping for days, so use n8n for the follow-up, or run them under a service that keeps them alive."
+metrics: [Share of failed invoices that were recovered, Days from failure to payment by cause, Subscriptions ended after a person agreed]
+setup:
+  - "Create the table: CREATE TABLE payment_failures (event_id text PRIMARY KEY, invoice_id text NOT NULL, customer_id text NOT NULL, status text NOT NULL, route text, cause text, follow_up boolean, note text, received_at timestamptz NOT NULL, closed_at timestamptz)."
+  - "Create a Google Sheet with the tab Accounts: customerId (cus_...), owner."
+  - "Add a webhook endpoint in Stripe for invoice.payment_failed only."
+  - "In the Stripe billing settings, turn off the Stripe emails about failed payments, or customers get both. Let subscriptions stay past due after the last retry."
+  - "Test in a Stripe sandbox with the test cards for declined payments before you use a live key."
+  - "Connect Stripe, Google Sheets, Postgres, Gmail and Slack, and set the two channels and the support address."
+sources:
+  - {title: "Stripe: decline codes", url: "https://docs.stripe.com/declines/codes", note: "What each code means, and which reasons must not be told to the customer"}
+  - {title: "Stripe: Smart Retries", url: "https://docs.stripe.com/billing/revenue-recovery/smart-retries", note: "Hard declines, and 8 retries in 2 weeks as the suggested schedule"}
+  - {title: "Stripe: card declines", url: "https://docs.stripe.com/declines/card", note: Advice codes for retries}
+  - {title: "Stripe: InvoicePayment object", url: "https://docs.stripe.com/api/invoice-payment/object", note: How an invoice leads to its PaymentIntent}
+  - {title: "Stripe: webhooks", url: "https://docs.stripe.com/webhooks", note: "Fast answers, repeated events and no fixed order"}
+  - {title: "Stripe: cancel subscriptions", url: "https://docs.stripe.com/billing/subscriptions/cancel", note: "cancel_at_period_end, and how to take it back"}

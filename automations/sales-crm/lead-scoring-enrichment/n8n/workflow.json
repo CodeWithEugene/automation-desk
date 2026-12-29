@@ -1,0 +1,1656 @@
+{
+  "name": "Lead scoring with company enrichment",
+  "nodes": [
+    {
+      "id": "87d206a0-bb0b-5f3d-a2cb-8c49348d0a45",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Lead scoring with company enrichment\nScores every open HubSpot lead on fit and on recent interest, buys company data only when it is needed, and hands a lead to sales once both scores are high.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. In HubSpot create five contact properties: lead_fit_score and lead_interest_score (number), lead_tier (single-line text), lead_score_reasons (multi-line text) and lead_scored_at (date and time).\n2. Create a private app with read and write access to contacts, and connect it in n8n.\n3. Create a Google Sheet with two tabs. Companies: domain, checkedAt, status, employees, industry, country. History: loggedAt, contactId, email, outcome.\n4. Create a header credential named X-Api-Key with your People Data Labs key.\n5. Describe your ideal customer in Settings. Industry names must match the People Data Labs list, in lower case.\n6. Fill in the sheet ID, HubSpot portal ID and Slack channels. Run it once on pinned data, then on ten real leads, before you activate it.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 574
+      }
+    },
+    {
+      "id": "c00ecd5d-eb07-5e01-9c82-86decf4ba854",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Pick leads that need a score",
+        "width": 1420,
+        "height": 890,
+        "color": 2
+      }
+    },
+    {
+      "id": "128ce6a9-0ca4-55fb-877f-dcf187d764ac",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Look up unknown companies",
+        "width": 2380,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "326d42d6-0994-5b40-85ea-261361f94697",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3890,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Score",
+        "width": 700,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "37f94f85-75ae-5ab2-b6d8-a4f51460b147",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Hand ready leads to sales",
+        "width": 1660,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "2369cd04-7c95-5f42-8768-a4297346632f",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6410,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Leads and lookups that need a person",
+        "width": 940,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "9804a2d2-df12-5919-b319-c3edd7f7aa65",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "triggerAtMinute": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "870f8274-ecdd-5aa1-8960-17a934fe5dd1",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"salesChannel\": \"#sales-ready\",\n  \"opsChannel\": \"#revops\",\n  \"batchSize\": 50,\n  \"rescoreHours\": 24,\n  \"cacheDays\": 90,\n  \"monthlyLookups\": 300,\n  \"minLikelihood\": 6,\n  \"freeDomains\": [\n    \"gmail.com\",\n    \"googlemail.com\",\n    \"outlook.com\",\n    \"hotmail.com\",\n    \"live.com\",\n    \"yahoo.com\",\n    \"icloud.com\",\n    \"proton.me\"\n  ],\n  \"countryAliases\": {\n    \"ke\": \"kenya\",\n    \"ug\": \"uganda\",\n    \"tz\": \"tanzania\",\n    \"uk\": \"united kingdom\",\n    \"gb\": \"united kingdom\",\n    \"us\": \"united states\",\n    \"usa\": \"united states\"\n  },\n  \"scoring\": {\n    \"portalId\": \"123456\",\n    \"minEmployees\": 50,\n    \"maxEmployees\": 1000,\n    \"targetIndustries\": [\n      \"computer software\",\n      \"financial services\",\n      \"logistics and supply chain\"\n    ],\n    \"targetCountries\": [\n      \"kenya\",\n      \"uganda\",\n      \"tanzania\"\n    ],\n    \"excludedDomains\": [\n      \"competitor.example\",\n      \"ourcompany.example\"\n    ],\n    \"hotForms\": [\n      \"demo\",\n      \"pricing\",\n      \"contact sales\"\n    ],\n    \"minCoverage\": 50,\n    \"halfLifeDays\": 30,\n    \"fitLine\": 70,\n    \"interestLine\": 50,\n    \"hysteresis\": 10,\n    \"repeatDays\": 30,\n    \"maxHandoffs\": 5\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "20ad461e-c754-5749-b8bb-f434f7fd59f6",
+      "name": "Read company facts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Companies"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Earlier lookups, so nothing is paid for twice",
+      "notesInFlow": true
+    },
+    {
+      "id": "509503f0-6cdd-56b3-bddd-2d8cd8f35c91",
+      "name": "Read history",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Who was already handed over",
+      "notesInFlow": true
+    },
+    {
+      "id": "59b3e770-d936-5356-bd45-56b6b4f7993a",
+      "name": "Find new leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'lifecyclestage', operator: 'IN', values: ['lead', 'marketingqualifiedlead'] }, { propertyName: 'lead_scored_at', operator: 'NOT_HAS_PROPERTY' }] }], sorts: [{ propertyName: 'createdate', direction: 'DESCENDING' }], properties: ['email', 'firstname', 'lastname', 'company', 'jobtitle', 'country', 'hubspot_owner_id', 'hs_email_optout', 'hs_email_hard_bounce_reason_enum', 'lead_tier', 'engagements_last_meeting_booked', 'hs_sales_email_last_replied', 'recent_conversion_date', 'recent_conversion_event_name', 'hs_analytics_last_visit_timestamp', 'hs_email_last_click_date'], limit: $json.batchSize }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Never scored, newest first",
+      "notesInFlow": true
+    },
+    {
+      "id": "6cbaebd5-2477-5cf3-986b-e33dc83e37a4",
+      "name": "Find leads to rescore",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        600
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'lifecyclestage', operator: 'IN', values: ['lead', 'marketingqualifiedlead'] }, { propertyName: 'lead_scored_at', operator: 'LT', value: String(Date.parse(new Date().toISOString()) - $json.rescoreHours * 3600000) }] }], sorts: [{ propertyName: 'lead_scored_at', direction: 'ASCENDING' }], properties: ['email', 'firstname', 'lastname', 'company', 'jobtitle', 'country', 'hubspot_owner_id', 'hs_email_optout', 'hs_email_hard_bounce_reason_enum', 'lead_tier', 'engagements_last_meeting_booked', 'hs_sales_email_last_replied', 'recent_conversion_date', 'recent_conversion_event_name', 'hs_analytics_last_visit_timestamp', 'hs_email_last_click_date'], limit: $json.batchSize }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Oldest score first",
+      "notesInFlow": true
+    },
+    {
+      "id": "522ab953-91cc-5b3c-ac08-6ddcf223dcf9",
+      "name": "Wait for all reads",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "ed016494-31d1-5083-812c-b99e35f821f7",
+      "name": "Plan the run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst s = $('Settings').first().json;\nconst text = (v) => String(v ?? '').trim();\nconst seen = new Set();\nconst leads = [...$('Find new leads').first().json.results, ...$('Find leads to rescore').first().json.results].filter((c) => text(c.properties.email).includes('@') && !seen.has(c.id) && seen.add(c.id)).map((c) => {\n  const p = c.properties;\n  const email = text(p.email).toLowerCase();\n  const domain = email.split('@').at(-1);\n  const country = text(p.country).toLowerCase();\n  return {\n    id: c.id, email, domain, freeMail: s.freeDomains.includes(domain), name: [text(p.firstname), text(p.lastname)].filter(Boolean).join(' ') || email, company: text(p.company), jobTitle: text(p.jobtitle) || null,\n    country: (s.countryAliases[country] ?? country) || null, ownerId: p.hubspot_owner_id || null, optedOut: p.hs_email_optout === 'true', bounced: Boolean(p.hs_email_hard_bounce_reason_enum), previousTier: p.lead_tier || null,\n    meetingAt: p.engagements_last_meeting_booked || null, repliedAt: p.hs_sales_email_last_replied || null, formAt: p.recent_conversion_date || null, formName: p.recent_conversion_event_name || null,\n    visitedAt: p.hs_analytics_last_visit_timestamp || null, clickedAt: p.hs_email_last_click_date || null,\n  };\n});\nconst known = $('Read company facts').all().map((i) => i.json).filter((r) => r.domain);\nconst fresh = known.filter((r) => Date.parse(now) - Date.parse(r.checkedAt) < s.cacheDays * 86400000);\nconst domains = [...new Set(leads.filter((l) => !l.freeMail && !l.bounced && !s.scoring.excludedDomains.includes(l.domain)).map((l) => l.domain))].filter((d) => !fresh.some((r) => r.domain === d));\nconst usedThisMonth = known.filter((r) => r.status === 'found' && r.checkedAt.slice(0, 7) === now.slice(0, 7)).length;\nreturn [{ json: { now, leads, fresh, domains: domains.map((domain) => ({ domain })), budget: Math.max(0, s.monthlyLookups - usedThisMonth) } }];"
+      }
+    },
+    {
+      "id": "81273303-1095-5b64-bd34-6458cfa8aa19",
+      "name": "Any leads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "666ee8e6-d377-5328-b272-d300bbb3af04",
+              "leftValue": "={{ $json.leads.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6f6bf15e-d2da-53aa-8f77-db9209441af9",
+      "name": "Unknown companies?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "50dd67e5-9ccd-5c7e-b331-4957a5f86a1e",
+              "leftValue": "={{ $json.domains.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0fa38f1c-c7ee-50f7-a0d6-6e1fae6b8d11",
+      "name": "One item per domain",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "domains",
+        "options": {}
+      }
+    },
+    {
+      "id": "95987284-d217-50da-a4a6-246dd99690c7",
+      "name": "Check mail server",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "https://dns.google/resolve",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "name",
+              "value": "={{ $json.domain }}"
+            },
+            {
+              "name": "type",
+              "value": "MX"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Free check before the paid one",
+      "notesInFlow": true
+    },
+    {
+      "id": "c6ffa41d-0e91-5ecc-8b0c-9c9e64a85ae6",
+      "name": "Choose paid lookups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Status 3 means the domain does not exist. A single \"0 .\" answer means it refuses email (RFC 7505).\nconst plan = $('Plan the run').first().json;\nconst dead = (r) => r.Status === 3 || (r.Answer?.length === 1 && r.Answer[0].data === '0 .');\nconst checked = $input.all().map((i, n) => ({ domain: plan.domains[n].domain, dead: dead(i.json) }));\nreturn [{ json: { dead: checked.filter((c) => c.dead).map((c) => c.domain), lookups: checked.filter((c) => !c.dead).slice(0, plan.budget).map((c) => ({ domain: c.domain })) } }];"
+      }
+    },
+    {
+      "id": "f1653835-1e2f-5d4d-a359-f8755e84abcc",
+      "name": "Anything to buy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c6b36ec3-e433-5619-b04e-d305ca5c12e5",
+              "leftValue": "={{ $json.lookups.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b903c358-0d65-5dc5-a8db-5ecddce3c7b8",
+      "name": "One item per lookup",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "lookups",
+        "options": {}
+      }
+    },
+    {
+      "id": "951afe28-676a-5525-b1fe-2855259f3ccd",
+      "name": "Enrich company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.peopledatalabs.com/v5/company/enrich",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "website",
+              "value": "={{ $json.domain }}"
+            },
+            {
+              "name": "min_likelihood",
+              "value": "={{ $('Settings').first().json.minLikelihood }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "404 means no match and is not an error",
+      "notesInFlow": true
+    },
+    {
+      "id": "7cf4b346-9b93-5baa-82f9-d352cb838168",
+      "name": "New company facts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3180,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now } = $('Plan the run').first().json;\nconst { dead, lookups } = $('Choose paid lookups').first().json;\nconst answers = lookups.length ? $('Enrich company').all().map((i) => i.json) : [];\nconst blank = { employees: null, industry: null, country: null };\nconst facts = dead.map((domain) => ({ domain, checkedAt: now, status: 'no mail', ...blank }));\nconst failures = [];\nanswers.forEach((a, i) => {\n  const { domain } = lookups[i];\n  if (a.status === 200) facts.push({ domain, checkedAt: now, status: 'found', employees: a.employee_count ?? null, industry: a.industry ?? null, country: a.location?.country ?? null });\n  else if (a.status === 404) facts.push({ domain, checkedAt: now, status: 'not found', ...blank });\n  else failures.push({ domain, status: a.status ?? 0 });\n});\nreturn [{ json: { facts, failures } }];"
+      }
+    },
+    {
+      "id": "ec749efe-0768-54ae-8480-c680973da27b",
+      "name": "One item per fact",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3420,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "facts",
+        "options": {}
+      }
+    },
+    {
+      "id": "b751c4c2-841d-51d9-a662-981632d3c22c",
+      "name": "Save company facts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Companies"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "ca94e7f6-b808-5d78-80f7-7dc871c46830",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, leads, fresh, domains } = $('Plan the run').first().json;\nconst added = domains.length ? $('New company facts').first().json : { facts: [], failures: [] };\nconst value = (v) => (v === '' || v === undefined ? null : v);\nconst companies = [...fresh, ...added.facts].map((r) => ({ domain: r.domain, status: r.status, employees: value(r.employees) === null ? null : Number(r.employees), industry: value(r.industry), country: value(r.country) }));\nconst history = $('Read history').all().map((i) => i.json).filter((r) => r.contactId).map((r) => ({ contactId: String(r.contactId), outcome: r.outcome, loggedAt: r.loggedAt }));\nreturn [{ json: { now, leads, companies, history, failures: added.failures, settings: $('Settings').first().json.scoring } }];"
+      }
+    },
+    {
+      "id": "56f8d1b5-c25c-5f54-8c1b-8dc1d0b0b658",
+      "name": "Score leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst round = (n) => Math.round(n + Number.EPSILON);\nconst slackSafe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst words = (s) => s.toLowerCase().split(/[^a-z]+/).filter(Boolean);\nconst JUNIOR = ['assistant', 'intern', 'student', 'trainee'];\nconst DECIDER = ['ceo', 'cto', 'cfo', 'coo', 'cio', 'chief', 'founder', 'cofounder', 'owner', 'president', 'director', 'head', 'vp'];\nconst INFLUENCER = ['manager', 'lead', 'principal'];\n\n// Only what is known counts. A missing value lowers the coverage, not the score.\nfunction fitOf(lead, company, s) {\n  const parts = [];\n  if (company && company.employees !== null) {\n    const n = company.employees;\n    const points = n >= s.minEmployees && n <= s.maxEmployees ? 35 : n >= s.minEmployees / 2 && n <= s.maxEmployees * 2 ? 17 : 0;\n    parts.push({ points, max: 35, note: `${n} employees` });\n  }\n  if (company && company.industry) parts.push({ points: s.targetIndustries.includes(company.industry) ? 25 : 0, max: 25, note: company.industry });\n  const country = lead.country ?? company?.country ?? null;\n  if (country) parts.push({ points: s.targetCountries.includes(country) ? 20 : 0, max: 20, note: company?.country && company.country !== country ? `${country} (company data says ${company.country})` : country });\n  if (lead.jobTitle) {\n    const w = words(lead.jobTitle);\n    const has = (list) => w.some((x) => list.includes(x));\n    parts.push({ points: has(JUNIOR) ? 0 : has(DECIDER) ? 20 : has(INFLUENCER) ? 12 : 6, max: 20, note: lead.jobTitle });\n  }\n  const sum = (k) => parts.reduce((t, p) => t + p[k], 0);\n  const coverage = sum('max');\n  return { coverage, fit: coverage >= s.minCoverage ? round((sum('points') * 100) / coverage) : null, notes: parts.map((p) => `${p.note} ${p.points}/${p.max}`) };\n}\n\n// Every signal loses half its value in each half-life.\nfunction interestOf(lead, now, s) {\n  const hot = lead.formName !== null && s.hotForms.some((f) => lead.formName.toLowerCase().includes(f));\n  const signals = [\n    { at: lead.meetingAt, points: 40, what: 'booked a meeting' },\n    { at: lead.repliedAt, points: 35, what: 'replied to a sales email' },\n    { at: lead.formAt, points: hot ? 40 : 20, what: `sent the form \"${lead.formName ?? 'unknown'}\"` },\n    { at: lead.visitedAt, points: 15, what: 'visited the website' },\n    { at: lead.clickedAt, points: 10, what: 'clicked an email' },\n  ].filter((x) => x.at !== null).map((x) => ({ ...x, age: (Date.parse(now) - Date.parse(x.at)) / DAY })).filter((x) => x.age >= 0)\n    .map((x) => ({ ...x, now: x.points * 0.5 ** (x.age / s.halfLifeDays) }));\n  return { interest: Math.min(100, round(signals.reduce((t, x) => t + x.now, 0))), notes: signals.filter((x) => round(x.now) > 0).map((x) => `${x.what} ${Math.floor(x.age)} days ago +${round(x.now)}`) };\n}\n\nmodule.exports = function run({ now, leads, companies, history, failures, settings: s }) {\n  const recent = (id, outcomes) => history.some((h) => h.contactId === id && outcomes.includes(h.outcome) && (Date.parse(now) - Date.parse(h.loggedAt)) / DAY < s.repeatDays);\n  const scored = leads.map((lead) => {\n    const facts = lead.freeMail ? null : companies.find((c) => c.domain === lead.domain) ?? null;\n    const company = facts?.status === 'found' ? facts : null;\n    const excluded = lead.bounced ? 'the email address bounced' : facts?.status === 'no mail' ? `${lead.domain} cannot receive email` : s.excludedDomains.includes(lead.domain) ? `${lead.domain} is on the exclusion list` : null;\n    const { fit, coverage, notes } = fitOf(lead, company, s);\n    const { interest, notes: signals } = interestOf(lead, now, s);\n    // A ready lead has to fall clearly below the line before it stops being ready.\n    const slack = lead.previousTier === 'ready' ? s.hysteresis : 0;\n    const warm = interest >= s.interestLine - slack;\n    const tier = excluded ? 'excluded' : fit === null ? 'unknown' : fit >= s.fitLine - slack ? (warm ? 'ready' : 'nurture') : warm ? 'check' : 'low';\n    return { lead, company, excluded, fit, coverage, interest, tier, warm, reasons: excluded ? [excluded] : [...notes, ...signals] };\n  });\n\n  const updates = scored.map((r) => ({ id: r.lead.id, properties: {\n    lead_fit_score: r.fit === null ? '' : String(r.fit), lead_interest_score: String(r.interest), lead_tier: r.tier, lead_score_reasons: r.reasons.join('; '), lead_scored_at: now } }));\n\n  const title = (r) => `${slackSafe(r.lead.name)}${r.lead.company ? ` at ${slackSafe(r.lead.company)}` : ''}`;\n  const link = (r) => `https://app.hubspot.com/contacts/${s.portalId}/record/0-1/${r.lead.id}`;\n  const handoffs = scored.filter((r) => r.tier === 'ready' && !recent(r.lead.id, ['handed over', 'refused'])).sort((a, b) => b.interest - a.interest || (a.lead.id < b.lead.id ? -1 : 1)).map((r) => ({\n    contactId: r.lead.id, email: r.lead.email, ownerId: r.lead.ownerId,\n    subject: `Call ${r.lead.name}${r.lead.company ? ` (${r.lead.company})` : ''}: fit ${r.fit}, interest ${r.interest}`,\n    body: r.reasons.join('\\n'),\n    message: `:dart: ${title(r)} is ready for sales. Fit ${r.fit}, interest ${r.interest}.\\n${r.reasons.map((x) => `- ${slackSafe(x)}`).join('\\n')}\\n${r.lead.optedOut ? 'Opted out of marketing email.\\n' : ''}${r.lead.ownerId ? '' : 'No owner yet. Please claim it.\\n'}${link(r)}`,\n  }));\n  const research = scored.filter((r) => r.tier === 'unknown' && r.warm && !recent(r.lead.id, ['research'])).map((r) => ({ contactId: r.lead.id, email: r.lead.email, line: `- ${title(r)}: interest ${r.interest}, but only ${r.coverage} of 100 fit points are known. ${link(r)}` }));\n  const hold = handoffs.length > s.maxHandoffs;\n  const count = (t) => scored.filter((r) => r.tier === t).length;\n  return {\n    counts: { ready: count('ready'), nurture: count('nurture'), check: count('check'), low: count('low'), unknown: count('unknown'), excluded: count('excluded') },\n    updates, hold, handoffs, research,\n    holdMessage: hold ? `${handoffs.length} leads became ready in one run (limit ${s.maxHandoffs}). A form flood or a wrong threshold can cause this.\\n${handoffs.slice(0, 10).map((h) => `- ${slackSafe(h.subject)}`).join('\\n')}\\n\\nHand them all to sales?` : null,\n    researchMessage: research.length ? `:mag: Interested leads we know too little about:\\n${research.map((r) => r.line).join('\\n')}` : null,\n    problemMessage: failures.length ? `:warning: Company lookups failed, so these leads were scored without company data:\\n${failures.map((f) => `- ${f.domain}: status ${f.status}`).join('\\n')}` : null,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "4ad20772-7da3-53e6-80ed-1cf4246b2d5d",
+      "name": "Write scores",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4440,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/batch/update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ inputs: $json.updates }) }}"
+      },
+      "notes": "All leads in one request",
+      "notesInFlow": true
+    },
+    {
+      "id": "68e0083f-a4ae-556c-ba25-02a3f654cbbd",
+      "name": "Too many at once?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "549e0cdd-d8ab-5021-9e1a-f8b8b933afc7",
+              "leftValue": "={{ $('Score leads').first().json.hold }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5e33304c-d27a-5502-b98d-cddb04f8a564",
+      "name": "Ask revenue operations",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.opsChannel }}"
+        },
+        "message": "={{ $('Score leads').first().json.holdMessage }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Hand over",
+            "disapproveLabel": "Hold back"
+          }
+        }
+      }
+    },
+    {
+      "id": "0ef93f3d-4ac6-5bb7-ba54-39104f81d47b",
+      "name": "Release them?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5220,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0defb352-13e6-53e2-b43f-3cb81742a887",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ca7b6518-3cf8-558f-a61a-3d8d85dab7b6",
+      "name": "Ready leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5460,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Score leads').first().json.handoffs.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "83c85043-333a-5abe-b803-3688cc94b26b",
+      "name": "Create call task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5700,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/tasks",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { hs_timestamp: $('Build input').first().json.now, hs_task_subject: $json.subject, hs_task_body: $json.body, hs_task_priority: 'HIGH', hs_task_status: 'NOT_STARTED', ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: [{ to: { id: $json.contactId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 204 }] }] }) }}"
+      }
+    },
+    {
+      "id": "8dcd00bd-4c0a-505e-8b78-8c2f2430373b",
+      "name": "Tell sales",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5940,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.salesChannel }}"
+        },
+        "text": "={{ $('Ready leads').item.json.message }}"
+      }
+    },
+    {
+      "id": "b1f943e6-e4ae-5e7b-97d4-6947b944e16e",
+      "name": "Log handover",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6180,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "contactId": "={{ $('Ready leads').item.json.contactId }}",
+            "email": "={{ $('Ready leads').item.json.email }}",
+            "outcome": "handed over"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "6e662349-1539-5ff1-97bd-3e7cdea4ab0c",
+      "name": "Held leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5460,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $('Score leads').first().json.handoffs.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "c7854321-4795-5694-843f-de3526768f1c",
+      "name": "Log refusal",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5700,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "contactId": "={{ $json.contactId }}",
+            "email": "={{ $json.email }}",
+            "outcome": "refused"
+          },
+          "schema": []
+        }
+      },
+      "notes": "So the same leads are not asked about every hour",
+      "notesInFlow": true
+    },
+    {
+      "id": "5088d429-ec82-52b3-97c7-031bfa778359",
+      "name": "Too little known?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cf8a8f18-90ec-509d-a3fb-d881085a6a78",
+              "leftValue": "={{ $('Score leads').first().json.research.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5813a7de-ce18-524b-80bf-2caa6cef92f9",
+      "name": "Ask for research",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.opsChannel }}"
+        },
+        "text": "={{ $('Score leads').first().json.researchMessage }}"
+      }
+    },
+    {
+      "id": "867c1a2a-51ed-577f-8b86-df9867865b40",
+      "name": "Leads to research",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Score leads').first().json.research.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "02ac1661-a6c6-5438-ae36-e0b0084b0e36",
+      "name": "Log research",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        7200,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "History"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "contactId": "={{ $json.contactId }}",
+            "email": "={{ $json.email }}",
+            "outcome": "research"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "fea26b83-e1da-56b6-a769-01794dd8d915",
+      "name": "Lookups failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6480,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d6d8b0be-3fd5-572c-983f-46022c94ea61",
+              "leftValue": "={{ $('Score leads').first().json.problemMessage !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f7c1f2a2-9017-51fa-8d30-a0b765de29a1",
+      "name": "Report failed lookups",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6720,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.opsChannel }}"
+        },
+        "text": "={{ $('Score leads').first().json.problemMessage }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read company facts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read history",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find new leads",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find leads to rescore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read company facts": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read history": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Find new leads": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Find leads to rescore": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for all reads": {
+      "main": [
+        [
+          {
+            "node": "Plan the run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan the run": {
+      "main": [
+        [
+          {
+            "node": "Any leads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any leads?": {
+      "main": [
+        [
+          {
+            "node": "Unknown companies?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unknown companies?": {
+      "main": [
+        [
+          {
+            "node": "One item per domain",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per domain": {
+      "main": [
+        [
+          {
+            "node": "Check mail server",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check mail server": {
+      "main": [
+        [
+          {
+            "node": "Choose paid lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose paid lookups": {
+      "main": [
+        [
+          {
+            "node": "Anything to buy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to buy?": {
+      "main": [
+        [
+          {
+            "node": "One item per lookup",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "New company facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per lookup": {
+      "main": [
+        [
+          {
+            "node": "Enrich company",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich company": {
+      "main": [
+        [
+          {
+            "node": "New company facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New company facts": {
+      "main": [
+        [
+          {
+            "node": "One item per fact",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per fact": {
+      "main": [
+        [
+          {
+            "node": "Save company facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Score leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score leads": {
+      "main": [
+        [
+          {
+            "node": "Write scores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write scores": {
+      "main": [
+        [
+          {
+            "node": "Too many at once?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Too little known?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Lookups failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Too many at once?": {
+      "main": [
+        [
+          {
+            "node": "Ask revenue operations",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ready leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask revenue operations": {
+      "main": [
+        [
+          {
+            "node": "Release them?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release them?": {
+      "main": [
+        [
+          {
+            "node": "Ready leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Held leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready leads": {
+      "main": [
+        [
+          {
+            "node": "Create call task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create call task": {
+      "main": [
+        [
+          {
+            "node": "Tell sales",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell sales": {
+      "main": [
+        [
+          {
+            "node": "Log handover",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Held leads": {
+      "main": [
+        [
+          {
+            "node": "Log refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Too little known?": {
+      "main": [
+        [
+          {
+            "node": "Ask for research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for research": {
+      "main": [
+        [
+          {
+            "node": "Leads to research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leads to research": {
+      "main": [
+        [
+          {
+            "node": "Log research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookups failed?": {
+      "main": [
+        [
+          {
+            "node": "Report failed lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every hour": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read company facts": [
+      {
+        "json": {
+          "domain": "jengafinance.example",
+          "checkedAt": "2026-11-20T08:10:00.000Z",
+          "status": "found",
+          "employees": 800,
+          "industry": "financial services",
+          "country": "uganda"
+        }
+      },
+      {
+        "json": {
+          "domain": "quota.example",
+          "checkedAt": "2026-06-01T08:10:00.000Z",
+          "status": "not found",
+          "employees": "",
+          "industry": "",
+          "country": ""
+        }
+      }
+    ],
+    "Read history": [
+      {
+        "json": {
+          "loggedAt": "2026-12-04T08:10:00.000Z",
+          "contactId": 4001,
+          "email": "grace@jengafinance.example",
+          "outcome": "handed over"
+        }
+      }
+    ],
+    "Find new leads": [
+      {
+        "json": {
+          "total": 3,
+          "results": [
+            {
+              "id": "5101",
+              "properties": {
+                "email": "Wanjiru@TwigaFreight.example",
+                "firstname": "Wanjiru",
+                "lastname": "Kamau",
+                "company": "Twiga Freight",
+                "jobtitle": "Head of Operations",
+                "country": "KE",
+                "recent_conversion_date": "2026-12-13T08:10:00Z",
+                "recent_conversion_event_name": "Website: Demo request",
+                "hs_analytics_last_visit_timestamp": "2026-12-14T02:10:00Z"
+              }
+            },
+            {
+              "id": "5102",
+              "properties": {
+                "email": "brian.otieno@gmail.com",
+                "firstname": "Brian",
+                "lastname": "Otieno",
+                "company": "",
+                "jobtitle": null,
+                "country": null,
+                "recent_conversion_date": "2026-12-14T08:10:00.000Z",
+                "recent_conversion_event_name": "Pricing",
+                "engagements_last_meeting_booked": "2026-12-14T08:10:00.000Z"
+              }
+            },
+            {
+              "id": "5103",
+              "properties": {
+                "email": "sales@deadmail.example",
+                "firstname": "",
+                "lastname": "",
+                "company": "Dead & Co",
+                "jobtitle": null,
+                "country": null
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Find leads to rescore": [
+      {
+        "json": {
+          "total": 2,
+          "results": [
+            {
+              "id": "4001",
+              "properties": {
+                "email": "grace@jengafinance.example",
+                "firstname": "Grace",
+                "lastname": "Nakato",
+                "company": "Jenga Finance",
+                "jobtitle": "Finance Manager",
+                "country": "Uganda",
+                "hubspot_owner_id": "77",
+                "lead_tier": "ready",
+                "hs_sales_email_last_replied": "2026-11-14T08:10:00Z",
+                "recent_conversion_date": "2026-11-14T08:10:00Z",
+                "recent_conversion_event_name": "Demo request",
+                "hs_analytics_last_visit_timestamp": "2026-11-14T08:10:00Z"
+              }
+            },
+            {
+              "id": "4002",
+              "properties": {
+                "email": "p.martin@quota.example",
+                "firstname": "Paul",
+                "lastname": "Martin",
+                "company": "Quota SA",
+                "jobtitle": "Student",
+                "country": "France",
+                "lead_tier": "low"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Check mail server": [
+      {
+        "json": {
+          "Status": 0,
+          "Question": [
+            {
+              "name": "twigafreight.example.",
+              "type": 15
+            }
+          ],
+          "Answer": [
+            {
+              "name": "twigafreight.example.",
+              "type": 15,
+              "TTL": 300,
+              "data": "10 mail.twigafreight.example."
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "Status": 0,
+          "Question": [
+            {
+              "name": "deadmail.example.",
+              "type": 15
+            }
+          ],
+          "Answer": [
+            {
+              "name": "deadmail.example.",
+              "type": 15,
+              "TTL": 300,
+              "data": "0 ."
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "Status": 0,
+          "Question": [
+            {
+              "name": "quota.example.",
+              "type": 15
+            }
+          ],
+          "Answer": [
+            {
+              "name": "quota.example.",
+              "type": 15,
+              "TTL": 300,
+              "data": "10 mx.quota.example."
+            }
+          ]
+        }
+      }
+    ],
+    "Enrich company": [
+      {
+        "json": {
+          "status": 200,
+          "likelihood": 9,
+          "name": "twiga freight",
+          "display_name": "Twiga Freight",
+          "employee_count": 120,
+          "industry": "logistics and supply chain",
+          "location": {
+            "country": "kenya"
+          }
+        }
+      },
+      {
+        "json": {
+          "status": 402,
+          "error": {
+            "type": "payment_required",
+            "message": "Account maximum reached"
+          }
+        }
+      }
+    ],
+    "Save company facts": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Write scores": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask revenue operations": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Create call task": [
+      {
+        "json": {
+          "id": "7001"
+        }
+      }
+    ],
+    "Tell sales": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log handover": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask for research": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log research": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report failed lookups": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

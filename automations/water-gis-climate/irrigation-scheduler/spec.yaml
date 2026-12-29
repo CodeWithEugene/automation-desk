@@ -1,0 +1,71 @@
+title: Daily irrigation plan from a soil water balance
+summary: Works out each morning how dry every block is, checks yesterday's water against the meter, shares limited pump hours and permit volume between the blocks that need it, and starts the valves.
+effort: L
+tags: [irrigation, agriculture, fao-56, home-assistant, water-balance]
+problem: >
+  Most irrigation runs on a fixed timetable. It waters after rain and falls short in a hot week. A soil water balance fixes that on paper, but it drifts as soon as real life differs from the plan:
+  a filter clogs and half the water arrives, a day is missed, a valve sticks open. When several blocks share one pump and one water permit, somebody also has to decide who goes without.
+who: [Farms with several blocks on one pump, Estates and parks with Home Assistant, Irrigation cooperatives]
+bottlenecks:
+  - {before: Valves open on a timetable whatever the weather was, after: "Each block has a daily balance of crop demand, rain and water, and is watered only when it nears its stress limit"}
+  - {before: The spreadsheet assumes that ordered water arrived, after: "The meter reading goes into the balance, and too little, too much or unplanned flow opens a repair ticket"}
+  - {before: "When the pump cannot serve everybody, the first valve wins", after: "Crops in a sensitive stage come first, then the driest, and the grower sees who goes short before anything starts"}
+  - {before: A failed pump is noticed the next day, after: The first meter is read again after 15 minutes and the technician gets a text}
+trigger: {type: schedule, detail: "Every day at 05:00 farm time. A day that is already closed is not planned again."}
+inputs:
+  - {name: blocks, type: "array of blocks with soil, crop stages, sprinkler rate, last balance, meter and sensor readings", source: Postgres and Home Assistant, required: true, notes: "depletionMm is how far the root zone is below full"}
+  - {name: weather, type: "array of {day, et0Mm, rainMm, rainChancePct}", source: Open-Meteo, required: true, notes: "7 past days, today and 3 days ahead"}
+  - {name: gauge, type: "array of {day, rainMm}", source: Postgres, required: false, notes: A gauge reading replaces the modelled rain of that day}
+  - {name: usedM3, type: number, source: Postgres, required: true, notes: Metered volume this month}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Pump hours, monthly permit, volume that may start without asking, shortest useful run, leak limit"}
+  - {name: today, type: date, source: Clock and farm time zone, required: true}
+outputs:
+  - {name: mode, type: "none, auto or ask", destination: Routing}
+  - {name: orders, type: "array of {blockId, minutes, startAfter, volumeM3, script, expectedM3}", destination: Postgres and Home Assistant}
+  - {name: faults, type: "array of {blockId, urgent, title, text}", destination: Jira and SMS}
+  - {name: ledger, type: "array of {blockId, day, depletionMm, deliveredM3, meterM3}", destination: Postgres}
+  - {name: report and question, type: text, destination: Slack}
+  - {name: soilCheckText, type: text, destination: Slack, notes: Blocks whose balance cannot be trusted}
+  - {name: problem, type: text, destination: Slack, notes: Set when weather data is missing. Nothing is planned then}
+steps:
+  - {name: Every morning, kind: trigger, detail: "Finds the farm's date and stops if that day is already closed.", make: Scheduler and PostgreSQL, zapier: Schedule by Zapier and PostgreSQL}
+  - {name: Collect readings, kind: fetch, detail: "Reads the last balance and orders, the rain gauge, water used this month, all meters and sensors, and the weather.", make: "PostgreSQL and HTTP", zapier: "PostgreSQL and Webhooks"}
+  - {name: Check yesterday's water, kind: decision, detail: Compares metered flow with the order and finds blockages and leaks., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Update the balance, kind: logic, detail: "Adds crop demand and subtracts rain and metered water, for every day since the last balance.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Share pump and permit, kind: decision, detail: "Gives minutes to sensitive crops first, then to the driest blocks, until pump hours or permit run out.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask the grower, kind: human, detail: "Large plans and plans that leave a block short need a yes within 3 hours. No answer means no water.", make: Slack, zapier: Slack}
+  - {name: Start the valves, kind: action, detail: Saves each order first and then starts the farm's own timed valve script., make: "PostgreSQL and HTTP", zapier: "PostgreSQL and Webhooks"}
+  - {name: Check the flow, kind: decision, detail: Reads the first meter after 15 minutes and texts the technician if too little water passed., make: "Sleep, HTTP and Twilio", zapier: "Delay, Webhooks and Twilio"}
+  - {name: Report and close the day, kind: store, detail: "Posts the figures for every block, saves the balance and closes the day.", make: "Slack and PostgreSQL", zapier: "Slack and PostgreSQL"}
+decision_rules:
+  - "Total water in mm is (field capacity - wilting point) x root depth in m x 1000. The crop factor follows the four FAO-56 stages."
+  - "Each day: depletion = previous depletion + crop demand - rain - metered water x efficiency, kept between zero and total water. Rain below 20% of reference evapotranspiration is ignored."
+  - "The stress limit is the crop's depletion fraction, adjusted by 0.04 for each mm that demand differs from 5 mm a day and kept between 0.1 and 0.8. Beyond the limit, demand falls in proportion."
+  - "A block is watered when today's demand would take it past the limit. It waits one day if rain is at least 70% likely, half of the forecast amount is enough, and it is at most 10% over the limit."
+  - "The order refills the block, less 10% of total water if rain is at least 50% likely within three days."
+  - "Metered flow below 80% of the order is a supply fault. Above 125%, or more than 5 m3 without an order, puts the block on hold, because a valve may be stuck open."
+  - "A soil sensor that differs from the balance by more than 25% of total water, or a balance older than 7 days, means a soil check and no watering."
+  - "A run shorter than 30 minutes is postponed. The grower is asked when the plan exceeds 500 m3 or any block goes short."
+failure_modes:
+  - {what: Weather has a gap, handling: "No plan is made, and the missing dates are posted. The next run catches up day by day"}
+  - {what: Home Assistant cannot be read, handling: "The ordered volumes are assumed, each block gets a ticket, and the grower sees it. If it is still down at the start, the run stops with the orders saved, and the next morning's meters show the missing water"}
+  - {what: The run crashes after starting valves, handling: "A repeat finds the orders already saved and starts nothing. A missed watering is safer than a double one"}
+  - {what: The internet fails while a valve is open, handling: The script on the farm holds the timer and closes the valve by itself}
+  - {what: The balance drifts, handling: "Probe the soil every two weeks and enter the measured depletion as a new ledger row"}
+idempotency: "One order per block and day, one ledger row per block and day, and one closed run per day, all enforced by primary keys. Only orders that were new in the database start a valve. Repair tickets can repeat if a run fails before it closes the day."
+security: "Reach Home Assistant over HTTPS with a long-lived token of a user who can only run the irrigation scripts. The coordinates go to Open-Meteo. Limit each script to a maximum run time on the farm side."
+limits: "The balance ignores runoff, capillary rise, slope and growing roots, and uses one weather point for the whole farm. Only the first block's flow is checked after 15 minutes. The others are checked the next morning. One pump that serves one block at a time is assumed."
+metrics: [Water applied per hectare and week, Days a block spent beyond its limit, Metered volume against ordered volume, Hours from a fault to its repair]
+setup:
+  - "Create the tables in Postgres. irrigation_blocks: id text primary key, name, crop, area_ha, field_capacity, wilting_point, root_depth_m, depletion_fraction, sown_on date, kc_ini, kc_mid, kc_end, days_ini, days_dev, days_mid, days_late, rate_mm_h, efficiency, critical boolean, script, meter_entity, moisture_entity, active boolean. rain_gauge: day date, rain_mm."
+  - "irrigation_ledger: block_id, day date, depletion_mm, delivered_m3, meter_m3, primary key (block_id, day). irrigation_orders: block_id, day date, minutes int, volume_m3, primary key (block_id, day). irrigation_runs: day date primary key, answer, report."
+  - "Take crop factors, stage lengths and depletion fractions from FAO-56 tables 11, 12 and 22. Measure soil moisture once in each block and enter the first ledger row."
+  - "In Home Assistant write one script for each block. It takes the variables minutes and start_after, waits, opens the valve, waits and closes it. Meters must count total m3, and soil sensors give percent by volume."
+  - "Fill in Settings, set the workflow time zone, and connect Postgres, Home Assistant (bearer token), Slack, Jira and Twilio."
+  - "Run it for two weeks with autoM3 at 0, so that every plan is approved by hand."
+sources:
+  - {title: "FAO Irrigation and Drainage Paper 56, chapter 8", url: "https://www.fao.org/4/x0490e/x0490e0e.htm", note: "Total and readily available water, the adjustment of the depletion fraction, the daily depletion equation and the 20% rule for light rain"}
+  - {title: "NDSU Extension: irrigation scheduling by the checkbook method", url: "https://www.ndsu.edu/agriculture/ag-hub/publications/irrigation-scheduling-checkbook-method", note: "How growers keep the balance by hand, probe the soil every two weeks, use rain gauges and leave room for rain"}
+  - {title: "Home Assistant REST API", url: "https://contributors.home-assistant.io/core/internals/rest-api/", note: "Reading all states or one entity, and calling an action with a bearer token"}
+  - {title: "Home Assistant scripts", url: "https://www.home-assistant.io/integrations/script/", note: "Passing variables to script.turn_on, which does not wait for the script to finish"}
+  - {title: "Triage irrigation incidents (n8n template)", url: "https://n8n.io/workflows/20430", note: "A public workflow that reacts to telemetry alerts. It does not keep a balance or decide how much to water"}

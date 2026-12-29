@@ -1,0 +1,76 @@
+title: Closed-won to onboarding handoff
+summary: Checks that a won deal has everything onboarding needs, finds promises in the sales notes, lets the rep confirm them, and then sets up the project, tasks and channel.
+effort: L
+tags: [handoff, onboarding, hubspot, asana, claude]
+problem: >
+  A deal is won, and onboarding hears about it days later in a chat message. The go-live date is unknown, nobody can say who the technical contact is,
+  and in the third week the customer asks for the free training that sales promised. The promise was in a note that nobody read.
+  Tools that create a project the moment a deal closes only pass the gaps on faster.
+who: [Customer success teams, Sales teams, Implementation teams]
+bottlenecks:
+  - {before: Onboarding chases the rep for missing facts, after: "An incomplete deal goes back to the rep with an exact list, and to the manager after two days"}
+  - {before: Promises stay hidden in sales notes, after: "Each promise is quoted, confirmed by the rep, and becomes a task with an owner and a date"}
+  - {before: The go-live date turns out to be impossible after the kickoff, after: The date is compared with the usual duration of each product before anybody agrees to it}
+  - {before: Somebody copies the same tasks for each customer, after: "The project, tasks, channel and introduction are ready minutes after the rep says yes"}
+trigger: {type: webhook, detail: "A HubSpot workflow sends the deal ID when a deal is won, and again while handoff_status is not done."}
+inputs:
+  - {name: deal, type: "{id, name, amount, currency, closedOn, won, goLive, goal}", source: HubSpot, required: true}
+  - {name: company, type: "{name, country} or null", source: HubSpot, required: true}
+  - {name: contacts, type: "array of {name, email, roles}", source: HubSpot, required: true, notes: Roles are the association labels between deal and contact}
+  - {name: lines, type: "array of {name, sku, quantity, amount}", source: HubSpot, required: true}
+  - {name: notes, type: "array of {on, text}", source: HubSpot, required: false}
+  - {name: read, type: "{promises, concerns, goal}, {error} or null", source: Claude, required: false, notes: "Each point with a quote from the notes"}
+  - {name: plan, type: "array of {sku, product, days, task, role, anchor, offset}", source: Plan tab, required: true, notes: Onboarding steps for each product}
+  - {name: team, type: "array of {name, email, slackId, role, regions, maxOpen}", source: Team tab, required: true}
+  - {name: load, type: "array of {email, open}", source: Postgres, required: true, notes: Onboardings that are not live yet}
+  - {name: rules, type: object, source: Settings, required: true}
+outputs:
+  - {name: missing, type: array of text, destination: Slack and a HubSpot task, notes: What the rep must add}
+  - {name: question, type: text, destination: Slack, notes: What the rep confirms}
+  - {name: tasks, type: "array of {name, dueOn, assignee, notes}", destination: Asana}
+  - {name: brief, type: text, destination: Asana and Slack, notes: Everything onboarding must know}
+  - {name: introduction, type: text, destination: HubSpot task, notes: An email draft for the rep}
+  - {name: escalation, type: text, destination: Sales manager}
+steps:
+  - {name: Take the deal once, kind: trigger, detail: "Answers HubSpot, and claims the deal in Postgres so that two requests cannot start two onboardings.", make: Webhook and Postgres, zapier: Webhooks and Postgres}
+  - {name: Collect everything sales knows, kind: fetch, detail: "Reads the deal, company, contacts with their roles, products and notes.", make: HubSpot, zapier: HubSpot}
+  - {name: Find promises, kind: ai, detail: "Claude lists promises, concerns and the goal, each with a quote.", make: Anthropic Claude, zapier: Anthropic}
+  - {name: Check the handoff, kind: logic, detail: "Looks for gaps, checks the quotes and the date, chooses the CSM and plans the tasks.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Get what is missing, kind: action, detail: "Tells the rep, creates a task for tomorrow, and tells the manager after two days.", make: Slack and HubSpot, zapier: Slack and HubSpot}
+  - {name: Let the rep confirm, kind: human, detail: "Shows the goal, the date and each promise. No, or no answer in two days, leaves the handoff open.", make: Slack, zapier: Slack}
+  - {name: Start onboarding, kind: action, detail: "Creates the channel, project and tasks, and gives the rep an introduction to send.", make: Slack and Asana, zapier: Slack and Asana}
+  - {name: Close the handoff, kind: store, detail: Marks the deal in HubSpot and Postgres as done., make: HubSpot and Postgres, zapier: HubSpot and Postgres}
+decision_rules:
+  - "Required: a company, a business sponsor and a technical contact with an email, a future go-live date, the customer's goal, and products."
+  - "Products must add up to the deal amount within 1%, which allows for rounding."
+  - "A promise, a concern or a goal from the notes counts only if its quote is really in a note. Promises without proof are shown to the rep separately."
+  - "Kickoff is within two working days for deals of 40000 or more, and within five for the rest."
+  - "Go-live is too soon when it is earlier than the kickoff plus the usual days of the slowest product. This is a warning, because the rep may know better."
+  - "The CSM must cover the country and have room. The one with the smallest share of open onboardings is chosen."
+  - "Tasks count from the kickoff or back from go-live, and never end on a weekend."
+ai:
+  role: "Claude reads the sales notes and returns promises, concerns and the customer's goal, each with the exact words that prove it."
+  guardrail: "The code drops every point whose quote is not in the notes, and the rep confirms the rest. If Claude fails, the rep is told that promises were not checked. Claude writes nothing to the customer."
+failure_modes:
+  - {what: HubSpot sends the same deal twice, handling: "The second request finds the deal claimed or done and stops"}
+  - {what: The deal changes while the rep is asked, handling: "A new request asks again with the new facts, and an answer to the older question has no effect"}
+  - {what: The channel name exists or Slack fails, handling: The brief goes to the team channel and onboarding goes on}
+  - {what: "The run stops while the project is created", handling: "The row stays on creating and is not repeated, because that could make a second project. Finish it by hand, or delete the project and set the row to open"}
+  - {what: The run stops before the rep is asked, handling: "After an hour the next request from HubSpot takes the deal again"}
+idempotency: "The handoffs table holds one row per deal with a status: working, asked, open, creating or done. Each step moves the row only from the status it expects, so one deal gives one project."
+security: "Protect the webhook with a secret header. Sales notes go to Claude and may contain opinions about people, so tell your sales team. The channel is visible to everybody in the workspace unless you change it to private. Give the Asana and HubSpot tokens only the access they need."
+limits: "Weekends are skipped, public holidays are not. Only notes are read, not emails or call recordings. It reads up to 100 products and notes for each deal. It does not check whether the contract is signed."
+metrics: [Hours from won to a complete handoff, Share of deals complete at the first check, Promises found after the kickoff, Share of customers live on the agreed date]
+setup:
+  - "Create the table handoffs (deal_id text PRIMARY KEY, status text, attempt int, updated_at timestamptz, problem text, csm_email text, go_live date, project_url text)."
+  - "In HubSpot, add the deal properties go_live_date (date), success_criteria, handoff_status and onboarding_project_url, and the labels Business sponsor and Technical contact between deals and contacts."
+  - "Build a HubSpot workflow: when a deal is won, send a webhook with dealId. Wait two days, and send it again if handoff_status is not done. Use the API key option and set the same header in n8n."
+  - "Create a Google Sheet with two tabs. Plan: sku, product, days, task, role, anchor, offsetDays, where sku * is for every order and anchor is start or golive. Team: name, email, slackId, role, regions, maxOpen."
+  - "Connect HubSpot, Postgres, Google Sheets, Claude, Slack and Asana. The Slack app needs permission to create channels and invite people."
+sources:
+  - {title: "Tray.ai: How to build a closed-won to onboarding handoff", url: "https://tray.ai/automate/closed-won-to-onboarding-handoff/", note: "Required facts, incomplete handoffs stay with the rep, and the rep confirms promises"}
+  - {title: "HubSpot: Use webhooks in workflows", url: "https://knowledge.hubspot.com/workflows/how-do-i-use-webhooks-with-hubspot-workflows", note: Sending the deal with an API key in the header}
+  - {title: "HubSpot: Associate records", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/associations/associate-records/guide.md", note: Labels between deals and contacts}
+  - {title: "Asana: Create a project", url: "https://developers.asana.com/reference/createproject", note: "Workspace, dates and notes of a project"}
+  - {title: "Asana: Create a task", url: "https://developers.asana.com/reference/createtask", note: "Project, due date, and an email as assignee"}
+  - {title: "Slack: conversations.create", url: "https://docs.slack.dev/reference/methods/conversations.create", note: "Rules for channel names and the name_taken error"}

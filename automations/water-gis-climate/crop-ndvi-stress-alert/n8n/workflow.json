@@ -1,0 +1,1939 @@
+{
+  "name": "Crop stress alerts from each field's own NDVI history",
+  "nodes": [
+    {
+      "id": "0253941e-fc97-54d1-ba9a-477cc4532760",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Crop stress alerts from each field's own NDVI history\nCompares every field's satellite greenness with the same field and crop at the same age in earlier seasons, sends a scout when two clear images in a row are low, and follows up until somebody has looked.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet. Fields: id, name, crop, latitude, longitude, polygon (GeoJSON), sownOn, harvestedOn, judgeFromDay, judgeToDay, scoutPhone. Seasons: fieldId, crop, sownOn. Alerts: loggedAt, fieldId, sownOn, event, level, ndvi, usual, drop, z. Visits: visitedOn, fieldId, outcome, cause.\n2. Format all dates as plain text such as 2026-08-10. Fill Visits from a form with the outcomes \"confirmed\" and \"no problem\".\n3. Register an OAuth client in the Copernicus Data Space dashboard. In n8n use an OAuth2 credential with the client credentials grant. The Python and Rust versions read a token from CDSE_ACCESS_TOKEN.\n4. Connect Google Sheets, Slack, Gmail and Twilio, and fill in Settings.\n5. Run it for a month beside your normal scouting rounds, compare it with the Visits tab and adjust the limits.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 551
+      }
+    },
+    {
+      "id": "ed6d49b8-1a0b-5669-a699-d41fc3fae1c1",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Read the farm records",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "8c18827d-4729-5efb-bfb3-a67f2e0f03d0",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Measure this season and earlier ones",
+        "width": 1180,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "68ab3632-2092-59ca-b267-ee5bcdc92c92",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2690,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Judge every field",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "d75bc594-be3b-5ad2-a0ad-46a907c26b70",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Act on each field",
+        "width": 940,
+        "height": 1090,
+        "color": 5
+      }
+    },
+    {
+      "id": "cc4f3073-faa8-57d3-8ed2-3338bce88228",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Report the bigger picture",
+        "width": 460,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "f1e4765f-3f94-52e1-ad47-6c8eecb92f87",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4790,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Remember",
+        "width": 700,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "dda08142-66e6-568c-b604-f723e273a0a9",
+      "name": "Monday and Thursday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 5 * * 1,4"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7123a8d3-de38-578c-8493-5e22f010aec5",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#agronomy\",\n  \"agronomistEmail\": \"agronomist@example.com\",\n  \"managerEmail\": \"farm-manager@example.com\",\n  \"smsFrom\": \"+15005550006\",\n  \"visitFormUrl\": \"https://forms.example.com/field-visit\",\n  \"minClearPct\": 70,\n  \"minSeasons\": 2,\n  \"stressZ\": -1.5,\n  \"severeZ\": -2.5,\n  \"stressDrop\": 0.08,\n  \"severeDrop\": 0.15,\n  \"sdFloor\": 0.04,\n  \"answerDays\": 4,\n  \"muteDays\": 21\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "1a5ec671-0380-55df-b470-b7d225bc8885",
+      "name": "Read fields",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Fields"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "48a3261a-1bac-537e-8bd9-ae01d9213157",
+      "name": "Read earlier seasons",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Seasons"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "87d57afc-7e6f-5330-ba6c-3a01dc4793f9",
+      "name": "Read alert log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Alerts"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "419b4013-3003-5e0a-aa4d-58ec49946d10",
+      "name": "Read scout visits",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Visits"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Filled by the form that scouts open from the text message",
+      "notesInFlow": true
+    },
+    {
+      "id": "f8acd5f1-6ccf-54b2-980c-3278ffea6f34",
+      "name": "Plan image windows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString(), today = now.slice(0, 10);\nconst { minSeasons } = $('Settings').first().json;\nconst dayOf = (sown, date) => (Date.parse(date) - Date.parse(sown)) / 86400000;\nconst plus = (date, days) => new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);\nconst seasons = $('Read earlier seasons').all().map((i) => i.json);\nconst fields = [], windows = [], skipped = [];\nfor (const { json: f } of $('Read fields').all()) {\n  if (!f.id || f.harvestedOn) continue;\n  const skip = (reason) => skipped.push({ name: f.name, reason });\n  let geometry = null;\n  try { geometry = JSON.parse(f.polygon); } catch { /* reported below */ }\n  if (geometry?.type !== 'Polygon') { skip('the outline is not a GeoJSON polygon'); continue; }\n  const day = dayOf(f.sownOn, today);\n  if (!(day >= f.judgeFromDay && day <= f.judgeToDay)) { skip(`day ${day}, judged from day ${f.judgeFromDay} to ${f.judgeToDay}`); continue; }\n  // The same crop in the same field, compared at the same number of days after sowing.\n  const same = seasons.filter((s) => s.fieldId === f.id && s.crop === f.crop && s.sownOn < f.sownOn).map((s) => s.sownOn).sort().slice(-5);\n  if (same.length < minSeasons) { skip(`${same.length} earlier ${f.crop} season(s) on record, ${minSeasons} needed`); continue; }\n  fields.push({ id: f.id, name: f.name, crop: f.crop, latitude: f.latitude, longitude: f.longitude, sownOn: f.sownOn, day, scoutPhone: f.scoutPhone });\n  windows.push({ fieldId: f.id, sownOn: f.sownOn, from: plus(today, -25), to: plus(today, 1), geometry });\n  for (const sown of same) windows.push({ fieldId: f.id, sownOn: sown, from: plus(sown, day - 33), to: plus(sown, day + 9), geometry });\n}\nreturn [{ json: { now, fields, windows, skipped } }];"
+      }
+    },
+    {
+      "id": "59a28394-5f37-5d88-a90e-3ec0f89e0f71",
+      "name": "Fields to judge?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5ce860c2-a2f2-5080-b42d-84590d22048c",
+              "leftValue": "={{ $json.fields.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a411f585-6c73-50fd-a139-17819327510c",
+      "name": "One item per window",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "windows",
+        "options": {}
+      }
+    },
+    {
+      "id": "a28c9e6a-a129-5295-a080-7df7483d1e29",
+      "name": "Measure greenness",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://sh.dataspace.copernicus.eu/statistics/v1",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  input: { bounds: { geometry: $json.geometry }, data: [{ type: 'sentinel-2-l2a', dataFilter: { mosaickingOrder: 'leastCC' } }] },\n  aggregation: { timeRange: { from: $json.from + 'T00:00:00Z', to: $json.to + 'T00:00:00Z' }, aggregationInterval: { of: 'P1D' }, resx: 0.00009, resy: 0.00009, evalscript: [\n    '//VERSION=3',\n    'function setup() { return { input: [\"B04\", \"B08\", \"SCL\", \"dataMask\"], output: [{ id: \"green\", bands: 1 }, { id: \"clear\", bands: 1 }, { id: \"dataMask\", bands: 1 }] }; }',\n    'function evaluatePixel(s) {',\n    '  const clear = [4, 5, 7].includes(s.SCL) && s.B08 + s.B04 > 0 ? 1 : 0;',\n    '  return { green: [clear ? (s.B08 - s.B04) / (s.B08 + s.B04) : 0], clear: [clear], dataMask: [s.dataMask] };',\n    '}'].join('\\n') },\n}) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Daily NDVI inside the field outline, cloud masked",
+      "notesInFlow": true
+    },
+    {
+      "id": "d31da4af-c2f9-5a2f-af3b-5734982c6809",
+      "name": "Fetch rain and water demand",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.open-meteo.com/v1/forecast",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "latitude",
+              "value": "={{ $json.fields.map((f) => f.latitude).join(',') }}"
+            },
+            {
+              "name": "longitude",
+              "value": "={{ $json.fields.map((f) => f.longitude).join(',') }}"
+            },
+            {
+              "name": "daily",
+              "value": "precipitation_sum,et0_fao_evapotranspiration"
+            },
+            {
+              "name": "past_days",
+              "value": "21"
+            },
+            {
+              "name": "forecast_days",
+              "value": "0"
+            },
+            {
+              "name": "timezone",
+              "value": "UTC"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Last 21 days, one request for all fields",
+      "notesInFlow": true
+    },
+    {
+      "id": "8ce3bad3-546b-59bf-aaaa-871a6b1d68fe",
+      "name": "Wait for images and weather",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "d882a019-92b1-5759-be15-aca41d508299",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Plan image windows').first().json, all = (name) => $(name).all().map((i) => i.json);\nconst round = (n, d) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst { sheetId, slackChannel, agronomistEmail, managerEmail, smsFrom, ...settings } = $('Settings').first().json;\nconst [images, weather] = plan.fields.length ? [all('Measure greenness'), all('Fetch rain and water demand')] : [[], []];\nconst [events, visits] = [all('Read alert log'), all('Read scout visits')];\nconst read = (w, reply) => reply.data.flatMap(({ interval, outputs }) => {\n  const mean = (id) => outputs[id].bands.B0.stats.mean, clear = mean('clear'), date = interval.from.slice(0, 10);\n  if (typeof clear !== 'number' || !(clear > 0)) return []; // \"NaN\" when the field was outside the image\n  return [{ date, day: (Date.parse(date) - Date.parse(w.sownOn)) / 86400000, ndvi: round(mean('green') / clear, 3), clearPct: round(clear * 100, 0) }];\n});\nconst water = (d) => {\n  if (!d?.daily) return null;\n  const total = (list) => (list.includes(null) ? null : round(list.reduce((s, v) => s + v, 0), 1));\n  const [rainMm, demandMm] = [total(d.daily.precipitation_sum), total(d.daily.et0_fao_evapotranspiration)];\n  return rainMm === null || demandMm === null ? null : { rainMm, demandMm };\n};\nconst fields = plan.fields.map(({ latitude, longitude, ...f }, i) => {\n  const mine = plan.windows.map((w, j) => ({ w, reply: images[j] })).filter(({ w }) => w.fieldId === f.id);\n  const failed = mine.some(({ reply }) => reply.error);\n  return { ...f, failed, current: failed ? [] : read(mine[0].w, mine[0].reply), seasons: failed ? [] : mine.slice(1).map(({ w, reply }) => ({ sownOn: w.sownOn, images: read(w, reply) })), weather: water(weather[i]),\n    events: events.filter((e) => e.fieldId === f.id && e.sownOn === f.sownOn).map((e) => ({ loggedAt: e.loggedAt, event: e.event, level: e.level, drop: e.drop })),\n    visits: visits.filter((v) => v.fieldId === f.id && v.visitedOn >= f.sownOn).map((v) => ({ visitedOn: v.visitedOn, outcome: v.outcome })) };\n});\nreturn [{ json: { now: plan.now, fields, skipped: plan.skipped, settings } }];"
+      }
+    },
+    {
+      "id": "bc667221-b322-59cc-af38-d702063e1d38",
+      "name": "Judge fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst average = (list) => list.reduce((s, x) => s + x, 0) / list.length;\nconst daysBetween = (a, b) => (Date.parse(a) - Date.parse(b)) / 86400000;\nconst NEAR_DAYS = 8; // images this close in days after sowing describe the same growth stage\nconst OPENING = ['visit', 'grouped', 'worse', 'escalate'];\nconst LABELS = { visit: 'to visit', grouped: 'covered by a sample visit', worse: 'getting worse', escalate: 'without a visit', open: 'waiting for news', watch: 'low once, watching', muted: 'low but checked', cleared: 'bare all at once', recovered: 'recovered', ok: 'normal' };\n\n// How far one image is below the same field in earlier seasons at the same age.\nfunction score(image, seasons, s) {\n  const values = seasons.map(({ images }) => images.filter((o) => o.clearPct >= s.minClearPct && Math.abs(o.day - image.day) <= NEAR_DAYS).map((o) => o.ndvi)).filter((v) => v.length).map(average);\n  if (values.length < s.minSeasons) return null;\n  const mean = average(values);\n  const sd = Math.sqrt(values.reduce((t, v) => t + (v - mean) ** 2, 0) / (values.length - 1));\n  const drop = round(mean - image.ndvi, 3), z = round((image.ndvi - mean) / Math.max(sd, s.sdFloor), 2);\n  const level = z <= s.severeZ && drop >= s.severeDrop ? 'severe' : z <= s.stressZ && drop >= s.stressDrop ? 'stress' : 'ok';\n  return { ndvi: image.ndvi, usual: round(mean, 2), drop, z, level, day: image.day, date: image.date };\n}\n\nfunction judge(f, now, s) {\n  if (f.failed) return { status: null, reason: 'the image service did not answer' };\n  const clear = f.current.filter((o) => o.clearPct >= s.minClearPct).sort((a, b) => a.day - b.day);\n  if (!clear.length) return { status: null, reason: 'no clear image in 25 days' };\n  const [last, before] = [score(clear.at(-1), f.seasons, s), clear.length > 1 ? score(clear.at(-2), f.seasons, s) : null];\n  if (!last) return { status: null, reason: 'too few clear images in earlier seasons' };\n\n  if (clear.length > 1 && last.ndvi <= 0.25 && round(clear.at(-2).ndvi - last.ndvi, 3) >= 0.3) return { ...last, status: f.events.some((e) => e.event === 'cleared') ? 'open' : 'cleared' };\n\n  // The log is a list of events. Anything after the last recovery is still open, unless a scout found no problem.\n  const opened = f.events.slice(f.events.findLastIndex((e) => e.event === 'recovered') + 1).filter((e) => OPENING.includes(e.event));\n  const newest = opened.at(-1);\n  const visits = [...f.visits].sort((a, b) => (a.visitedOn < b.visitedOn ? -1 : 1));\n  const seen = visits.at(-1);\n  const answered = newest && seen && seen.visitedOn >= newest.loggedAt.slice(0, 10);\n  const dismissed = Boolean(answered && seen.outcome === 'no problem');\n  const open = newest && !dismissed;\n\n  if (last.level === 'ok') {\n    if (open && last.z > -1 && before && before.z > -1) return { ...last, status: 'recovered' };\n    return { ...last, status: open ? 'open' : 'ok' };\n  }\n  if (!open && (!before || before.level === 'ok')) return { ...last, status: 'watch' }; // one low image can be haze\n  if (dismissed && daysBetween(now.slice(0, 10), seen.visitedOn) <= s.muteDays && last.drop < round(newest.drop + 0.05, 3)) return { ...last, status: 'muted' };\n  if (!open) return { ...last, status: 'visit' };\n  if (last.level === 'severe' && newest.level === 'stress' && before && before.level !== 'ok') return { ...last, status: 'worse' };\n  const waiting = ['visit', 'worse'].includes(newest.event) && !answered && daysBetween(now, newest.loggedAt) >= s.answerDays;\n  return { ...last, status: waiting ? 'escalate' : 'open' };\n}\n\nfunction hint(w) {\n  if (!w) return 'No weather data.';\n  const facts = `${w.rainMm} mm of rain against ${w.demandMm} mm of water demand in 21 days`;\n  if (w.rainMm < w.demandMm * 0.3) return `Dry: ${facts}. Check soil moisture and irrigation first.`;\n  if (w.rainMm > w.demandMm * 2) return `Very wet: ${facts}. Check for standing water first.`;\n  return `Weather does not explain it: ${facts}. Check pests, disease and nutrients first.`;\n}\n\nmodule.exports = function run({ now, fields, skipped, settings }) {\n  const judged = fields.map((f) => ({ f, ...judge(f, now, settings) }));\n  const known = judged.filter((j) => j.status);\n  const shared = [];\n  for (const crop of [...new Set(known.map((j) => j.f.crop))].sort()) {\n    const group = known.filter((j) => j.f.crop === crop);\n    const low = group.filter((j) => ['stress', 'severe'].includes(j.level) && j.status !== 'watch');\n    const fresh = group.filter((j) => j.status === 'visit').sort((a, b) => a.z - b.z || (a.f.id < b.f.id ? -1 : 1));\n    if (group.length < 4 || low.length * 2 < group.length || fresh.length < 3) continue;\n    for (const j of fresh.slice(2)) j.status = 'grouped';\n    const list = low.map((j) => `- ${j.f.name}: ${j.ndvi} now, ${j.usual} usual, z ${j.z}. ${hint(j.f.weather)}`).join('\\n');\n    shared.push({ crop, subject: `${low.length} of ${group.length} ${crop} fields are below normal`,\n      text: `${low.length} of ${group.length} ${crop} fields are less green than in earlier seasons at the same age. A shared cause such as weather, seed or fertiliser is likely.\\n\\n${list}\\n\\nScouts were sent only to the two worst new ones: ${fresh.slice(0, 2).map((j) => j.f.name).join(' and ')}.` });\n  }\n\n  const actions = [], rows = [];\n  for (const { f, status, level, ndvi, usual, drop, z, day } of known) {\n    if (['open', 'watch', 'muted', 'ok'].includes(status)) continue;\n    const numbers = `NDVI ${ndvi} on day ${day}, usually ${usual}`;\n    rows.push({ fieldId: f.id, sownOn: f.sownOn, event: status, level, ndvi, usual, drop, z });\n    if (status === 'grouped') continue;\n    const form = `Report: ${settings.visitFormUrl}`;\n    const [text, sms] = {\n      visit: [`${f.name} (${f.crop}) needs a visit. ${numbers} (${level}). ${hint(f.weather)}`, `Please visit ${f.name}. ${numbers}. ${hint(f.weather)} ${form}`],\n      worse: [`${f.name} (${f.crop}) went from stress to severe. ${numbers}. ${hint(f.weather)}`, `${f.name} is getting worse. ${numbers}. Please go today. ${form}`],\n      escalate: [`Nobody has reported a visit to ${f.name} (${f.crop}), which was asked for more than ${settings.answerDays} days ago. ${numbers} (${level}). Scout: ${f.scoutPhone}. ${hint(f.weather)}`, ''],\n      recovered: [`${f.name} (${f.crop}) is back to normal. ${numbers}.`, ''],\n      cleared: [`${f.name} (${f.crop}) turned bare between two images. ${numbers}.`, `${f.name} looks bare since the last image. Was it harvested or cut? If not, please go and look. ${form}`],\n    }[status];\n    actions.push({ action: status, fieldId: f.id, name: f.name, phone: f.scoutPhone, text, sms });\n  }\n  const counts = Object.keys(LABELS).map((k) => [known.filter((j) => j.status === k).length, LABELS[k]]).filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);\n  const missed = [...skipped, ...judged.filter((j) => !j.status).map((j) => ({ name: j.f.name, reason: j.reason }))];\n  return {\n    fields: judged.map((j) => ({ id: j.f.id, status: j.status ?? 'not judged', level: j.level ?? null, usual: j.usual ?? null, drop: j.drop ?? null, z: j.z ?? null })),\n    actions, shared, rows,\n    summary: `Field check ${now.slice(0, 10)}: ${counts.join(', ') || 'no field could be judged'}.${missed.length ? `\\nNot judged:\\n${missed.map((m) => `- ${m.name}: ${m.reason}`).join('\\n')}` : ''}`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "8202d363-cb29-5c40-a559-1f5fe443ec99",
+      "name": "One item per action",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "actions",
+        "options": {}
+      }
+    },
+    {
+      "id": "21adcb3a-b63d-53ae-9760-48d6ca4bb379",
+      "name": "Route by action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 5,
+        "output": "={{ ['visit', 'worse', 'escalate', 'recovered', 'cleared'].indexOf($json.action) }}"
+      }
+    },
+    {
+      "id": "fcba7d62-4f98-59b3-a354-5f000d5d159a",
+      "name": "Text the scout",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "={{ $('Settings').first().json.smsFrom }}",
+        "to": "={{ $json.phone }}",
+        "message": "={{ $json.sms }}"
+      }
+    },
+    {
+      "id": "11f9c440-36e0-58e4-9c8d-a6dee053cbec",
+      "name": "Post new visit",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:seedling: {{ $('One item per action').item.json.text }}"
+      }
+    },
+    {
+      "id": "84b6fcaf-9579-54f4-af86-fa5e3612948e",
+      "name": "Text the scout again",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        3780,
+        200
+      ],
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "={{ $('Settings').first().json.smsFrom }}",
+        "to": "={{ $json.phone }}",
+        "message": "={{ $json.sms }}"
+      }
+    },
+    {
+      "id": "3fdf03ed-520c-5496-988e-af378cb04b8d",
+      "name": "Email agronomist",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4020,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.agronomistEmail }}",
+        "subject": "=Getting worse: {{ $('One item per action').item.json.name }}",
+        "emailType": "text",
+        "message": "={{ $('One item per action').item.json.text }}"
+      }
+    },
+    {
+      "id": "45aab5bd-a951-5e2c-8164-3b4e95ceed03",
+      "name": "Email farm manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3780,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.managerEmail }}",
+        "subject": "=No visit yet: {{ $json.name }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "31d867b0-5f4a-5d26-bf2d-d271afa8ad98",
+      "name": "Post recovery",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:white_check_mark: {{ $json.text }}"
+      }
+    },
+    {
+      "id": "a1989038-3f46-5c47-90cd-05fccb52ec0f",
+      "name": "Ask if it was harvested",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        3780,
+        800
+      ],
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "={{ $('Settings').first().json.smsFrom }}",
+        "to": "={{ $json.phone }}",
+        "message": "={{ $json.sms }}"
+      }
+    },
+    {
+      "id": "536578cf-fc52-5f9a-bd13-d1b7b403e2e0",
+      "name": "One item per affected crop",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "shared",
+        "options": {}
+      }
+    },
+    {
+      "id": "9887906f-be84-5f9c-a217-c71cbca4b5f5",
+      "name": "Email shared cause",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.agronomistEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      },
+      "notes": "Many fields at once point to weather or a supply problem",
+      "notesInFlow": true
+    },
+    {
+      "id": "656ae348-5d4d-5e48-bc0f-78507c79845f",
+      "name": "Post summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.summary }}"
+      }
+    },
+    {
+      "id": "c43931fa-c35d-5fdb-b4e9-c020eef5c181",
+      "name": "Wait for messages",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 7
+      }
+    },
+    {
+      "id": "0aa628ff-cf13-5b76-a5ff-44648ab8f8ea",
+      "name": "Rows to log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge fields').first().json.rows.map((r) => ({ json: { loggedAt: $('Build input').first().json.now, ...r } }));"
+      }
+    },
+    {
+      "id": "9edc45bd-5d64-5c83-a75e-a96b9e9e23ee",
+      "name": "Append alert log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Alerts"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Written after the messages, so a failed run tells people again",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Monday and Thursday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read fields": {
+      "main": [
+        [
+          {
+            "node": "Read earlier seasons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier seasons": {
+      "main": [
+        [
+          {
+            "node": "Read alert log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read alert log": {
+      "main": [
+        [
+          {
+            "node": "Read scout visits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read scout visits": {
+      "main": [
+        [
+          {
+            "node": "Plan image windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan image windows": {
+      "main": [
+        [
+          {
+            "node": "Fields to judge?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fields to judge?": {
+      "main": [
+        [
+          {
+            "node": "One item per window",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch rain and water demand",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per window": {
+      "main": [
+        [
+          {
+            "node": "Measure greenness",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure greenness": {
+      "main": [
+        [
+          {
+            "node": "Wait for images and weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch rain and water demand": {
+      "main": [
+        [
+          {
+            "node": "Wait for images and weather",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for images and weather": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge fields": {
+      "main": [
+        [
+          {
+            "node": "One item per action",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per affected crop",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per action": {
+      "main": [
+        [
+          {
+            "node": "Route by action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by action": {
+      "main": [
+        [
+          {
+            "node": "Text the scout",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Text the scout again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email farm manager",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post recovery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask if it was harvested",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text the scout": {
+      "main": [
+        [
+          {
+            "node": "Post new visit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text the scout again": {
+      "main": [
+        [
+          {
+            "node": "Email agronomist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per affected crop": {
+      "main": [
+        [
+          {
+            "node": "Email shared cause",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post new visit": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email agronomist": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Email farm manager": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Post recovery": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Ask if it was harvested": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Email shared cause": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Post summary": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Wait for messages": {
+      "main": [
+        [
+          {
+            "node": "Rows to log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows to log": {
+      "main": [
+        [
+          {
+            "node": "Append alert log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Monday and Thursday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read fields": [
+      {
+        "json": {
+          "id": "north",
+          "name": "North block",
+          "crop": "maize",
+          "latitude": -0.75,
+          "longitude": 36.4,
+          "polygon": "{\"type\": \"Polygon\", \"coordinates\": [[[36.4, -0.75], [36.403999999999996, -0.75], [36.403999999999996, -0.747], [36.4, -0.747], [36.4, -0.75]]]}",
+          "sownOn": "2026-08-10",
+          "harvestedOn": "",
+          "judgeFromDay": 30,
+          "judgeToDay": 110,
+          "scoutPhone": "+15005550011"
+        }
+      },
+      {
+        "json": {
+          "id": "river",
+          "name": "River plot",
+          "crop": "beans",
+          "latitude": -0.76,
+          "longitude": 36.42,
+          "polygon": "{\"type\": \"Polygon\", \"coordinates\": [[[36.42, -0.76], [36.424, -0.76], [36.424, -0.757], [36.42, -0.757], [36.42, -0.76]]]}",
+          "sownOn": "2026-10-05",
+          "harvestedOn": "",
+          "judgeFromDay": 30,
+          "judgeToDay": 110,
+          "scoutPhone": "+15005550011"
+        }
+      },
+      {
+        "json": {
+          "id": "hill",
+          "name": "Hill block",
+          "crop": "maize",
+          "latitude": -0.77,
+          "longitude": 36.41,
+          "polygon": "{\"type\": \"Polygon\", \"coordinates\": [[[36.41, -0.77], [36.413999999999994, -0.77], [36.413999999999994, -0.767], [36.41, -0.767], [36.41, -0.77]]]}",
+          "sownOn": "2026-08-05",
+          "harvestedOn": "",
+          "judgeFromDay": 30,
+          "judgeToDay": 110,
+          "scoutPhone": "+15005550012"
+        }
+      },
+      {
+        "json": {
+          "id": "gate",
+          "name": "Gate block",
+          "crop": "maize",
+          "latitude": -0.78,
+          "longitude": 36.43,
+          "polygon": "{\"type\": \"Polygon\", \"coordinates\": [[[36.43, -0.78], [36.434, -0.78], [36.434, -0.777], [36.43, -0.777], [36.43, -0.78]]]}",
+          "sownOn": "2026-08-08",
+          "harvestedOn": "",
+          "judgeFromDay": 30,
+          "judgeToDay": 110,
+          "scoutPhone": "+15005550012"
+        }
+      },
+      {
+        "json": {
+          "id": "old",
+          "name": "Old orchard",
+          "crop": "maize",
+          "latitude": -0.79,
+          "longitude": 36.43,
+          "polygon": "{\"type\": \"Polygon\", \"coordinates\": [[[36.43, -0.79], [36.434, -0.79], [36.434, -0.787], [36.43, -0.787], [36.43, -0.79]]]}",
+          "sownOn": "2026-03-01",
+          "harvestedOn": "2026-07-30",
+          "judgeFromDay": 30,
+          "judgeToDay": 110,
+          "scoutPhone": "+15005550012"
+        }
+      }
+    ],
+    "Read earlier seasons": [
+      {
+        "json": {
+          "fieldId": "north",
+          "crop": "maize",
+          "sownOn": "2023-08-14"
+        }
+      },
+      {
+        "json": {
+          "fieldId": "north",
+          "crop": "maize",
+          "sownOn": "2024-08-09"
+        }
+      },
+      {
+        "json": {
+          "fieldId": "north",
+          "crop": "maize",
+          "sownOn": "2025-08-12"
+        }
+      },
+      {
+        "json": {
+          "fieldId": "north",
+          "crop": "beans",
+          "sownOn": "2025-03-20"
+        }
+      },
+      {
+        "json": {
+          "fieldId": "hill",
+          "crop": "maize",
+          "sownOn": "2024-08-06"
+        }
+      },
+      {
+        "json": {
+          "fieldId": "hill",
+          "crop": "maize",
+          "sownOn": "2025-08-10"
+        }
+      },
+      {
+        "json": {
+          "fieldId": "gate",
+          "crop": "maize",
+          "sownOn": "2025-08-11"
+        }
+      }
+    ],
+    "Read alert log": [
+      {
+        "json": {
+          "loggedAt": "2026-10-12T05:00:00.000Z",
+          "fieldId": "hill",
+          "sownOn": "2026-08-05",
+          "event": "visit",
+          "level": "severe",
+          "ndvi": 0.5,
+          "usual": 0.62,
+          "drop": 0.16,
+          "z": -3
+        }
+      },
+      {
+        "json": {
+          "loggedAt": "2025-10-13T05:00:00.000Z",
+          "fieldId": "north",
+          "sownOn": "2025-08-12",
+          "event": "visit",
+          "level": "stress",
+          "ndvi": 0.5,
+          "usual": 0.62,
+          "drop": 0.09,
+          "z": -3
+        }
+      }
+    ],
+    "Read scout visits": [
+      {
+        "json": {
+          "visitedOn": "2026-09-20",
+          "fieldId": "hill",
+          "outcome": "confirmed",
+          "cause": "weeds"
+        }
+      }
+    ],
+    "Measure greenness": [
+      {
+        "json": {
+          "data": [
+            {
+              "interval": {
+                "from": "2026-10-08T00:00:00Z",
+                "to": "2026-10-09T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": "NaN",
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": "NaN",
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "interval": {
+                "from": "2026-10-11T00:00:00Z",
+                "to": "2026-10-12T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.45,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "interval": {
+                "from": "2026-10-13T00:00:00Z",
+                "to": "2026-10-14T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.04,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.2,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "interval": {
+                "from": "2026-10-16T00:00:00Z",
+                "to": "2026-10-17T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.3895,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.95,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "status": "OK"
+        }
+      },
+      {
+        "json": {
+          "data": [
+            {
+              "interval": {
+                "from": "2023-10-17T00:00:00Z",
+                "to": "2023-10-18T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.6,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "status": "OK"
+        }
+      },
+      {
+        "json": {
+          "data": [
+            {
+              "interval": {
+                "from": "2024-10-14T00:00:00Z",
+                "to": "2024-10-15T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.64,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "status": "OK"
+        }
+      },
+      {
+        "json": {
+          "data": [
+            {
+              "interval": {
+                "from": "2025-10-13T00:00:00Z",
+                "to": "2025-10-14T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.59,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "interval": {
+                "from": "2025-10-21T00:00:00Z",
+                "to": "2025-10-22T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.65,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "status": "OK"
+        }
+      },
+      {
+        "json": {
+          "data": [
+            {
+              "interval": {
+                "from": "2026-10-12T00:00:00Z",
+                "to": "2026-10-13T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.5,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "interval": {
+                "from": "2026-10-17T00:00:00Z",
+                "to": "2026-10-18T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.47,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "status": "OK"
+        }
+      },
+      {
+        "json": {
+          "data": [
+            {
+              "interval": {
+                "from": "2024-10-15T00:00:00Z",
+                "to": "2024-10-16T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.6,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "status": "OK"
+        }
+      },
+      {
+        "json": {
+          "data": [
+            {
+              "interval": {
+                "from": "2025-10-21T00:00:00Z",
+                "to": "2025-10-22T00:00:00Z"
+              },
+              "outputs": {
+                "green": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 0.64,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                },
+                "clear": {
+                  "bands": {
+                    "B0": {
+                      "stats": {
+                        "min": 0,
+                        "max": 1,
+                        "mean": 1.0,
+                        "stDev": 0.05,
+                        "sampleCount": 1560,
+                        "noDataCount": 210
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "status": "OK"
+        }
+      }
+    ],
+    "Fetch rain and water demand": [
+      {
+        "json": {
+          "latitude": -0.75,
+          "longitude": 36.4,
+          "timezone": "UTC",
+          "daily_units": {
+            "precipitation_sum": "mm"
+          },
+          "daily": {
+            "time": [
+              "2026-09-28",
+              "2026-09-29",
+              "2026-09-30",
+              "2026-10-01",
+              "2026-10-02",
+              "2026-10-03",
+              "2026-10-04",
+              "2026-10-05",
+              "2026-10-06",
+              "2026-10-07",
+              "2026-10-08",
+              "2026-10-09",
+              "2026-10-10",
+              "2026-10-11",
+              "2026-10-12",
+              "2026-10-13",
+              "2026-10-14",
+              "2026-10-15",
+              "2026-10-16",
+              "2026-10-17",
+              "2026-10-18"
+            ],
+            "precipitation_sum": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              5,
+              7
+            ],
+            "et0_fao_evapotranspiration": [
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "latitude": -0.77,
+          "longitude": 36.4,
+          "timezone": "UTC",
+          "daily_units": {
+            "precipitation_sum": "mm"
+          },
+          "daily": {
+            "time": [
+              "2026-09-28",
+              "2026-09-29",
+              "2026-09-30",
+              "2026-10-01",
+              "2026-10-02",
+              "2026-10-03",
+              "2026-10-04",
+              "2026-10-05",
+              "2026-10-06",
+              "2026-10-07",
+              "2026-10-08",
+              "2026-10-09",
+              "2026-10-10",
+              "2026-10-11",
+              "2026-10-12",
+              "2026-10-13",
+              "2026-10-14",
+              "2026-10-15",
+              "2026-10-16",
+              "2026-10-17",
+              "2026-10-18"
+            ],
+            "precipitation_sum": [
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4,
+              4
+            ],
+            "et0_fao_evapotranspiration": [
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5,
+              5
+            ]
+          }
+        }
+      }
+    ],
+    "Text the scout": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post new visit": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Text the scout again": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email agronomist": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email farm manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post recovery": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask if it was harvested": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email shared cause": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Append alert log": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

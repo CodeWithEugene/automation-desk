@@ -38,6 +38,11 @@ def call(cmd, **kw):
     if r.returncode: raise RuntimeError(f"{Path(str(cmd[0])).name} failed: {(r.stderr or r.stdout).strip()[-1800:]}")
     return r.stdout
 
+def empty_keys(o):
+    """Keys without a value: an unquoted comma in {a: b, c} cuts the text and leaves the rest as a key."""
+    if isinstance(o, dict): return [k for k, v in o.items() if v is None] + [k for v in o.values() for k in empty_keys(v)]
+    return [k for v in o for k in empty_keys(v)] if isinstance(o, list) else []
+
 def check_spec(d, s, cases):
     bad = [f"spec.yaml: missing {k}" for k in TEXT if not isinstance(s.get(k), str) or not s[k].strip()]
     for key, fields in ROW.items():
@@ -48,6 +53,7 @@ def check_spec(d, s, cases):
         if len(s.get(key) or []) < least: bad.append(f"spec.yaml: {key} needs at least {least}")
     if s.get("effort") not in ("S", "M", "L"): bad.append("spec.yaml: effort must be S, M or L")
     bad += [f"spec.yaml: unknown step kind {x.get('kind')}" for x in s.get("steps", []) if x.get("kind") not in KINDS]
+    bad += [f"spec.yaml: {k!r} has no value; quote text that contains a comma" for k in empty_keys(s)]
     if len(cases) < 3: bad.append("cases.json: needs at least 3 cases")
     for f in [*d.rglob("*.py"), *d.rglob("*.rs"), *d.rglob("*.js"), d / "spec.yaml", d / "n8n/workflow.yaml"]:
         if len(f.read_text().splitlines()) > 500: bad.append(f"{f.name}: over 500 lines")

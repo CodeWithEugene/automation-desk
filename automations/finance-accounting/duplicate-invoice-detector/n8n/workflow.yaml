@@ -1,0 +1,217 @@
+nodes:
+  - name: Before the payment run
+    section: 1. Find bills to check
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 6 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, xeroTenantId: YOUR_TENANT_ID, slackChannel: "#accounts-payable", payablesEmail: payables@example.com, historyDays: 365, paidDays: 7, sameDays: 10, changeDays: 90}
+  - name: Read open bills
+    type: httpRequest
+    params: &xero
+      url: https://api.xero.com/api.xro/2.0/Invoices
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.xeroTenantId }}"}]}
+      sendQuery: true
+      queryParameters: {parameters: [{name: where, value: "Type==\"ACCPAY\""}, {name: Statuses, value: "DRAFT,SUBMITTED,AUTHORISED"}, {name: page, value: "1"}, {name: pageSize, value: "1000"}]}
+  - name: Read bills paid lately
+    type: httpRequest
+    after: Settings
+    note: Money that left twice can still come back
+    params:
+      <<: *xero
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.xeroTenantId }}"}, {name: If-Modified-Since, value: "={{ new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.paidDays * 86400000).toISOString().slice(0, 19) }}"}]}
+      queryParameters: {parameters: [{name: where, value: "Type==\"ACCPAY\""}, {name: Statuses, value: PAID}, {name: page, value: "1"}, {name: pageSize, value: "1000"}]}
+  - name: Read suppliers
+    type: httpRequest
+    after: Settings
+    params:
+      <<: *xero
+      url: https://api.xero.com/api.xro/2.0/Contacts
+      queryParameters: {parameters: [{name: where, value: IsSupplier==true}, {name: page, value: "1"}, {name: pageSize, value: "1000"}]}
+  - {name: Wait for bills, type: merge, after: [Read open bills, Read bills paid lately, Read suppliers], params: {}}
+
+  - name: Group supplier records
+    section: 2. Join double supplier records
+    type: code
+    note: One supplier entered twice hides a duplicate from Xero's own warning
+    code: |
+      const all = (name, field) => { const rows = $(name).first().json[field]; if (rows.length >= 1000) throw new Error(`${name} is cut off at 1000 rows`); return rows; };
+      const suppliers = all('Read suppliers', 'Contacts');
+      const recent = [...all('Read open bills', 'Invoices'), ...all('Read bills paid lately', 'Invoices')];
+      const plain = (s) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const LEGAL = ['LTD', 'LIMITED', 'LLC', 'INC', 'GMBH', 'BV', 'PLC', 'CO'];
+      const shortName = (s) => plain(s.toUpperCase().split(/[\s,]+/).filter((w) => !LEGAL.includes(plain(w))).join(' '));
+      const group = new Map();
+      const owner = new Map(); // first supplier with this tax number, bank account or name
+      for (const c of suppliers) {
+        const keys = [['tax', plain(c.TaxNumber)], ['bank', plain(c.BankAccountDetails)], ['name', shortName(c.Name)]].filter(([, v]) => v.length >= 4).map((k) => k.join(':'));
+        const known = [...new Set(keys.filter((k) => owner.has(k)).map((k) => group.get(owner.get(k))))];
+        const mine = known[0] ?? c.ContactID;
+        for (const [id, g] of group) if (known.includes(g)) group.set(id, mine);
+        group.set(c.ContactID, mine);
+        for (const k of keys) if (!owner.has(k)) owner.set(k, c.ContactID);
+      }
+      const groupOf = (id) => group.get(id) ?? id;
+      const active = new Set(recent.map((b) => groupOf(b.Contact.ContactID)));
+      const ids = [...new Set([...recent.map((b) => b.Contact.ContactID), ...suppliers.map((c) => c.ContactID).filter((id) => active.has(groupOf(id)))])];
+      const batches = [];
+      for (let i = 0; i < ids.length; i += 40) batches.push({ ids: ids.slice(i, i + 40).join(',') });
+      return [{ json: { batches, groups: Object.fromEntries(ids.map((id) => [id, groupOf(id)])), emails: Object.fromEntries(suppliers.map((c) => [c.ContactID, c.EmailAddress ?? ''])) } }];
+  - {name: "Any bills?", type: if, when: "$json.batches.length > 0"}
+  - name: One item per supplier batch
+    type: splitOut
+    after: "Any bills?:true"
+    params: {fieldToSplitOut: batches, options: {}}
+  - name: Read paid history
+    type: httpRequest
+    note: Most duplicates copy a bill that is already paid
+    params:
+      <<: *xero
+      queryParameters: {parameters: [{name: where, value: "={{ `Type==\"ACCPAY\" AND Date>=DateTime(${new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.historyDays * 86400000).toISOString().slice(0, 10).split('-').map(Number).join(',')})` }}"}, {name: Statuses, value: PAID}, {name: ContactIDs, value: "={{ $json.ids }}"}, {name: page, value: "1"}, {name: pageSize, value: "1000"}]}
+  - name: Read supplier credits
+    type: httpRequest
+    after: "Any bills?:true"
+    params:
+      <<: *xero
+      url: https://api.xero.com/api.xro/2.0/CreditNotes
+      queryParameters: {parameters: [{name: where, value: "={{ `Type==\"ACCPAYCREDIT\" AND Date>=DateTime(${new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.historyDays * 86400000).toISOString().slice(0, 10).split('-').map(Number).join(',')})` }}"}, {name: page, value: "1"}, {name: pageSize, value: "1000"}]}
+  - name: Read earlier findings
+    type: googleSheets
+    after: "Any bills?:true"
+    always: true
+    note: A pair that a person has judged does not come back
+    params: &sheet
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Findings}
+  - {name: Wait for history, type: merge, after: [Read paid history, Read supplier credits, Read earlier findings], params: {}}
+  - name: Build input
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const s = $('Settings').first().json;
+      const { groups, emails } = $('Group supplier records').first().json;
+      const full = (rows, name) => { if (rows.length >= 1000) throw new Error(`${name} is cut off at 1000 rows`); return rows; };
+      const recent = [...$('Read open bills').first().json.Invoices, ...$('Read bills paid lately').first().json.Invoices];
+      const history = $('Read paid history').all().flatMap((i) => full(i.json.Invoices, 'Read paid history'));
+      const unique = [...new Map([...recent, ...history].map((b) => [b.InvoiceID, b])).values()];
+      const credits = full($('Read supplier credits').first().json.CreditNotes, 'Read supplier credits');
+      return [{ json: {
+        now, today: now.slice(0, 10),
+        bills: unique.map((b) => ({
+          id: b.InvoiceID, number: b.InvoiceNumber ?? '', contactId: b.Contact.ContactID, supplier: b.Contact.Name, supplierEmail: emails[b.Contact.ContactID] ?? '', group: groups[b.Contact.ContactID] ?? b.Contact.ContactID,
+          date: b.DateString.slice(0, 10), total: b.Total, currency: b.CurrencyCode, status: b.Status, repeating: Boolean(b.RepeatingInvoiceID), updated: Number(/\/Date\((\d+)/.exec(b.UpdatedDateUTC)[1]),
+        })),
+        suspects: [...new Set(recent.map((b) => b.InvoiceID))],
+        credits: credits.filter((c) => !['VOIDED', 'DELETED'].includes(c.Status)).map((c) => ({ group: groups[c.Contact.ContactID] ?? c.Contact.ContactID, date: c.DateString.slice(0, 10), total: c.Total, currency: c.CurrencyCode })),
+        reviewed: $('Read earlier findings').all().map((i) => i.json).filter((r) => r.pair).map((r) => ({ pair: r.pair, verdict: r.verdict })),
+        settings: { sameDays: s.sameDays, changeDays: s.changeDays },
+      } }];
+
+  - {name: Compare bills, section: 3. Compare and leave a trace, type: logic}
+  - name: One item per note
+    type: splitOut
+    params: {fieldToSplitOut: notes, options: {}}
+  - name: Write note in Xero
+    type: httpRequest
+    note: Whoever opens the bill to pay it sees the warning in its history
+    params: &change
+      method: PUT
+      url: "=https://api.xero.com/api.xro/2.0/Invoices/{{ $json.billId }}/History"
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.xeroTenantId }}"}]}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ HistoryRecords: [{ Details: $json.text }] }) }}"
+  - name: One item per new finding
+    type: splitOut
+    after: Compare bills
+    params: {fieldToSplitOut: records, options: {}}
+  - name: Record finding
+    type: googleSheets
+    params:
+      <<: *sheet
+      operation: append
+      columns: {mappingMode: defineBelow, value: {pair: "={{ $json.pair }}", verdict: "={{ $json.verdict }}", "on": "={{ $json.on }}", supplier: "={{ $json.supplier }}", detail: "={{ $json.detail }}"}, schema: []}
+
+  - {name: "Anything to review?", section: 4. Unsure or already paid, type: if, after: Compare bills, when: "$json.reviewText !== ''"}
+  - name: Post review list
+    type: slack
+    after: "Anything to review?:true"
+    params: {select: channel, channelId: &channel {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.reviewText }}"}
+  - name: One item per double payment
+    type: splitOut
+    after: Compare bills
+    params: {fieldToSplitOut: recoveries, options: {}}
+  - name: Email credit request draft
+    type: gmail
+    note: Goes to your own team. A person sends it to the supplier
+    params: {sendTo: "={{ $('Settings').first().json.payablesEmail }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+
+  - {name: "Anything to void?", section: 5. Void after a yes, type: if, after: Compare bills, when: "$json.voids.length > 0"}
+  - name: Ask to void
+    type: slack
+    after: "Anything to void?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: *channel
+      message: "={{ $json.askText }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 20, resumeUnit: hours}}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Read bills again
+    type: httpRequest
+    after: "Approved?:true"
+    note: Somebody may have paid or changed a bill in the meantime
+    params:
+      <<: *xero
+      queryParameters: {parameters: [{name: IDs, value: "={{ $('Compare bills').first().json.voids.map((v) => v.billId).join(',') }}"}]}
+  - name: Drop changed bills
+    type: code
+    code: |
+      const fresh = new Map($input.first().json.Invoices.map((b) => [b.InvoiceID, b]));
+      const voids = $('Compare bills').first().json.voids;
+      const same = (v) => { const b = fresh.get(v.billId); return b && b.Status === v.status && !b.AmountPaid && Math.abs(b.Total - v.total) < 0.005; };
+      const left = voids.filter((v) => !same(v));
+      const list = (rows) => rows.map((v) => `- ${v.text}`).join('\n');
+      const ready = voids.filter(same);
+      return [{ json: { ready, report: [...(ready.length ? [`Voided ${ready.length} duplicate bill(s):\n${list(ready)}`] : []), ...(left.length ? [`Not touched, because the bill changed after the question:\n${list(left)}`] : [])].join('\n') } }];
+  - name: One item per duplicate
+    type: splitOut
+    params: {fieldToSplitOut: ready, options: {}}
+  - name: Void duplicate
+    type: httpRequest
+    note: Approved bills are voided. Drafts are deleted
+    params:
+      <<: *change
+      method: POST
+      url: "=https://api.xero.com/api.xro/2.0/Invoices/{{ $json.billId }}"
+      jsonBody: "={{ JSON.stringify({ InvoiceID: $json.billId, Status: $json.closeWith }) }}"
+  - name: Record voided
+    type: googleSheets
+    params:
+      <<: *sheet
+      operation: append
+      columns: {mappingMode: defineBelow, value: {pair: "={{ $('One item per duplicate').item.json.pair }}", verdict: voided, "on": "={{ $('Build input').first().json.today }}", supplier: "={{ $('One item per duplicate').item.json.supplier }}", detail: "={{ $('One item per duplicate').item.json.text }}"}, schema: []}
+  - name: Report voided bills
+    type: slack
+    after: Drop changed bills
+    params: {select: channel, channelId: *channel, text: "={{ $json.report }}"}
+  - name: Report nothing voided
+    type: slack
+    after: "Approved?:false"
+    params: {select: channel, channelId: *channel, text: "={{ $('Compare bills').first().json.voids.length }} duplicate bill(s) were not voided and can still be paid. Their history in Xero carries a warning."}
+  - name: Log run
+    section: 6. Log
+    type: googleSheets
+    after: Compare bills
+    params:
+      <<: *sheet
+      operation: append
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {"on": "={{ $('Build input').first().json.today }}", checked: "={{ $('Build input').first().json.suspects.length }}", toVoid: "={{ $json.voids.length }}", paidTwice: "={{ $json.recoveries.length }}", newFindings: "={{ $json.records.length }}"}, schema: []}

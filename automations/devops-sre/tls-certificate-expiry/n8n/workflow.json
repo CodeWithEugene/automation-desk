@@ -1,0 +1,1301 @@
+{
+  "name": "TLS certificate expiry with the reason",
+  "nodes": [
+    {
+      "id": "a35098af-b97f-5ba2-b348-af15060fc13a",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## TLS certificate expiry with the reason\nChecks every morning which certificates your servers really serve, compares them with the public issuance logs, and tells the owner what to do before one expires.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with three tabs and format all cells as plain text. Endpoints: host, port, domain, owner, ownerEmail, channel, renewal. Alerts: key, stage, cause, ticket, since, notifiedOn. Runs: ranAt, status, summary.\n2. Add a blackbox exporter module of type tcp with tls: true and insecure_skip_verify: true, so that an expired certificate is still reported. Scrape all endpoints with it as job tls. If you probe from several places, add a region label to each.\n3. Use a blackbox exporter version whose probe_ssl_last_chain_info metric has the serialnumber label. Without it every lifetime counts as unknown.\n4. Fill domain with the registered domain, for example example.com. It is what crt.sh is asked for.\n5. Set the Prometheus address, sheet ID, channels and Jira project in Settings, and connect Google Sheets, Slack, Gmail, Jira and a PagerDuty Events API v2 key.\n6. Run it once by hand. The first run reports every unlisted name, so read that message before you activate the schedule.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 577
+      }
+    },
+    {
+      "id": "c82b969a-3c2b-5b20-8ed4-79fd4595816f",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "f7654d4c-7120-5471-99ec-d65cbd4411ed",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Compare what is served with what was issued",
+        "width": 940,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "9e6e9961-aa44-5cd8-97ba-1a15bc0c2fe7",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 700,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "08336303-93fc-5c18-8a64-5e9c39141eb3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Tell people",
+        "width": 460,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "9ffa827e-7332-5fa5-a1db-98bc5a019379",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3530,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Track until fixed",
+        "width": 460,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "1696310e-e2a1-557f-923e-b196bc63c34a",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4070,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Remember",
+        "width": 940,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "0db11d55-62ea-52a1-8f68-b8fcdbc070dc",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f7c3bca5-6ef2-596c-a6a2-973719d2f522",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"prometheusUrl\": \"https://prometheus.example.com\",\n  \"platformChannel\": \"#platform\",\n  \"escalationChannel\": \"#platform-leads\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"deployHours\": 24,\n  \"remindDays\": 7,\n  \"maxNames\": 20\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "0c2ee11d-2396-5527-b260-f83d735c6a07",
+      "name": "Read endpoints",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Endpoints"
+        }
+      }
+    },
+    {
+      "id": "ebcbb109-bb4d-5ef0-aa40-cbe235f9875e",
+      "name": "Read earlier alerts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Alerts"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "fa0b52f8-5124-57fe-be60-bfd9c43b978d",
+      "name": "Check endpoint list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const text = (v) => String(v ?? '').trim();\nconst endpoints = [], problems = [];\n$('Read endpoints').all().forEach((item, i) => {\n  const r = item.json, host = text(r.host).toLowerCase(), port = text(r.port) || '443', id = `${host}:${port}`;\n  if (!/^[a-z0-9-]+(\\.[a-z0-9-]+)+$/.test(host) || !/^\\d+$/.test(port)) problems.push(`row ${i + 2} has no valid host and port`);\n  else if (endpoints.some((e) => e.id === id)) problems.push(`${id} is listed twice`);\n  else endpoints.push({ id, host, domain: text(r.domain).toLowerCase(), owner: text(r.owner) || 'nobody', ownerEmail: text(r.ownerEmail), channel: text(r.channel), renewal: text(r.renewal) === 'manual' ? 'manual' : 'automatic' });\n});\nconst history = $input.all().map((i) => i.json).filter((r) => r.key).map((r) => ({ key: r.key, stage: text(r.stage), cause: text(r.cause), ticket: text(r.ticket), since: text(r.since), notifiedOn: text(r.notifiedOn) }));\nconst domains = [...new Set(endpoints.map((e) => e.domain).filter(Boolean))].map((domain) => ({ domain }));\nreturn [{ json: { now: new Date().toISOString(), endpoints, problems, history, domains } }];"
+      }
+    },
+    {
+      "id": "9cf01eec-b776-5181-b4cd-8aceda00e6fb",
+      "name": "Read served certificates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "{__name__=~\"probe_success|probe_ssl_earliest_cert_expiry|probe_ssl_last_chain_info\",job=\"tls\"}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Blackbox exporter results from every region",
+      "notesInFlow": true
+    },
+    {
+      "id": "b7eb70f5-a894-57b1-ac8b-a6e25d7ff6f4",
+      "name": "One item per domain",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1260,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "domains",
+        "options": {}
+      }
+    },
+    {
+      "id": "d31439d2-7b2f-580b-ae1b-680d85e09b5c",
+      "name": "Fetch issued certificates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "url": "https://crt.sh/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.domain }}"
+            },
+            {
+              "name": "output",
+              "value": "json"
+            },
+            {
+              "name": "exclude",
+              "value": "expired"
+            },
+            {
+              "name": "deduplicate",
+              "value": "Y"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 5000
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "crt.sh is often busy, so one call at a time",
+      "notesInFlow": true
+    },
+    {
+      "id": "b4b7a615-cf95-5ad9-8d57-103125efff3b",
+      "name": "Wait for both",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "b712741f-a133-5f48-be1f-6923d6f0f7c0",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Check endpoint list').first().json;\nconst { deployHours, remindDays, maxNames, platformChannel, escalationChannel } = $('Settings').first().json;\nconst serial = (s) => String(s ?? '').toLowerCase().replace(/^0+/, '');\nconst names = (s, by) => String(s ?? '').toLowerCase().split(by).map((n) => n.trim()).filter(Boolean);\n\n// One probe is one endpoint seen from one region. Its three metrics arrive as separate series.\nconst probes = [];\nfor (const { metric, value } of $('Read served certificates').first().json.data.result) {\n  const [, host, port] = metric.instance.match(/^(?:https?:\\/\\/)?([^/:]+)(?::(\\d+))?/);\n  const endpoint = `${host.toLowerCase()}:${port ?? 443}`, region = metric.region ?? 'default';\n  let p = probes.find((x) => x.endpoint === endpoint && x.region === region);\n  if (!p) probes.push(p = { endpoint, region, up: false, serial: '', names: [], expires: null });\n  if (metric.__name__ === 'probe_success') p.up = Number(value[1]) === 1;\n  else if (metric.__name__ === 'probe_ssl_earliest_cert_expiry') p.expires = `${new Date(Number(value[1]) * 1000).toISOString().slice(0, 19)}Z`;\n  else { p.serial = serial(metric.serialnumber); p.names = names(metric.subjectalternative, ','); }\n}\nconst replies = plan.domains.length ? $('Fetch issued certificates').all().map((i) => i.json) : [];\nconst logs = plan.domains.map(({ domain }, i) => {\n  let list = null;\n  try { list = JSON.parse(replies[i].data); } catch { /* an error page or a failed request */ }\n  if (!Array.isArray(list)) return { domain, ok: false, certs: [] };\n  return { domain, ok: true, certs: list.map((c) => ({ serial: serial(c.serial_number), names: names(c.name_value, '\\n'), notBefore: `${c.not_before.slice(0, 19)}Z`, notAfter: `${c.not_after.slice(0, 19)}Z` })) };\n});\nreturn [{ json: { now: plan.now, endpoints: plan.endpoints, problems: plan.problems, probes, logs, history: plan.history, settings: { deployHours, remindDays, maxNames, platformChannel, escalationChannel } } }];"
+      }
+    },
+    {
+      "id": "cec35cd6-75ff-5f1c-8f2a-6f3c7f3bf260",
+      "name": "Judge certificates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst RANK = { ok: 0, watch: 1, warning: 2, critical: 3 };\nconst ICON = { ok: ':white_check_mark:', watch: ':eyes:', warning: ':warning:', critical: ':red_circle:' };\nconst days = (from, to) => (Date.parse(to) - Date.parse(from)) / DAY;\nconst covers = (names, host) => names.some((n) => n === host || (n.startsWith('*.') && host.slice(host.indexOf('.') + 1) === n.slice(2)));\n\n// Limits follow the certificate's lifetime. A fixed 30 days is far too late for a yearly purchase and constant noise on a 47-day certificate.\nfunction limits(life, manual) {\n  if (life === null) return [30, 7];\n  return manual ? [Math.min(45, life / 3), Math.min(14, life / 6)] : [Math.min(30, life / 4), Math.min(10, life / 10)];\n}\n\nconst ADVICE = {\n  unreachable: () => 'No probe could read a certificate. Check the endpoint, or remove it from the list if it is retired.',\n  'wrong name': (f) => `The certificate served in ${f.where} is for ${f.names}. Browsers reject it. Install the right certificate.`,\n  chain: (f) => `The certificate itself is valid until ${f.leafExpires}, but an intermediate in the chain ends first. Install the current chain from the issuer.`,\n  'not deployed': (f) => `A new certificate was issued on ${f.issued} but the old one is still served. Reload or restart the server and check its deploy hook.`,\n  'manual renewal': () => 'This certificate is renewed by hand. Order the new one now.',\n  'renewal failed': () => 'Automatic renewal should have happened by now and no new certificate is in the public logs. Read the ACME client log.',\n  'renewal unconfirmed': () => 'The public logs could not be used, so it is unknown whether a new certificate exists. Check the renewal by hand.',\n  split: (f) => `Probes see different certificates (${f.where}). At least one server still has an old one.`,\n};\n\nfunction inspect(e, { now, probes, logs, settings }) {\n  const served = probes.filter((p) => p.endpoint === e.id && p.up && p.expires);\n  if (!served.length) return { stage: 'warning', cause: 'unreachable', daysLeft: null, expires: null };\n  const worst = served.reduce((a, b) => (b.expires < a.expires ? b : a));\n  const log = logs.find((l) => l.domain === e.domain && l.ok);\n  const issued = (log?.certs ?? []).filter((c) => covers(c.names, e.host));\n  const leaf = issued.find((c) => c.serial === worst.serial);\n  const left = days(now, worst.expires);\n  const [warn, critical] = limits(leaf ? days(leaf.notBefore, leaf.notAfter) : null, e.renewal === 'manual');\n  const settled = (c) => days(c.notBefore, now) * 24 >= settings.deployHours;\n  // A renewal repeats a name of the old certificate. A wildcard bought for another service only happens to match.\n  const newer = issued.filter((c) => settled(c) && c.names.some((n) => worst.names.includes(n)) && c.notAfter > (leaf?.notAfter ?? worst.expires) && days(worst.expires, c.notAfter) > 1).sort((a, b) => (a.notBefore > b.notBefore ? -1 : 1))[0];\n  const base = { daysLeft: Math.floor(left), expires: worst.expires.slice(0, 10) };\n\n  const wrong = served.find((p) => p.names.length && !covers(p.names, e.host));\n  if (wrong && left > 0) return { ...base, stage: 'critical', cause: 'wrong name', where: wrong.region, names: wrong.names.slice(0, 3).join(', ') };\n  if (left < warn) {\n    const stage = left < critical ? 'critical' : 'warning';\n    if (leaf && days(worst.expires, leaf.notAfter) > 1) return { ...base, stage, cause: 'chain', leafExpires: leaf.notAfter.slice(0, 10) };\n    if (newer) return { ...base, stage, cause: 'not deployed', issued: newer.notBefore.slice(0, 10) };\n    return { ...base, stage, cause: e.renewal === 'manual' ? 'manual renewal' : log ? 'renewal failed' : 'renewal unconfirmed' };\n  }\n  const serials = [...new Set(served.map((p) => p.serial))];\n  // Two certificates side by side are normal while a new one is being rolled out.\n  const rolling = issued.some((c) => serials.includes(c.serial) && !settled(c));\n  if (serials.length > 1 && !rolling) return { ...base, stage: 'warning', cause: 'split', where: served.map((p) => `${p.region}: ${p.expires.slice(0, 10)}`).join(', ') };\n  if (newer) return { ...base, stage: 'watch', cause: 'not deployed', issued: newer.notBefore.slice(0, 10) };\n  return { ...base, stage: 'ok', cause: '' };\n}\n\nconst when = (f) => (f.daysLeft === null ? 'could not be checked' : f.daysLeft < 0 ? `expired on ${f.expires}` : `expires in ${f.daysLeft} day${f.daysLeft === 1 ? '' : 's'} (${f.expires})`);\n\nmodule.exports = function run(input) {\n  const { now, endpoints, problems, probes, logs, history, settings } = input;\n  const out = { status: 'quiet', message: '', pages: [], tickets: [], comments: [], posts: [], emails: [], rows: [], counts: { ok: 0, watch: 0, warning: 0, critical: 0 } };\n  // Without any probe data every endpoint would look unreachable. That is one monitoring fault, not many certificate faults.\n  if (!endpoints.length || !probes.some((p) => p.up)) {\n    return { ...out, status: 'blocked', message: endpoints.length ? 'Prometheus returned no successful TLS probe, so no certificate was checked.' : 'The endpoint list is empty, so no certificate was checked.' };\n  }\n  const today = now.slice(0, 10);\n  const lines = [];\n  const say = (channel, rank, daysLeft, text) => lines.push({ channel, rank, daysLeft: daysLeft ?? 0, text });\n\n  for (const e of endpoints) {\n    const f = inspect(e, input);\n    const last = history.filter((h) => h.key === e.id).at(-1) ?? { stage: 'ok', cause: '', ticket: '', since: today, notifiedOn: '' };\n    // Losing sight of a critical certificate is not an improvement.\n    if (f.cause === 'unreachable' && last.stage === 'critical') f.stage = 'critical';\n    out.counts[f.stage] += 1;\n    const [rank, before] = [RANK[f.stage], RANK[last.stage]];\n    const age = last.notifiedOn ? days(last.notifiedOn, today) : 0;\n    const due = rank === before && ((f.stage === 'critical' && age >= 1) || (f.stage === 'warning' && age >= settings.remindDays));\n    if (rank === before && f.cause === last.cause && !due) continue;\n\n    const since = before ? last.since : today;\n    const what = f.stage === 'ok' ? `is fine again, ${when(f)}` : when(f);\n    const advice = f.stage === 'ok' ? '' : ` ${ADVICE[f.cause](f)}`;\n    const text = `${ICON[f.stage]} *${e.id}* ${what}.${advice}`;\n    say(e.channel || settings.platformChannel, rank, f.daysLeft, `${text} Owner: ${e.owner}.`);\n    if (due) say(settings.escalationChannel, rank, f.daysLeft, `${text} Open since ${since}. Owner: ${e.owner}.`);\n    if (f.stage === 'critical' && before < 3) out.pages.push({ event_action: 'trigger', dedup_key: `tls-${e.id}`, payload: { summary: `TLS certificate ${e.id} ${when(f)}`, source: e.id, severity: 'critical', component: e.owner, class: f.cause, custom_details: { advice: advice.trim() } } });\n    if (f.stage !== 'critical' && before === 3) out.pages.push({ event_action: 'resolve', dedup_key: `tls-${e.id}` });\n    const newTicket = rank >= 2 && !last.ticket;\n    if (newTicket) out.tickets.push({ key: e.id, summary: `TLS certificate ${e.id} ${when(f)}`, description: `${advice.trim()}\\nOwner: ${e.owner}` });\n    else if (last.ticket) out.comments.push({ ticket: last.ticket, text: `${e.id} ${what}.${advice}` });\n    if (e.renewal === 'manual' && e.ownerEmail && rank > before && rank >= 2) out.emails.push({ to: e.ownerEmail, subject: `Renew the TLS certificate for ${e.host}`, text: `${e.id} ${when(f)}.${advice}\\n\\nA ticket tracks this until the new certificate is served.` });\n    out.rows.push({ key: e.id, stage: f.stage, cause: f.cause, ticket: f.stage === 'ok' ? '' : last.ticket, since, notifiedOn: today, newTicket });\n  }\n\n  // Names with a valid certificate that nobody listed. Each one is reported once.\n  const known = new Set([...endpoints.map((e) => e.host), ...history.map((h) => h.key.replace(/^name:/, ''))]);\n  const found = [...new Set(logs.filter((l) => l.ok).flatMap((l) => l.certs.filter((c) => c.notAfter > now).flatMap((c) => c.names.filter((n) => !n.startsWith('*.') && !known.has(n)))))].sort().slice(0, settings.maxNames);\n  if (found.length) say(settings.platformChannel, 1, 0, `:mag: Certificates exist for names that are not in the list: ${found.join(', ')}. Add them, or find out who requested them.`);\n  for (const n of found) out.rows.push({ key: `name:${n}`, stage: 'listed', cause: '', ticket: '', since: today, notifiedOn: today, newTicket: false });\n  for (const p of problems) say(settings.platformChannel, 1, 1, `:pencil2: Endpoint list: ${p}`);\n\n  lines.sort((a, b) => b.rank - a.rank || a.daysLeft - b.daysLeft);\n  for (const channel of [...new Set(lines.map((l) => l.channel))]) out.posts.push({ channel, text: ['*TLS certificates*', ...lines.filter((l) => l.channel === channel).map((l) => l.text)].join('\\n') });\n  const failed = logs.filter((l) => !l.ok).map((l) => l.domain);\n  out.status = lines.length ? 'changes' : 'quiet';\n  out.message = `${endpoints.length} endpoint(s): ${out.counts.critical} critical, ${out.counts.warning} warning, ${out.counts.watch} to watch, ${out.counts.ok} fine.${failed.length ? ` No public log data for ${failed.join(', ')}.` : ''}`;\n  return out;\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "63433aee-c80a-50b7-8212-5ad233f5ed49",
+      "name": "Route by status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['blocked', 'changes', 'quiet'].indexOf($json.status) }}"
+      }
+    },
+    {
+      "id": "53516b62-793e-5183-ad53-07c1937fe75b",
+      "name": "Report blind spot",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.platformChannel }}"
+        },
+        "text": "=:warning: TLS check did not run. {{ $json.message }}"
+      },
+      "notes": "Silence must not look like good news",
+      "notesInFlow": true
+    },
+    {
+      "id": "4ab0d88a-9ccb-5785-b2f1-08c3a38d693a",
+      "name": "One item per page",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "pages",
+        "options": {}
+      }
+    },
+    {
+      "id": "3b964912-343e-5fc7-a85b-d894a22d8e7b",
+      "name": "Page or resolve",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      },
+      "notes": "The credential adds routing_key to the body",
+      "notesInFlow": true
+    },
+    {
+      "id": "daf54cfe-20b3-5504-8d0d-cf22c3222669",
+      "name": "One item per channel",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3060,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "posts",
+        "options": {}
+      }
+    },
+    {
+      "id": "303288ad-61e8-5181-9f97-8e190016d15b",
+      "name": "Post to owners",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3300,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "unfurl_links": false
+        }
+      },
+      "notes": "One message for each channel, worst first",
+      "notesInFlow": true
+    },
+    {
+      "id": "bf9f2ed4-8584-5d94-8667-ffc63e1163a9",
+      "name": "One item per email",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3060,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "emails",
+        "options": {}
+      }
+    },
+    {
+      "id": "5c516fae-be70-5105-bf36-fabc356d7c1f",
+      "name": "Email buyer",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3300,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      },
+      "notes": "Only for certificates renewed by hand",
+      "notesInFlow": true
+    },
+    {
+      "id": "12bf3c94-d5e5-5905-8feb-f9012d5ad107",
+      "name": "One item per ticket",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "tickets",
+        "options": {}
+      }
+    },
+    {
+      "id": "35573128-bbf1-5feb-95bb-8ecf80293f46",
+      "name": "Open ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.summary }}",
+        "additionalFields": {
+          "description": "={{ $json.description }}"
+        }
+      }
+    },
+    {
+      "id": "bf83dd82-92b4-52ad-994f-db0991981ee6",
+      "name": "One item per comment",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "comments",
+        "options": {}
+      }
+    },
+    {
+      "id": "3ec913e5-aac6-5ab8-9715-ba649373b134",
+      "name": "Comment on ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "resource": "issueComment",
+        "operation": "add",
+        "issueKey": "={{ $json.ticket }}",
+        "comment": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "0166f695-8413-5419-b6e6-a73b014cfcc8",
+      "name": "Wait for tickets",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      },
+      "notes": "Saved only after people were told",
+      "notesInFlow": true
+    },
+    {
+      "id": "d04ca539-3106-58a1-ba9f-2104e26291ac",
+      "name": "Rows to save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Jira answers in the order the tickets were sent.\nconst created = $input.all().map((i) => i.json).filter((r) => r.key && r.self).map((r) => r.key);\nconst rows = $('Judge certificates').first().json.rows.map(({ newTicket, ...r }) => ({ ...r, ticket: newTicket ? created.shift() ?? '' : r.ticket }));\nreturn [{ json: { rows } }];"
+      }
+    },
+    {
+      "id": "5ffc4597-1a82-5443-a8f5-a71a6e00c30a",
+      "name": "One item per row",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rows",
+        "options": {}
+      }
+    },
+    {
+      "id": "12978a01-0dc5-5fc5-ba10-c2312edbe213",
+      "name": "Save alert state",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Alerts"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "5a8ecc6d-8af1-5d14-9671-97150763e490",
+      "name": "Log run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4140,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ranAt": "={{ $('Build input').first().json.now }}",
+            "status": "={{ $json.status }}",
+            "summary": "={{ $json.message }}"
+          },
+          "schema": []
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read endpoints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read endpoints": {
+      "main": [
+        [
+          {
+            "node": "Read earlier alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier alerts": {
+      "main": [
+        [
+          {
+            "node": "Check endpoint list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check endpoint list": {
+      "main": [
+        [
+          {
+            "node": "Read served certificates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per domain": {
+      "main": [
+        [
+          {
+            "node": "Fetch issued certificates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read served certificates": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch issued certificates": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge certificates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge certificates": {
+      "main": [
+        [
+          {
+            "node": "Route by status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by status": {
+      "main": [
+        [
+          {
+            "node": "Report blind spot",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "One item per page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per channel",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per comment",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait for tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per page": {
+      "main": [
+        [
+          {
+            "node": "Page or resolve",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per channel": {
+      "main": [
+        [
+          {
+            "node": "Post to owners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per email": {
+      "main": [
+        [
+          {
+            "node": "Email buyer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per ticket": {
+      "main": [
+        [
+          {
+            "node": "Open ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per comment": {
+      "main": [
+        [
+          {
+            "node": "Comment on ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open ticket": {
+      "main": [
+        [
+          {
+            "node": "Wait for tickets",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Post to owners": {
+      "main": [
+        [
+          {
+            "node": "Wait for tickets",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for tickets": {
+      "main": [
+        [
+          {
+            "node": "Rows to save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows to save": {
+      "main": [
+        [
+          {
+            "node": "One item per row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per row": {
+      "main": [
+        [
+          {
+            "node": "Save alert state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read endpoints": [
+      {
+        "json": {
+          "host": "shop.example.com",
+          "port": 443,
+          "domain": "example.com",
+          "owner": "Shop team",
+          "ownerEmail": "shop@example.com",
+          "channel": "#shop",
+          "renewal": "automatic"
+        }
+      },
+      {
+        "json": {
+          "host": "api.example.com",
+          "port": 443,
+          "domain": "example.com",
+          "owner": "API team",
+          "ownerEmail": "api@example.com",
+          "channel": "#api",
+          "renewal": "automatic"
+        }
+      },
+      {
+        "json": {
+          "host": "billing.example.com",
+          "port": 443,
+          "domain": "example.com",
+          "owner": "Finance systems",
+          "ownerEmail": "finance-it@example.com",
+          "channel": "#finance-eng",
+          "renewal": "manual"
+        }
+      },
+      {
+        "json": {
+          "host": "ldap.corp.example",
+          "port": 636,
+          "domain": "",
+          "owner": "IT",
+          "ownerEmail": "it@example.com",
+          "channel": "#it",
+          "renewal": "automatic"
+        }
+      },
+      {
+        "json": {
+          "host": "",
+          "port": 443,
+          "domain": "example.com",
+          "owner": "",
+          "ownerEmail": "",
+          "channel": "",
+          "renewal": ""
+        }
+      }
+    ],
+    "Read earlier alerts": [
+      {
+        "json": {
+          "key": "api.example.com:443",
+          "stage": "critical",
+          "cause": "renewal failed",
+          "ticket": "OPS-41",
+          "since": "2026-04-08",
+          "notifiedOn": "2026-04-13"
+        }
+      },
+      {
+        "json": {
+          "key": "billing.example.com:443",
+          "stage": "warning",
+          "cause": "manual renewal",
+          "ticket": "OPS-38",
+          "since": "2026-04-07",
+          "notifiedOn": "2026-04-07"
+        }
+      },
+      {
+        "json": {
+          "key": "ldap.corp.example:636",
+          "stage": "warning",
+          "cause": "unreachable",
+          "ticket": "OPS-40",
+          "since": "2026-04-12",
+          "notifiedOn": "2026-04-12"
+        }
+      }
+    ],
+    "Read served certificates": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "__name__": "probe_success",
+                  "instance": "https://shop.example.com",
+                  "job": "tls",
+                  "region": "eu"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_earliest_cert_expiry",
+                  "instance": "https://shop.example.com",
+                  "job": "tls",
+                  "region": "eu"
+                },
+                "value": [
+                  1776146400,
+                  "1776816000"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_last_chain_info",
+                  "instance": "https://shop.example.com",
+                  "job": "tls",
+                  "region": "eu",
+                  "fingerprint_sha256": "ab",
+                  "subject": "CN=x",
+                  "issuer": "CN=R12,O=Let's Encrypt,C=US",
+                  "subjectalternative": "shop.example.com",
+                  "serialnumber": "04aa01"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_success",
+                  "instance": "https://shop.example.com",
+                  "job": "tls",
+                  "region": "us"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_earliest_cert_expiry",
+                  "instance": "https://shop.example.com",
+                  "job": "tls",
+                  "region": "us"
+                },
+                "value": [
+                  1776146400,
+                  "1776816000"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_last_chain_info",
+                  "instance": "https://shop.example.com",
+                  "job": "tls",
+                  "region": "us",
+                  "fingerprint_sha256": "ab",
+                  "subject": "CN=x",
+                  "issuer": "CN=R12,O=Let's Encrypt,C=US",
+                  "subjectalternative": "shop.example.com",
+                  "serialnumber": "04aa01"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_success",
+                  "instance": "api.example.com:443",
+                  "job": "tls",
+                  "region": "eu"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_earliest_cert_expiry",
+                  "instance": "api.example.com:443",
+                  "job": "tls",
+                  "region": "eu"
+                },
+                "value": [
+                  1776146400,
+                  "1780099200"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_last_chain_info",
+                  "instance": "api.example.com:443",
+                  "job": "tls",
+                  "region": "eu",
+                  "fingerprint_sha256": "ab",
+                  "subject": "CN=x",
+                  "issuer": "CN=R12,O=Let's Encrypt,C=US",
+                  "subjectalternative": "*.example.com,example.com",
+                  "serialnumber": "05cc03"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_success",
+                  "instance": "billing.example.com:443",
+                  "job": "tls",
+                  "region": "eu"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_earliest_cert_expiry",
+                  "instance": "billing.example.com:443",
+                  "job": "tls",
+                  "region": "eu"
+                },
+                "value": [
+                  1776146400,
+                  "1778198400"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_ssl_last_chain_info",
+                  "instance": "billing.example.com:443",
+                  "job": "tls",
+                  "region": "eu",
+                  "fingerprint_sha256": "ab",
+                  "subject": "CN=x",
+                  "issuer": "CN=R12,O=Let's Encrypt,C=US",
+                  "subjectalternative": "billing.example.com",
+                  "serialnumber": "0add04"
+                },
+                "value": [
+                  1776146400,
+                  "1"
+                ]
+              },
+              {
+                "metric": {
+                  "__name__": "probe_success",
+                  "instance": "ldap.corp.example:636",
+                  "job": "tls",
+                  "region": "eu"
+                },
+                "value": [
+                  1776146400,
+                  "0"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Fetch issued certificates": [
+      {
+        "json": {
+          "data": "[{\"issuer_ca_id\": 295814, \"issuer_name\": \"C=US, O=Let's Encrypt, CN=R12\", \"common_name\": \"shop.example.com\", \"name_value\": \"shop.example.com\", \"id\": 1, \"not_before\": \"2026-01-22T00:00:00\", \"not_after\": \"2026-04-22T00:00:00\", \"serial_number\": \"04aa01\", \"result_count\": 2}, {\"issuer_ca_id\": 295814, \"issuer_name\": \"C=US, O=Let's Encrypt, CN=R12\", \"common_name\": \"shop.example.com\", \"name_value\": \"shop.example.com\", \"id\": 2, \"not_before\": \"2026-04-10T04:00:00\", \"not_after\": \"2026-07-09T04:00:00\", \"serial_number\": \"06bb02\", \"result_count\": 2}, {\"issuer_ca_id\": 295814, \"issuer_name\": \"C=US, O=Let's Encrypt, CN=R12\", \"common_name\": \"*.example.com\", \"name_value\": \"*.example.com\\nexample.com\", \"id\": 3, \"not_before\": \"2026-03-01T00:00:00\", \"not_after\": \"2026-05-30T00:00:00\", \"serial_number\": \"05cc03\", \"result_count\": 2}, {\"issuer_ca_id\": 295814, \"issuer_name\": \"C=US, O=Let's Encrypt, CN=R12\", \"common_name\": \"billing.example.com\", \"name_value\": \"billing.example.com\", \"id\": 4, \"not_before\": \"2025-10-20T00:00:00\", \"not_after\": \"2026-05-08T00:00:00\", \"serial_number\": \"0add04\", \"result_count\": 2}, {\"issuer_ca_id\": 295814, \"issuer_name\": \"C=US, O=Let's Encrypt, CN=R12\", \"common_name\": \"beta.example.com\", \"name_value\": \"beta.example.com\", \"id\": 5, \"not_before\": \"2026-02-20T00:00:00\", \"not_after\": \"2026-05-21T00:00:00\", \"serial_number\": \"03ee05\", \"result_count\": 2}]"
+        }
+      }
+    ],
+    "Report blind spot": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page or resolve": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post to owners": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email buyer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open ticket": [
+      {
+        "json": {
+          "id": "10452",
+          "key": "OPS-45",
+          "self": "https://example.atlassian.net/rest/api/2/issue/10452"
+        }
+      }
+    ],
+    "Comment on ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save alert state": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

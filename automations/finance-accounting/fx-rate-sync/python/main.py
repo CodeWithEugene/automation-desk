@@ -53,10 +53,10 @@ def build_input(k):
     rows = k.fetch("Fetch central bank rates", "GET", "https://api.frankfurter.dev/v2/rates", query={
         "base": home, "quotes": ",".join(c["code"] for c in currencies), "providers": ",".join(dict.fromkeys(c["provider"] for c in currencies)), "expand": "providers",
         "from": add(today, -lookback - k.setting("BACKFILL_DAYS", 31)), "to": today})
-    second = k.fetch("Fetch second source", "GET", f"https://open.er-api.com/v6/latest/{home}")
+    second = k.fetch("Fetch second source", "GET", f"https://open.er-api.com/v6/latest/{home}", soft=True)
     for c in currencies:
         c["published"] = published_rates(rows, c)
-        c["secondRate"] = second["rates"].get(c["code"]) if second["result"] == "success" else None
+        c["secondRate"] = second["rates"].get(c["code"]) if second.get("result") == "success" else None
     return {"now": now, "today": today, "homeCurrency": home, "currencies": currencies, "settings": {
         "lookbackDays": lookback, "maxAgeDays": k.setting("MAX_AGE_DAYS", 4), "maxSourceGapPct": k.setting("MAX_SOURCE_GAP_PCT", 1), "maxPegDriftPct": k.setting("MAX_PEG_DRIFT_PCT", 0.5)}}
 

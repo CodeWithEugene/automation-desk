@@ -1,0 +1,56 @@
+title: DMARC report analyzer and policy rollout
+summary: Reads each DMARC aggregate report, names broken senders and likely spoofing, and proposes the next DMARC policy stage only after a clean period.
+effort: M
+tags: [email-security, dmarc, spf, dkim, dns]
+problem: >
+  Mailbox providers send DMARC reports as compressed XML, one per provider per day. Few teams read them,
+  so the domain stays at p=none and anyone can send as it. Teams that move to reject without reading them
+  block their own invoices and newsletters.
+who: [IT administrators, Security teams, Anyone who owns a sending domain]
+bottlenecks:
+  - {before: "XML attachments pile up unread", after: Each report is parsed and every sending address is classed against your sender list}
+  - {before: "Nobody knows which internal tool fails alignment", after: A ticket names the service and its owner with the failing counts}
+  - {before: "Moving from none to reject is guesswork", after: "The next stage is proposed only after enough clean days and messages, and a person approves it"}
+trigger: {type: webhook, detail: "One POST per report, with the decompressed XML. A mail rule or inbound-parse service does the unzipping."}
+inputs:
+  - {name: report, type: object, source: Report XML, required: true, notes: "Parsed org, report id, domain, policy and records"}
+  - {name: senders, type: "array of {cidr, service, owner}", source: Senders tab, required: true, notes: "IPv4 ranges or single addresses"}
+  - {name: history, type: "{days, total, knownFailed}", source: Postgres, required: true, notes: Reports under the same policy in the last 30 days}
+  - {name: dnsRecord, type: text, source: Google DNS over HTTPS, required: false, notes: The record published now}
+outputs:
+  - {name: sources, type: array, destination: Postgres, notes: "Each address is aligned, broken, unlisted, forwarded or unknown"}
+  - {name: brokenText, type: text, destination: Jira and Slack}
+  - {name: spoofText, type: text, destination: Slack security channel}
+  - {name: proposal, type: text, destination: Email to DNS owner, notes: New TXT record}
+steps:
+  - {name: Receive and parse, kind: trigger, detail: "Accepts the XML, refuses a DTD or anything over 2 MB.", make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Skip repeats, kind: decision, detail: A report id already stored is answered and ignored., make: PostgreSQL and Router, zapier: PostgreSQL and Filter}
+  - {name: Look up DNS, kind: fetch, detail: "Reads the published DMARC record and the reverse DNS of up to 10 failing addresses.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Class every source, kind: logic, detail: "Matches addresses to the sender list, then separates broken, forwarded and unknown.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Fix and alert, kind: action, detail: "Ticket for a broken sender, warning for likely spoofing.", make: "Jira, Slack", zapier: "Jira, Slack"}
+  - {name: Approve the next stage, kind: human, detail: A person approves the new record; another edits DNS., make: Slack, zapier: Slack}
+  - {name: Remember, kind: store, detail: Stores sources and the report totals., make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - A message passes DMARC when the receiver reports DKIM or SPF as aligned and passing.
+  - An address in the sender list with any failure is a broken sender.
+  - An unlisted failing address that carries a signature of your domain is treated as forwarding, not spoofing.
+  - 20 or more failures from unknown addresses in one report raise a security warning.
+  - "A stage change needs 14 days, 100 messages, no known-sender failure and a DNS record that matches the report."
+  - "Stages are none, quarantine at 10, 25, 50 and 100 percent, then reject."
+failure_modes:
+  - {what: The same report arrives twice, handling: The report id is looked up first and stored last}
+  - {what: A hostile or broken XML file, handling: "It is refused with status 400 and a warning is posted"}
+  - {what: A run fails halfway, handling: "The report is not stored, so a resend repeats it. Source failure counts can then be added twice"}
+  - {what: Nobody answers the approval, handling: The policy stays. A later report asks again}
+idempotency: The report key (reporter and report id) is checked first and inserted last with ON CONFLICT DO NOTHING.
+security: Reports come from outside. The parser reads fixed tags only, expands no entities and limits the size. Nothing changes DNS automatically.
+limits: "IPv6 senders must be listed one address at a time and get no reverse lookup. Unzipping happens before the webhook. The 14 day and 100 message minimums are cautious defaults; Google suggests at least one week of monitoring."
+metrics: [Share of mail that passes DMARC, Number of broken senders open, Days from p=none to p=reject, Unknown failing messages per week]
+setup:
+  - "Create tables: dmarc_reports(report_key text primary key, domain text, policy text, end_at timestamptz, total int, known_failed int) and dmarc_sources(domain text, ip text, service text, first_seen timestamptz, last_seen timestamptz, failed int, primary key (domain, ip))."
+  - "Add a Senders tab with columns cidr, service, owner."
+  - "Point the rua address of your DMARC record at a mailbox whose rule unzips the attachment and posts {xml} to the webhook."
+  - Connect Postgres, Google Sheets, Slack, Gmail and Jira.
+sources:
+  - {title: "RFC 7489: DMARC", url: "https://www.rfc-editor.org/rfc/rfc7489.html", note: "Alignment rules and the aggregate report XML schema"}
+  - {title: "Google Workspace: recommended DMARC rollout", url: "https://knowledge.workspace.google.com/admin/security/recommended-dmarc-rollout", note: "Monitor first, then quarantine a small share and raise it"}

@@ -1,0 +1,66 @@
+title: Crop stress alerts from each field's own NDVI history
+summary: Compares every field's satellite greenness with the same field and crop at the same age in earlier seasons, sends a scout when two clear images in a row are low, and follows up until somebody has looked.
+effort: L
+tags: [agriculture, remote-sensing, ndvi, sentinel-2, field-scouting]
+problem: >
+  NDVI maps are easy to get and hard to act on. A value of 0.45 is normal for young maize and alarming for maize at flowering, so a fixed alarm level fires on every young or ripening field.
+  Haze in one image looks like stress. A harvested field looks like a disaster. After a few wasted trips scouts stop reading the alerts,
+  and nobody notices that a real one was never visited.
+who: [Farm managers and agronomists, Outgrower and cooperative field teams, Crop insurers and lenders with field portfolios]
+bottlenecks:
+  - {before: Someone opens a map for each field and guesses what is normal, after: "Each field is compared with its own earlier seasons of the same crop, at the same number of days after sowing"}
+  - {before: One hazy image starts an alarm, after: "Cloudy pixels are masked, images under 70% clear are dropped, and two low images in a row are needed"}
+  - {before: A dry month sends a scout to forty fields, after: "When half the fields of a crop are low at once, two are sampled and the agronomist gets one email"}
+  - {before: An alert is sent and forgotten, after: "No visit within 4 days goes to the farm manager, and a scout's \"no problem\" silences that field for 21 days"}
+trigger: {type: schedule, detail: "Monday and Thursday at 05:00. Sentinel-2 passes every few days, so more frequent runs add little."}
+inputs:
+  - {name: fields, type: "array of {id, name, crop, sownOn, day, scoutPhone, failed, current, seasons, weather, events, visits}", source: "Google Sheet, Copernicus Data Space and Open-Meteo", required: true, notes: "Images are {date, day, ndvi, clearPct}, with day counted from sowing"}
+  - {name: skipped, type: "array of {name, reason}", source: Fields and Seasons tabs, required: true, notes: "Too young, ripening, too little history or an invalid outline"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Limits for cloud, z-score, drop, reply time and silence"}
+outputs:
+  - {name: actions, type: "array of {action, fieldId, name, phone, text, sms}", destination: "SMS, Slack and email", notes: "action is visit, worse, escalate, recovered or cleared"}
+  - {name: shared, type: "array of {crop, subject, text}", destination: Agronomist}
+  - {name: rows, type: array, destination: Alerts tab, notes: The event log that the next run reads}
+  - {name: summary, type: text, destination: Slack, notes: Counts by status and every field that was not judged}
+  - {name: fields, type: "array of {id, status, level, usual, drop, z}", destination: Test and audit}
+steps:
+  - {name: Monday and Thursday, kind: trigger, detail: "Reads fields, earlier seasons, the alert log and the scouts' visit reports.", make: "Scheduler and Google Sheets", zapier: "Schedule by Zapier and Google Sheets"}
+  - {name: Plan image windows, kind: logic, detail: "Leaves out fields outside their judging period and lines up each earlier season of the same crop by days after sowing.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Measure greenness, kind: fetch, detail: "Asks the Sentinel Hub Statistical API for daily NDVI and the clear share inside the field outline, for this season and up to five earlier ones.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Fetch rain and water demand, kind: fetch, detail: Gets 21 days of rainfall and reference evapotranspiration for a first hint at the cause., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge every field, kind: decision, detail: "Scores the last two clear images and combines them with open alerts and scout answers.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Look for a shared cause, kind: decision, detail: "Groups low fields by crop, keeps two sample visits and turns the rest into one email.", make: Router, zapier: Paths}
+  - {name: Send the scout, kind: human, detail: "A text message with the figures, what to check first and a link to the visit form. The scout's answer changes the next run.", make: Twilio, zapier: Twilio}
+  - {name: Follow up, kind: action, detail: "Tells the agronomist when a field gets worse, the manager when no visit was reported, and the team when a field recovers.", make: "Gmail and Slack", zapier: "Gmail and Slack"}
+  - {name: Log events, kind: store, detail: Adds one row for each event of a field., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "A field is judged only between the ages set for it, for example day 30 to 110. Before that soil dominates the image, and after that ripening lowers NDVI."
+  - "The baseline is the mean over earlier seasons of the same crop in the same field, from images within 8 days of the same age. At least two seasons are needed."
+  - "z is the difference from the baseline divided by the spread between seasons. The spread counts as at least 0.04, because two to five seasons give an unreliable spread."
+  - "Stress needs z of -1.5 or lower and a drop of at least 0.08. Severe needs z of -2.5 or lower and a drop of at least 0.15. These are starting values to tune against scout reports, not published limits."
+  - Two clear images in a row must be low before anybody is sent. One low image is only watched.
+  - "A fall of 0.3 or more to 0.25 or lower between two images looks like harvest. The scout is asked, and no stress alert is sent."
+  - "A \"no problem\" answer silences the field for 21 days, unless the drop grows by 0.05 or more."
+  - "If at least four fields of a crop are judged, half of them are low and three are new, two are visited and the others are grouped."
+  - "Rain below 30% of water demand is called dry and above 200% very wet. This is a hint on where to look, not a diagnosis."
+failure_modes:
+  - {what: The image service fails for one field, handling: "That field is listed as not judged, and the others go on"}
+  - {what: Clouds for weeks, handling: "The field is listed with \"no clear image in 25 days\". Send a scout on a fixed round during the rains"}
+  - {what: Crop rotation leaves no earlier season of the same crop, handling: "The field is listed as not judged. It is never compared with another crop"}
+  - {what: The earlier seasons were bad as well, handling: "The baseline is low and stress is missed. Remove a failed season from the Seasons tab"}
+  - {what: A scout never fills in the form, handling: "The manager gets one email after 4 days. The alert stays open until the field recovers"}
+idempotency: "Alerts are events in a log, and an open alert is not repeated. The log is written after the messages, so a run that fails between the two sends its messages again on the next run."
+security: "Field outlines go to the Copernicus Data Space, and coordinates go to Open-Meteo. The sheet holds scouts' phone numbers, so share it only with the team. Use a scoped OAuth client for the satellite service."
+limits: "NDVI shows that a crop is less green, not why. It reacts late in dense canopies, and fields under about one hectare have too few clean 10 m pixels. Irrigated fields can be healthy when the rain hint says dry. The satellite request follows the published examples, but was not run against a live account."
+metrics: [Share of visits that confirm a problem, Days from the first low image to a visit, Fields without a clear image for 25 days, Alerts escalated for lack of a visit]
+setup:
+  - "Create a Google Sheet. Fields: id, name, crop, latitude, longitude, polygon (GeoJSON), sownOn, harvestedOn, judgeFromDay, judgeToDay, scoutPhone. Seasons: fieldId, crop, sownOn. Alerts: loggedAt, fieldId, sownOn, event, level, ndvi, usual, drop, z. Visits: visitedOn, fieldId, outcome, cause."
+  - "Format all dates as plain text such as 2026-08-10. Fill Visits from a form with the outcomes \"confirmed\" and \"no problem\"."
+  - "Register an OAuth client in the Copernicus Data Space dashboard. In n8n use an OAuth2 credential with the client credentials grant. The Python and Rust versions read a token from CDSE_ACCESS_TOKEN."
+  - "Connect Google Sheets, Slack, Gmail and Twilio, and fill in Settings."
+  - "Run it for a month beside your normal scouting rounds, compare it with the Visits tab and adjust the limits."
+sources:
+  - {title: "Copernicus Data Space: Statistical API examples", url: "https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Statistical/Examples.html", note: "Endpoint, request body, NDVI evalscript with a mask, and response shape"}
+  - {title: "Sentinel Hub: Statistical API", url: "https://docs.sentinel-hub.com/api/latest/api/statistical/", note: "Pixels outside the outline count as no data. That is why the clear share is measured as its own output"}
+  - {title: "Alabama Extension: vegetation indices in precision agriculture", url: "https://www.aces.edu/blog/topics/crop-production/understanding-vegetation-indices-used-in-precision-agriculture/", note: "Low NDVI is normal early and after harvest, dense canopies hide early stress, and results need checking on the ground"}
+  - {title: "Open-Meteo forecast API", url: "https://api.open-meteo.com/v1/forecast?latitude=-0.75&longitude=36.4&daily=precipitation_sum,et0_fao_evapotranspiration&past_days=21&forecast_days=0&timezone=UTC", note: "Rainfall and reference evapotranspiration for past days. Checked with a live request"}

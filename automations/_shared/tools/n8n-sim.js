@@ -14,7 +14,7 @@ const problems = new Set();
 const freeze = (code) => (now ? code.replaceAll('new Date().toISOString()', JSON.stringify(now)) : code);
 
 function simulate(pins, label) {
-  const nodes = new Map(wf.nodes.map((n) => [n.name, n]));
+  const nodes = new Map(wf.nodes.map((n) => [n.name, { ...n }])) // copies: a scenario must not change the next one;
   const data = new Map(), runs = {}, waiting = new Map(), logic = [], messages = [], http = [], sheets = [], claude = [];
   const fail = (node, msg) => problems.add(`${label}: ${node}: ${msg}`);
 

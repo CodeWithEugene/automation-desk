@@ -10,7 +10,7 @@ Takes every Alertmanager delivery, works out what is new since people were last 
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/devops-sre/alert-dedup-routing/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin alert-dedup-routing` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin alert-dedup-routing` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 
@@ -271,8 +271,8 @@ The workflow has 31 nodes. Every node that reaches an outside service carries pi
 
 ### Python and Rust
 
-Set `DATABASE_URL`, `SLACK_BOT_TOKEN` in the environment.
-Optional settings: `KEY_LABELS`, `PLATFORM_CHANNEL`.
+Set `DATABASE_URL`, `PAGERDUTY_ROUTING_KEY`, `SLACK_BOT_TOKEN` in the environment.
+Optional settings: `DEFAULT_CHANNEL`, `FLAP_START`, `FLAP_STOP`, `FLAP_WINDOW_MINUTES`, `KEY_LABELS`, `PAGE_MAX_TIER`, `PLATFORM_CHANNEL`, `REMINDER_MINUTES`, `STALE_HOURS`, `STORM_SIZE`.
 Pass the triggering event as a JSON file, or `-` for stdin.
 
 ```bash

@@ -1,0 +1,193 @@
+nodes:
+  - name: Every 30 minutes
+    section: 1. Load the sites
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: minutes, minutesInterval: 30}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, region: Southern_Africa, slackChannel: "#fire-watch", dutyEmail: duty@example.com, dutyPhone: "+15005550021", smsFrom: "+15005550006", watchKm: 20, clusterKm: 1.5, criticalHours: 3, warningHours: 12}
+  - name: Read sites
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Sites}
+  - name: Check sites
+    type: code
+    code: |
+      const sites = [], rejected = [], { dutyEmail, dutyPhone } = $('Settings').first().json;
+      const inside = (v, low, high) => typeof v === 'number' && v >= low && v <= high;
+      for (const { json: s } of $input.all()) {
+        if (s.id === undefined) continue; // an empty tab still sends one empty item
+        const problem = !inside(s.latitude, -90, 90) || !inside(s.longitude, -180, 180) ? 'latitude or longitude is not valid'
+          : !inside(s.radiusKm, 0, 100) || !inside(s.alertKm, 0, 100) ? 'radiusKm and alertKm must be numbers from 0 to 100'
+          : sites.some((o) => o.id === String(s.id)) ? 'the id is used twice' : null;
+        if (problem) { rejected.push(`${s.id}: ${problem}`); continue; }
+        sites.push({ id: String(s.id), name: s.name, latitude: s.latitude, longitude: s.longitude, radiusKm: s.radiusKm, alertKm: s.alertKm, email: s.email || dutyEmail, phone: s.phone ? String(s.phone) : dutyPhone });
+      }
+      return [{ json: { now: new Date().toISOString(), sites, rejected } }];
+  - {name: "Any valid site?", type: if, when: "$json.sites.length > 0"}
+  - name: Report empty site table
+    type: slack
+    after: "Any valid site?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: No site is being watched for fire. {{ $json.rejected.join('; ') || 'The Sites tab is empty.' }}"}
+
+  - name: Fetch Suomi NPP fires
+    section: 2. Fetch fires, wind and history
+    type: httpRequest
+    after: "Any valid site?:true"
+    onError: continue
+    retry: true
+    note: Public NASA files, no key. One missing satellite does not stop the watch
+    params: {url: "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/suomi-npp-viirs-c2/csv/SUOMI_VIIRS_C2_{{ $('Settings').first().json.region }}_24h.csv"}
+  - name: Fetch NOAA-20 fires
+    type: httpRequest
+    after: "Any valid site?:true"
+    onError: continue
+    retry: true
+    params: {url: "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-20-viirs-c2/csv/J1_VIIRS_C2_{{ $('Settings').first().json.region }}_24h.csv"}
+  - name: Fetch NOAA-21 fires
+    type: httpRequest
+    after: "Any valid site?:true"
+    onError: continue
+    retry: true
+    params: {url: "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-21-viirs-c2/csv/J2_VIIRS_C2_{{ $('Settings').first().json.region }}_24h.csv"}
+  - name: Fetch MODIS fires
+    type: httpRequest
+    after: "Any valid site?:true"
+    onError: continue
+    retry: true
+    params: {url: "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/MODIS_C6_1_{{ $('Settings').first().json.region }}_24h.csv"}
+  - name: Fetch wind at sites
+    type: httpRequest
+    after: "Any valid site?:true"
+    onError: continue
+    note: One call for all sites, from 24 hours back to 12 hours ahead
+    params:
+      url: https://api.open-meteo.com/v1/forecast
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: latitude, value: "={{ $json.sites.map((s) => s.latitude).join(',') }}"}
+          - {name: longitude, value: "={{ $json.sites.map((s) => s.longitude).join(',') }}"}
+          - {name: hourly, value: "wind_speed_10m,wind_direction_10m"}
+          - {name: past_hours, value: "24"}
+          - {name: forecast_hours, value: "13"}
+          - {name: timezone, value: GMT}
+  - name: Read known heat sources
+    type: googleSheets
+    after: "Any valid site?:true"
+    always: true
+    note: Flares, kilns and smelters that glow all year
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: HeatSources}
+  - name: Read incident log
+    type: googleSheets
+    after: "Any valid site?:true"
+    always: true
+    note: The last row of a site is its current state
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Incidents}
+  - name: Wait for all sources
+    type: merge
+    after: [Fetch Suomi NPP fires, Fetch NOAA-20 fires, Fetch NOAA-21 fires, Fetch MODIS fires, Fetch wind at sites, Read known heat sources, Read incident log]
+    params: {}
+  - name: Read detections
+    type: code
+    code: |
+      const { now, sites, rejected } = $('Check sites').first().json, s = $('Settings').first().json;
+      const feeds = [], detections = [];
+      const grade = (c) => (/^\d+$/.test(c) ? (Number(c) < 30 ? 'low' : Number(c) < 80 ? 'nominal' : 'high') : c); // MODIS gives 0 to 100
+      for (const name of ['Suomi NPP', 'NOAA-20', 'NOAA-21', 'MODIS']) {
+        const text = $(`Fetch ${name} fires`).first().json.data;
+        const [head, ...lines] = (typeof text === 'string' ? text : '').trim().split(/\r?\n/).map((l) => l.split(','));
+        const col = ['latitude', 'longitude', 'acq_date', 'acq_time', 'confidence', 'frp'].map((c) => head.indexOf(c));
+        let newestAt = null;
+        if (!col.includes(-1)) for (const line of lines) {
+          const [lat, lon, date, time, confidence, frp] = col.map((c) => line[c] ?? '');
+          const latitude = parseFloat(lat), longitude = parseFloat(lon), hhmm = time.padStart(4, '0');
+          if (Number.isNaN(latitude) || Number.isNaN(longitude) || !/^\d{4}-\d\d-\d\d$/.test(date) || !/^\d{4}$/.test(hhmm)) continue;
+          const at = `${date}T${hhmm.slice(0, 2)}:${hhmm.slice(2)}:00Z`;
+          if (newestAt === null || at > newestAt) newestAt = at;
+          // Half a degree is about 55 km north to south, more than any watch distance.
+          if (sites.some((p) => Math.abs(p.latitude - latitude) <= 0.5 && Math.abs(p.longitude - longitude) <= 1)) detections.push({ satellite: name, latitude, longitude, at, confidence: grade(confidence), frpMw: parseFloat(frp) || 0 });
+        }
+        feeds.push({ name, newestAt });
+      }
+      const places = $('Fetch wind at sites').all().map((i) => i.json.hourly);
+      const wind = Object.fromEntries(sites.map((p, i) => [p.id, (places[i]?.time ?? []).map((t, h) => ({ at: `${t}:00Z`, speedKmh: places[i].wind_speed_10m[h], directionDeg: places[i].wind_direction_10m[h] }))]));
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined);
+      const state = new Map(rows('Read incident log', 'siteId').map((r) => [String(r.siteId), r])); // the last row wins
+      const filled = (v) => (v === '' || v === undefined ? null : v);
+      return [{ json: { now, sites, rejected, feeds, detections, wind,
+        heatSources: rows('Read known heat sources', 'latitude').map((h) => ({ name: h.name, latitude: h.latitude, longitude: h.longitude, radiusKm: h.radiusKm, maxFrpMw: h.maxFrpMw })),
+        open: [...state.values()].filter((r) => r.level !== 'clear').map((r) => ({ siteId: String(r.siteId), level: r.level, distanceKm: filled(r.distanceKm), latitude: filled(r.latitude), longitude: filled(r.longitude) })),
+        settings: { watchKm: s.watchKm, clusterKm: s.clusterKm, criticalHours: s.criticalHours, warningHours: s.warningHours, dutyEmail: s.dutyEmail, dutyPhone: s.dutyPhone } } }];
+
+  - {name: Judge the threat, section: 3. Judge the threat to each site, type: logic}
+  - {name: "Anything changed?", type: if, when: "$json.events.length > 0"}
+  - name: One item per event
+    type: splitOut
+    after: "Anything changed?:true"
+    params: {fieldToSplitOut: events, options: {}}
+
+  - name: Post to fire watch
+    section: 4. Tell the right people
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.icon }} *{{ $json.title }}*\n{{ $json.text }}"}
+  - {name: How urgent, type: switch, after: One item per event, route: "['page', 'email', 'post', 'over'].indexOf($json.route)", outputs: 4}
+  - name: Page on-call
+    type: httpRequest
+    after: "How urgent:0"
+    note: The same key never opens a second page
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event_action: 'trigger', dedup_key: 'fire-' + $json.siteId, payload: { summary: $json.title, source: $json.siteId, severity: 'critical', custom_details: { text: $json.text } } }) }}"
+      options: {}
+  - name: Text site contact
+    type: twilio
+    after: "How urgent:0"
+    params: {resource: sms, operation: send, from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $json.phone }}", message: "={{ $json.title }}. {{ $json.text }}"}
+  - name: Email site contact
+    type: gmail
+    after: "How urgent:1"
+    params: {sendTo: "={{ $json.email }}", subject: "={{ $json.title }}", emailType: text, message: "={{ $json.text }}"}
+  - {name: "Was it paged?", type: if, after: "How urgent:3", when: "$json.level === 'critical'"}
+  - name: Close the page
+    type: httpRequest
+    after: "Was it paged?:true"
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event_action: 'resolve', dedup_key: 'fire-' + $json.siteId }) }}"
+      options: {}
+  - {name: "Was the contact told?", type: if, after: "How urgent:3", when: "$json.level !== 'watch'"}
+  - name: Email all clear
+    type: gmail
+    after: "Was the contact told?:true"
+    params: {sendTo: "={{ $json.email }}", subject: "={{ $json.title }}", emailType: text, message: "={{ $json.text }}"}
+
+  - name: One item per log row
+    section: 5. Remember what was said
+    type: splitOut
+    after: "Anything changed?:true"
+    note: Last branch, so a failed alert is tried again in the next run
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Append incident log
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Incidents}
+      columns: {mappingMode: autoMapInputData, value: {}}

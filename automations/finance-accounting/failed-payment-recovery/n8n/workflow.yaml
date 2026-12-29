@@ -1,0 +1,231 @@
+nodes:
+  - name: Stripe event
+    section: 1. Receive and prove
+    type: webhook
+    params: {httpMethod: POST, path: stripe-payment-failed, responseMode: responseNode, options: {}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, teamChannel: "#billing", riskChannel: "#payment-risk", supportEmail: billing@example.com, minDaysBetween: 3, followUpDays: 4}
+  - name: Check event id
+    type: code
+    code: |
+      const body = $('Stripe event').first().json.body ?? {};
+      const eventId = String(body.id ?? '');
+      return [{ json: { eventId, usable: /^evt_[A-Za-z0-9_]+$/.test(eventId) && body.type === 'invoice.payment_failed' } }];
+  - {name: "Usable event?", type: if, when: "$json.usable"}
+  - name: Answer bad request
+    type: respondToWebhook
+    after: "Usable event?:false"
+    params: {respondWith: json, responseBody: "={{ { result: 'not a payment failure' } }}", options: {responseCode: 400}}
+  - name: Answer Stripe
+    type: respondToWebhook
+    after: "Usable event?:true"
+    note: Stripe wants a fast answer and retries without one
+    params: {respondWith: json, responseBody: "={{ { result: 'received' } }}", options: {responseCode: 200}}
+  - name: Read event from Stripe
+    type: httpRequest
+    after: "Usable event?:true"
+    onError: continue
+    note: A made-up event does not exist in Stripe. Nothing else in the webhook is used
+    params: &stripe
+      url: "=https://api.stripe.com/v1/events/{{ $json.eventId }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: stripeApi
+      sendHeaders: true
+      headerParameters: {parameters: [{name: stripe-version, value: 2026-12-16.endive}]}
+  - {name: "Genuine failure?", type: if, when: "$json.type === 'invoice.payment_failed'"}
+  - name: Claim event
+    type: postgres
+    after: "Genuine failure?:true"
+    always: true
+    note: Stripe may send an event more than once
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO payment_failures AS f (event_id, invoice_id, customer_id, status, received_at) VALUES ($1, $2, $3, 'received', now())
+        ON CONFLICT (event_id) DO UPDATE SET received_at = now() WHERE f.status = 'received' AND f.received_at < now() - interval '1 hour'
+        RETURNING event_id AS "eventId"
+      options: {queryReplacement: "={{ [$json.id, $json.data.object.id, $json.data.object.customer] }}"}
+  - {name: "First delivery?", type: if, when: "Boolean($json.eventId)"}
+
+  - name: Read invoice
+    section: 2. Look at the present state
+    type: httpRequest
+    after: "First delivery?:true"
+    note: Events can arrive late or out of order
+    params: {<<: *stripe, url: "=https://api.stripe.com/v1/invoices/{{ $('Read event from Stripe').first().json.data.object.id }}"}
+  - {name: "Still unpaid?", type: if, when: "$json.status === 'open' && $json.amount_remaining > 0 && $json.collection_method === 'charge_automatically'"}
+  - name: Read last payment
+    type: httpRequest
+    after: "Still unpaid?:true"
+    params:
+      <<: *stripe
+      url: https://api.stripe.com/v1/invoice_payments
+      sendQuery: true
+      queryParameters: {parameters: [{name: invoice, value: "={{ $json.id }}"}, {name: limit, value: "100"}, {name: "expand[]", value: data.payment.payment_intent}]}
+  - name: Read subscriptions
+    type: httpRequest
+    after: "Still unpaid?:true"
+    params:
+      <<: *stripe
+      url: https://api.stripe.com/v1/subscriptions
+      sendQuery: true
+      queryParameters: {parameters: [{name: customer, value: "={{ $json.customer }}"}, {name: status, value: all}, {name: limit, value: "100"}]}
+  - name: Read open invoices
+    type: httpRequest
+    after: "Still unpaid?:true"
+    params:
+      <<: *stripe
+      url: https://api.stripe.com/v1/invoices
+      sendQuery: true
+      queryParameters: {parameters: [{name: customer, value: "={{ $json.customer }}"}, {name: status, value: open}, {name: limit, value: "100"}]}
+  - name: Read managed accounts
+    type: googleSheets
+    after: "Still unpaid?:true"
+    always: true
+    note: Customers with an owner get a personal message
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Accounts}}
+  - name: Read earlier notices
+    type: postgres
+    after: "Still unpaid?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT invoice_id AS "invoiceId", follow_up AS "followUp", to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "sentAt" FROM payment_failures
+        WHERE customer_id = $1 AND event_id <> $2 AND route IN ('owner', 'customer') AND received_at > now() - interval '30 days' ORDER BY received_at
+      options: {queryReplacement: "={{ [$json.customer, $('Check event id').first().json.eventId] }}"}
+  - {name: Wait for facts, type: merge, after: [Read last payment, Read subscriptions, Read open invoices, Read managed accounts, Read earlier notices], params: {}}
+  - name: Build input
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const i = $('Read invoice').first().json;
+      const rows = (name, field) => $(name).all().map((r) => r.json).filter((r) => r[field]);
+      const payments = $('Read last payment').first().json.data.filter((p) => p.payment.type === 'payment_intent').sort((a, b) => b.created - a.created);
+      const error = (payments.find((p) => p.is_default) ?? payments[0])?.payment.payment_intent.last_payment_error;
+      const subscriptionId = i.parent?.subscription_details?.subscription;
+      const sub = $('Read subscriptions').first().json.data.find((x) => x.id === subscriptionId);
+      const account = rows('Read managed accounts', 'customerId').find((a) => a.customerId === i.customer);
+      return [{ json: {
+        now: new Date().toISOString(), eventId: $('Check event id').first().json.eventId,
+        invoice: {
+          id: i.id, number: i.number ?? i.id, customerId: i.customer, email: i.customer_email ?? '', name: i.customer_name ?? '', currency: i.currency.toUpperCase(), amount: i.amount_remaining, attempt: i.attempt_count,
+          nextAttemptOn: i.next_payment_attempt ? new Date(i.next_payment_attempt * 1000).toISOString().slice(0, 10) : null, payUrl: i.hosted_invoice_url, reason: i.billing_reason,
+        },
+        failure: error ? { code: error.decline_code ?? error.code ?? 'unknown', advice: error.advice_code ?? '' } : null,
+        subscription: sub ? { id: sub.id, status: sub.status, ending: sub.cancel_at_period_end || sub.cancel_at !== null } : null,
+        others: $('Read open invoices').first().json.data.filter((o) => o.id !== i.id && o.amount_remaining > 0).map((o) => ({ number: o.number ?? o.id, amount: o.amount_remaining, currency: o.currency.toUpperCase() })),
+        account: account ? { owner: account.owner } : null,
+        notices: rows('Read earlier notices', 'invoiceId'),
+        settings: { minDaysBetween: s.minDaysBetween, followUpDays: s.followUpDays, supportEmail: s.supportEmail },
+      } }];
+
+  - {name: Classify failure, section: 3. Decide who acts, type: logic}
+  - name: Save decision
+    type: postgres
+    always: true
+    params: &save
+      operation: executeQuery
+      query: "UPDATE payment_failures SET status = $2, route = $3, cause = $4, follow_up = $5::boolean, note = $6 WHERE event_id = $1 RETURNING event_id"
+      options: {queryReplacement: "={{ [$('Check event id').first().json.eventId, 'decided', $json.route, $json.cause, $json.followUp, $json.note] }}"}
+  - {name: Who acts, type: switch, route: "['review', 'owner', 'customer', 'quiet'].indexOf($('Classify failure').first().json.route)", outputs: 4}
+  - name: Ask risk team
+    type: slack
+    after: "Who acts:0"
+    note: The customer hears nothing about a suspicion
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.riskChannel }}"}, text: "={{ $('Classify failure').first().json.teamText }}"}
+  - name: Tell account owner
+    type: slack
+    after: "Who acts:1"
+    params: &team {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}, text: "={{ $('Classify failure').first().json.teamText }}"}
+  - name: Email customer
+    type: gmail
+    after: "Who acts:2"
+    params: {sendTo: "={{ $('Build input').first().json.invoice.email }}", subject: "={{ $('Classify failure').first().json.subject }}", emailType: text, message: "={{ $('Classify failure').first().json.customerText }}"}
+
+  - {name: "Needs follow-up?", section: 4. Follow up when no retry can help, type: if, after: [Tell account owner, Email customer], when: "$('Classify failure').first().json.followUp"}
+  - name: Give time to pay
+    type: wait
+    after: "Needs follow-up?:true"
+    params: {amount: "={{ $('Settings').first().json.followUpDays }}", unit: days}
+  - name: Read invoice after notice
+    type: httpRequest
+    params: &again {<<: *stripe, url: "=https://api.stripe.com/v1/invoices/{{ $('Build input').first().json.invoice.id }}"}
+  - {name: "Settled after notice?", type: if, when: "$json.status !== 'open'"}
+  - {name: "Customer has owner?", type: if, after: "Settled after notice?:false", when: "$('Classify failure').first().json.route === 'owner'"}
+  - name: Remind owner
+    type: slack
+    after: "Customer has owner?:true"
+    params: {<<: *team, text: "=Still open after {{ $('Settings').first().json.followUpDays }} days.\n{{ $('Classify failure').first().json.teamText }}"}
+  - name: Email reminder
+    type: gmail
+    after: "Customer has owner?:false"
+    params: {sendTo: "={{ $('Build input').first().json.invoice.email }}", subject: "=Reminder: invoice {{ $('Build input').first().json.invoice.number }} is still open", emailType: text, message: "={{ $('Classify failure').first().json.reminderText }}"}
+  - name: Give more time
+    type: wait
+    after: [Remind owner, Email reminder]
+    params: {amount: "={{ $('Settings').first().json.followUpDays }}", unit: days}
+  - {name: Read invoice after reminder, type: httpRequest, params: *again}
+  - {name: "Settled after reminder?", type: if, when: "$json.status !== 'open'"}
+
+  - {name: "Subscription to end?", section: 5. A person decides about the subscription, type: if, after: "Settled after reminder?:false", when: "$('Classify failure').first().json.canEnd"}
+  - name: Ask to end subscription
+    type: slack
+    after: "Subscription to end?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}
+      message: "={{ $('Classify failure').first().json.askText }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 3, resumeUnit: days}}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Read invoice before ending
+    type: httpRequest
+    after: "Approved?:true"
+    note: The customer may have paid while the question was open
+    params: *again
+  - {name: "Settled at the last moment?", type: if, when: "$json.status !== 'open'"}
+  - name: End subscription at period close
+    type: httpRequest
+    after: "Settled at the last moment?:false"
+    note: Can be undone in Stripe until the period ends
+    params:
+      <<: *stripe
+      method: POST
+      url: "=https://api.stripe.com/v1/subscriptions/{{ $('Build input').first().json.subscription.id }}"
+      sendBody: true
+      contentType: form-urlencoded
+      bodyParameters: {parameters: [{name: cancel_at_period_end, value: "true"}]}
+  - name: Report ending
+    type: slack
+    params: {<<: *team, text: "=Subscription {{ $('Build input').first().json.subscription.id }} ends with its current period. Please tell the customer. If the invoice is paid before, take the cancellation back in Stripe."}
+  - name: Save as ending
+    type: postgres
+    always: true
+    params: &close
+      operation: executeQuery
+      query: "UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id"
+      options: {queryReplacement: "={{ [$('Check event id').first().json.eventId, 'subscription ending'] }}"}
+  - name: Hand over open debt
+    type: slack
+    after: ["Subscription to end?:false", "Approved?:false"]
+    params: {<<: *team, text: "=The subscription was not changed and this invoice stays open. Somebody has to decide what happens next.\n{{ $('Classify failure').first().json.teamText }}"}
+  - name: Save as open debt
+    type: postgres
+    always: true
+    params: {<<: *close, options: {queryReplacement: "={{ [$('Check event id').first().json.eventId, 'open debt'] }}"}}
+
+  - name: Is it paid
+    section: 6. Record the result
+    type: code
+    after: ["Settled after notice?:true", "Settled after reminder?:true", "Settled at the last moment?:true"]
+    code: "return [{ json: { result: $input.first().json.status === 'paid' ? 'recovered' : 'closed without payment' } }]; // void and uncollectible are settled too"
+  - name: Save result
+    type: postgres
+    always: true
+    params: {<<: *close, options: {queryReplacement: "={{ [$('Check event id').first().json.eventId, $json.result] }}"}}
+  - name: Report result
+    type: slack
+    params: {<<: *team, text: "=Invoice {{ $('Build input').first().json.invoice.number }} of {{ $('Build input').first().json.invoice.name || $('Build input').first().json.invoice.customerId }} ({{ $('Classify failure').first().json.amountText }}): {{ $('Is it paid').first().json.result }}."}

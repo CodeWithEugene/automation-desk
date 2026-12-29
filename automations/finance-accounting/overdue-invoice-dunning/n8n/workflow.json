@@ -1,0 +1,2121 @@
+{
+  "name": "Overdue invoice reminders that check the ledger first",
+  "nodes": [
+    {
+      "id": "78dcbfc4-0c7f-5e67-bb36-92b84f53a550",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Overdue invoice reminders that check the ledger first\nReads overdue Xero invoices every weekday, sends each customer one message for everything they owe, and hands disputes, unallocated credit, key accounts and final notices to people.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with three tabs. Customers: contactId, name, segment, ownerEmail, payMethod, hold, holdUntil. Disputes: number, reason, openedOn. Contact log: contactId, name, currency, stage, status, route, overdue, sentOn, reason. Format all dates as plain text, YYYY-MM-DD.\n2. Add a row in Customers for each key account (segment: key), cheque payer (payMethod: cheque) and customer on hold.\n3. Connect Xero, Google Sheets, Slack and Gmail. Put the Xero tenant ID, sheet ID and channel in Settings.\n4. Set baseRatePct to the current Bank of England base rate, and update it when the rate changes.\n5. When a customer promises a date, enter it as the Expected Payment Date on the invoice in Xero.\n6. Run it for a week with Gmail replaced by drafts and compare its choices with your own.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 586
+      }
+    },
+    {
+      "id": "78661668-dde8-5edf-9bcc-5807f90f21ae",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 460,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "558ec427-1e59-54ae-93c6-141680833905",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read the ledger and the rules",
+        "width": 460,
+        "height": 1490,
+        "color": 3
+      }
+    },
+    {
+      "id": "a65a808c-abfe-5284-bd6f-74e53464d22d",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide who needs what",
+        "width": 1420,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "6d6b5db0-8d50-507a-b3b5-682e342fba36",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2510,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Remind, call or fix",
+        "width": 1420,
+        "height": 890,
+        "color": 5
+      }
+    },
+    {
+      "id": "150aaa63-980b-5424-9e27-77796f6998de",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Final notices need a person",
+        "width": 2140,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "3a6ea08b-cb30-5d48-a08a-5c8fd4ff622e",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. When the answer is no",
+        "width": 460,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "ca2c442c-62f7-565c-9f33-08f465a727b5",
+      "name": "Every weekday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 8 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "50398a6a-0d66-5bc4-bc5d-7b97b47cbf8c",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"xeroTenantId\": \"YOUR_TENANT_ID\",\n  \"slackChannel\": \"#receivables\",\n  \"stageDays\": [\n    3,\n    14,\n    30,\n    45\n  ],\n  \"minDaysBetween\": 7,\n  \"promiseGraceDays\": 2,\n  \"chequeGraceDays\": 5,\n  \"disputeDays\": 14,\n  \"minAmount\": 25,\n  \"creditBlockPct\": 10,\n  \"interestCurrency\": \"GBP\",\n  \"baseRatePct\": 3.75\n}",
+        "options": {}
+      },
+      "notes": "Keep baseRatePct at the current Bank of England rate",
+      "notesInFlow": true
+    },
+    {
+      "id": "5db969e2-b572-5c2f-8bc8-2f36a65976fc",
+      "name": "Read overdue invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "=Type==\"ACCREC\" AND AmountDue>0 AND DueDate<DateTime({{ new Date().toISOString().slice(0, 10).split('-').map(Number).join(',') }})"
+            },
+            {
+              "name": "Statuses",
+              "value": "AUTHORISED"
+            },
+            {
+              "name": "order",
+              "value": "DueDate ASC"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "d3dad801-034a-5332-be46-918ae1cb8216",
+      "name": "Read credit notes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/CreditNotes",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "Type==\"ACCRECCREDIT\" AND Status==\"AUTHORISED\""
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "467355f2-1ddb-5bae-81f9-e31e5b2e8978",
+      "name": "Read overpayments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Overpayments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "Type==\"RECEIVE-OVERPAYMENT\" AND Status==\"AUTHORISED\""
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "f0d8daa6-65b0-566d-bdfd-4c87f90675f6",
+      "name": "Read prepayments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        600
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Prepayments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "Type==\"RECEIVE-PREPAYMENT\" AND Status==\"AUTHORISED\""
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7afb4b68-77ef-54b5-81d3-8c715a33ab58",
+      "name": "Read customer rules",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        540,
+        800
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Customers"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Holds, key accounts and cheque payers",
+      "notesInFlow": true
+    },
+    {
+      "id": "78698051-4aec-50ee-b946-0c521777fd37",
+      "name": "Read disputes",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        540,
+        1000
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Disputes"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "94ffd59c-778e-5bd1-becb-9ec81dd913f6",
+      "name": "Read contact log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        540,
+        1200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Contact log"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "5e3651e5-029f-57b3-a22a-5d7a3b30ead3",
+      "name": "Wait for the ledger",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 7
+      }
+    },
+    {
+      "id": "d20aca61-131c-510d-873f-05d1d59edb4e",
+      "name": "Group what is owed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst s = $('Settings').first().json;\nconst day = (v) => (v ? v.slice(0, 10) : null);\n// Xero writes some dates only as /Date(1773100800000+0000)/.\nconst msDay = (v) => { const m = /\\/Date\\((-?\\d+)/.exec(v ?? ''); return m ? new Date(Number(m[1])).toISOString().slice(0, 10) : null; };\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);\nconst page = (name, key) => { const list = $(name).first().json[key]; if (list.length >= 1000) throw new Error(`${name} is cut off at 1000 rows`); return list; };\nconst invoices = page('Read overdue invoices', 'Invoices').map((i) => ({ id: i.InvoiceID, number: i.InvoiceNumber, contactId: i.Contact.ContactID, contact: i.Contact.Name, currency: i.CurrencyCode, due: day(i.DueDateString), amountDue: i.AmountDue, expected: msDay(i.ExpectedPaymentDate) }));\nconst credits = [['Read credit notes', 'CreditNotes'], ['Read overpayments', 'Overpayments'], ['Read prepayments', 'Prepayments']]\n  .flatMap(([name, key]) => page(name, key)).filter((c) => c.RemainingCredit > 0).map((c) => ({ contactId: c.Contact.ContactID, currency: c.CurrencyCode, amount: c.RemainingCredit }));\nconst { stageDays, minDaysBetween, promiseGraceDays, chequeGraceDays, disputeDays, minAmount, creditBlockPct, interestCurrency, baseRatePct } = s;\nreturn [{ json: {\n  now, today: now.slice(0, 10), invoices, credits,\n  rules: rows('Read customer rules', 'contactId').map((r) => ({ contactId: r.contactId, segment: r.segment ?? '', ownerEmail: r.ownerEmail ?? '', payMethod: r.payMethod ?? '', hold: r.hold ?? '', holdUntil: r.holdUntil ?? '' })),\n  disputes: rows('Read disputes', 'number').map((r) => ({ number: r.number, reason: r.reason ?? '', openedOn: r.openedOn })),\n  log: rows('Read contact log', 'contactId').map((r) => ({ contactId: r.contactId, currency: r.currency, stage: Number(r.stage), status: r.status, sentOn: r.sentOn })),\n  settings: { stageDays, minDaysBetween, promiseGraceDays, chequeGraceDays, disputeDays, minAmount, creditBlockPct, interestCurrency, baseRatePct },\n} }];"
+      }
+    },
+    {
+      "id": "fcc76bbd-70e9-5bbc-9ad8-fa198fdb05e0",
+      "name": "Anything overdue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "53c85f4e-df9f-5a72-9423-91810c554594",
+              "leftValue": "={{ $json.invoices.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6642a150-154d-575b-8113-3bb7218394d2",
+      "name": "Read customer emails",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Contacts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "IDs",
+              "value": "={{ [...new Set($json.invoices.map((i) => i.contactId))].join(',') }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "bbcf17f6-cffa-54b4-bc0a-9005ffe47b37",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { ...$('Group what is owed').first().json, contacts: $input.first().json.Contacts.map((c) => ({ id: c.ContactID, email: c.EmailAddress ?? '' })) } }];"
+      }
+    },
+    {
+      "id": "be940b65-2bf7-5c79-88b4-ba03b6787fa5",
+      "name": "Judge each account",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 2) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst sum = (list, f) => round(list.reduce((s, x) => s + f(x), 0));\nconst daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);\nconst money = (currency, n) => `${currency} ${n.toFixed(2).replace(/\\B(?=(\\d{3})+\\.)/g, ',')}`;\n\n// UK statutory interest at 8 points over base rate, plus the fixed sum for each invoice.\nfunction lateCharges(invoices, today, baseRatePct) {\n  return sum(invoices, (i) => {\n    const interest = round((i.amountDue * (8 + baseRatePct) * daysBetween(i.due, today)) / 36500);\n    return interest + (i.amountDue < 1000 ? 40 : i.amountDue < 10000 ? 70 : 100);\n  });\n}\n\nfunction judge(list, { today, credits, contacts, rules, disputes, log, settings: s }) {\n  const { contactId, contact: name, currency } = list[0];\n  const mine = (r) => r.contactId === contactId && r.currency === currency;\n  const rule = rules.find((r) => r.contactId === contactId) ?? { segment: '', ownerEmail: '', payMethod: '', hold: '', holdUntil: '' };\n  const promisedLater = (i) => i.expected !== null && i.expected > i.due;\n  const disputed = list.filter((i) => disputes.some((d) => d.number === i.number));\n  const promised = list.filter((i) => !disputed.includes(i) && promisedLater(i) && daysBetween(i.expected, today) <= s.promiseGraceDays);\n  const chase = list.filter((i) => !disputed.includes(i) && !promised.includes(i));\n  const wait = (reason) => ({ wait: { contactId, name, currency, reason } });\n  if (!chase.length) return wait(`${disputed.length} disputed and ${promised.length} promised, nothing left to chase`);\n\n  const oldest = chase[0];\n  const overdue = sum(chase, (i) => i.amountDue);\n  const days = daysBetween(oldest.due, today);\n  const broken = chase.some(promisedLater);\n  const counted = days - (rule.payMethod === 'cheque' ? s.chequeGraceDays : 0);\n  const reached = s.stageDays.filter((d) => counted >= d).length;\n  const earned = broken && reached > 0 ? Math.min(4, reached + 1) : reached;\n  // Contacts before the oldest open invoice fell due belong to an earlier, settled debt.\n  const history = log.filter((r) => mine(r) && r.sentOn >= oldest.due);\n  const lastOn = history.reduce((m, r) => (r.sentOn > m ? r.sentOn : m), '');\n  const lastStage = history.reduce((m, r) => (r.status === 'sent' && r.stage > m ? r.stage : m), 0);\n  const stage = Math.min(earned, lastStage + 1);\n\n  if (rule.hold && (!rule.holdUntil || rule.holdUntil >= today)) return wait(`on hold: ${rule.hold}`);\n  if (overdue < s.minAmount) return wait(`${money(currency, overdue)} is below the minimum`);\n  if (stage === 0) return wait(`${days} days late, inside the grace period`);\n  if (lastOn && daysBetween(lastOn, today) < s.minDaysBetween) return wait(`last contact was on ${lastOn}`);\n\n  const credit = sum(credits.filter(mine), (c) => c.amount);\n  const email = contacts.find((c) => c.id === contactId)?.email ?? '';\n  const lines = chase.map((i) => `- ${i.number}, due ${i.due}, ${daysBetween(i.due, today)} days late: ${money(currency, i.amountDue)}`).join('\\n');\n  const amount = money(currency, overdue);\n  const base = { contactId, name, email, ownerEmail: rule.ownerEmail, currency, overdue, days, invoiceId: oldest.id, invoiceIds: chase.map((i) => i.id) };\n  const task = (route, why, subject = '', at = stage, status = 'sent') => ({ action: { ...base, route, stage: at, status, reason: why, subject, text: `${name} owes ${amount}, oldest ${days} days late. ${why}\\n${lines}` } });\n\n  if (credit > 0 && credit * 100 >= overdue * s.creditBlockPct) return task('ledger', `${money(currency, credit)} of credit is not allocated. Allocate it before anyone writes to the customer.`, '', lastStage, 'internal');\n  if (!email) return task('ledger', 'Xero has no email address for this customer. Add one so that reminders can go out.', '', lastStage, 'internal');\n  if (lastStage === 4) return task('call', 'The final notice has run out. Decide with the controller whether to start formal recovery.');\n  if (rule.segment === 'key' && stage >= 2 && rule.ownerEmail) return task('owner', `This is a key account, so nothing was sent to the customer. Please speak to them (step ${stage} of 4).`, `Key account ${name} owes ${amount}`);\n  if (stage === 3) return task('call', broken ? 'A promised payment date has passed. Call the customer and agree a new date.' : 'Two reminders had no effect. Call the customer and agree a date.');\n\n  const left = disputed.length + promised.length;\n  const opening = {\n    1: 'Our records show that the invoices below are past their due date. If your payment is on its way, please ignore this message.',\n    2: `We wrote to you on ${lastOn} and the invoices below are still open.${broken ? ' The payment date we had noted has also passed.' : ''} Please pay them this week, or reply with the date on which you will pay.`,\n    4: 'This is our final notice before we consider formal recovery. Please pay the invoices below within 7 days, or reply today if something is wrong.',\n  }[stage];\n  const charges = stage === 4 && currency === s.interestCurrency ? lateCharges(chase, today, s.baseRatePct) : null;\n  const text = [`Hello ${name},`, '', opening, '', lines, '', `Total overdue: ${amount}`,\n    ...(credit > 0 ? [`You also have ${money(currency, credit)} of credit with us. Tell us if we should set it against these invoices.`] : []),\n    ...(left ? [`We left out ${left} invoice(s) that are in dispute or have an agreed payment date.`] : []),\n    ...(charges === null ? [] : [`UK law on late commercial payments lets us claim interest and fixed costs. Today that would be ${money(currency, charges)}. It is not included above.`])].join('\\n');\n  const subject = `${{ 1: 'Payment reminder', 2: 'Second reminder', 4: 'Final notice' }[stage]}: ${amount} overdue`;\n  return { action: { ...base, route: stage === 4 ? 'final' : 'email', stage, status: 'sent', reason: broken ? 'Broken promise' : `${days} days late`, subject, text }, charges };\n}\n\nmodule.exports = function run(input) {\n  const accounts = new Map();\n  const ordered = input.invoices.filter((i) => i.due < input.today && i.amountDue > 0).sort((a, b) => (a.due + a.number < b.due + b.number ? -1 : 1));\n  for (const i of ordered) {\n    const key = `${i.contactId}|${i.currency}`;\n    accounts.set(key, [...(accounts.get(key) ?? []), i]);\n  }\n  const judged = [...accounts.values()].map((list) => judge(list, input));\n  const all = judged.filter((j) => j.action);\n  const finals = all.filter((j) => j.action.route === 'final').map((j) => ({ ...j.action, charges: j.charges }));\n  const actions = all.map((j) => j.action).filter((a) => a.route !== 'final');\n  const waiting = judged.filter((j) => j.wait).map((j) => j.wait);\n  const count = (route) => actions.filter((a) => a.route === route).length;\n  // Invoices older than this in dispute are a problem of ours, not of the customer.\n  const staleDisputes = input.disputes.filter((d) => ordered.some((i) => i.number === d.number) && daysBetween(d.openedOn, input.today) > input.settings.disputeDays)\n    .map((d) => `${d.number} (${daysBetween(d.openedOn, input.today)} days): ${d.reason}`);\n  return {\n    actions, finals, waiting, staleDisputes,\n    approvalText: finals.length ? `Send ${finals.length} final notice(s)?\\n${finals.map((f) => `- ${f.name}: ${money(f.currency, f.overdue)}, oldest ${f.days} days late${f.charges === null ? '' : `, claimable charges ${money(f.currency, f.charges)}`}`).join('\\n')}\\nBalances are read again before anything is sent.` : '',\n    summary: [`Overdue run for ${input.today}: ${accounts.size} account(s). ${count('email')} reminder(s), ${count('call')} call(s), ${count('owner')} for account owners, ${count('ledger')} ledger fix(es), ${finals.length} final notice(s) to approve, ${waiting.length} left alone.`,\n      ...waiting.map((w) => `- ${w.name} (${w.currency}): ${w.reason}`), ...(staleDisputes.length ? ['Disputes open too long:', ...staleDisputes.map((d) => `- ${d}`)] : [])].join('\\n'),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "e239291e-fb80-5be5-ba23-e790b127ebac",
+      "name": "Post run summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.summary }}"
+      },
+      "notes": "Says who was left alone and why",
+      "notesInFlow": true
+    },
+    {
+      "id": "b3b88c6a-6346-5c83-9fc4-43cc90400279",
+      "name": "One item per account",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "actions",
+        "options": {}
+      }
+    },
+    {
+      "id": "9d8062a8-23f1-5792-b9ef-624674ebd332",
+      "name": "Route by next step",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['email', 'call', 'owner', 'ledger'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "1f9852a3-63b3-54f3-8cb5-2b6fbd0b8073",
+      "name": "Get payment link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.xero.com/api.xro/2.0/Invoices/{{ $json.invoiceId }}/OnlineInvoice",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "The customer pays the oldest invoice from the email",
+      "notesInFlow": true
+    },
+    {
+      "id": "2a1e3733-9787-50ef-9161-dd3fbad7765f",
+      "name": "Send reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('One item per account').item.json.email }}",
+        "subject": "={{ $('One item per account').item.json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('One item per account').item.json.text }}\n\nPay the oldest invoice online: {{ $json.OnlineInvoices[0].OnlineInvoiceUrl }}"
+      }
+    },
+    {
+      "id": "7e9d17d2-c5fd-52c7-9dd9-8b57d5525ab1",
+      "name": "Note reminder in Xero",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.xero.com/api.xro/2.0/Invoices/{{ $('One item per account').item.json.invoiceId }}/History",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ HistoryRecords: [{ Details: `Reminder ${$('One item per account').item.json.stage} emailed to ${$('One item per account').item.json.email}` }] }) }}"
+      }
+    },
+    {
+      "id": "009fcca7-5af9-5f1c-b5f1-be098c6b12f8",
+      "name": "Post call task",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3060,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:telephone_receiver: {{ $json.text }}"
+      }
+    },
+    {
+      "id": "1649745b-9e08-56c9-9186-13b4f2a5a0e2",
+      "name": "Email account owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3060,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.ownerEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "17d90aeb-e0ea-54e6-80af-4348b0c781f2",
+      "name": "Post ledger task",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3060,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:ledger: {{ $json.text }}"
+      }
+    },
+    {
+      "id": "0d645ec8-51bc-5ba7-be11-abcbd96d4469",
+      "name": "Log contact",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Contact log"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "contactId": "={{ $('One item per account').item.json.contactId }}",
+            "name": "={{ $('One item per account').item.json.name }}",
+            "currency": "={{ $('One item per account').item.json.currency }}",
+            "stage": "={{ $('One item per account').item.json.stage }}",
+            "status": "={{ $('One item per account').item.json.status }}",
+            "route": "={{ $('One item per account').item.json.route }}",
+            "overdue": "={{ $('One item per account').item.json.overdue }}",
+            "sentOn": "={{ $('Build input').first().json.today }}",
+            "reason": "={{ $('One item per account').item.json.reason }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Written last, so a failed message is tried again",
+      "notesInFlow": true
+    },
+    {
+      "id": "9374ab0a-d11a-5ab9-bdd9-82b57fc0d35c",
+      "name": "Any final notices?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "624203fd-24c3-5e86-8219-03137d618b61",
+              "leftValue": "={{ $json.finals.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "eff9fe0b-95d8-54be-bd5c-086af0ce453e",
+      "name": "Ask the controller",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.approvalText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 20,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "notes": "No answer in 20 hours counts as no",
+      "notesInFlow": true
+    },
+    {
+      "id": "9ec0ca4d-51f5-5f9c-bfed-937aace18626",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ee4ca1e3-968e-5e0b-a69e-7d88b952dcb5",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9c069396-4709-59a5-a0e8-371f442883dd",
+      "name": "Read balances again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "IDs",
+              "value": "={{ $('Judge each account').first().json.finals.flatMap((f) => f.invoiceIds).join(',') }}"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Hours may have passed since the question",
+      "notesInFlow": true
+    },
+    {
+      "id": "17befc0b-d96e-5bac-bf6f-225c2ffd6f43",
+      "name": "Drop changed accounts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const open = new Map($input.first().json.Invoices.filter((i) => i.Status === 'AUTHORISED').map((i) => [i.InvoiceID, i.AmountDue]));\nconst cents = (n) => Math.round(n * 100);\nconst same = (f) => f.invoiceIds.reduce((s, id) => s + cents(open.get(id) ?? 0), 0) === cents(f.overdue);\nconst { finals } = $('Judge each account').first().json;\nreturn [{ json: { send: finals.filter(same), changed: finals.filter((f) => !same(f)) } }];"
+      }
+    },
+    {
+      "id": "12324936-9bd0-550d-8c62-5d6cadddee97",
+      "name": "One item per final notice",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "send",
+        "options": {}
+      }
+    },
+    {
+      "id": "87be8e42-d9aa-55b2-b6ef-902572401949",
+      "name": "Send final notice",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "29e1cdca-b53b-5c66-9087-cd9ff230ed1a",
+      "name": "Note final notice in Xero",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.xero.com/api.xro/2.0/Invoices/{{ $('One item per final notice').item.json.invoiceId }}/History",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ HistoryRecords: [{ Details: `Final notice emailed to ${$('One item per final notice').item.json.email}` }] }) }}"
+      }
+    },
+    {
+      "id": "3e0e97f7-6fe6-5de6-95c7-43f3ea4a1e87",
+      "name": "Log final notice",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Contact log"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "contactId": "={{ $('One item per final notice').item.json.contactId }}",
+            "name": "={{ $('One item per final notice').item.json.name }}",
+            "currency": "={{ $('One item per final notice').item.json.currency }}",
+            "stage": 4,
+            "status": "sent",
+            "route": "final",
+            "overdue": "={{ $('One item per final notice').item.json.overdue }}",
+            "sentOn": "={{ $('Build input').first().json.today }}",
+            "reason": "Approved in Slack"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "0b635d42-24c6-5526-bf9f-ce7c760c1b01",
+      "name": "Any balance changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5280,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4696496f-9e01-5244-8515-37813d57cdca",
+              "leftValue": "={{ $json.changed.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4e4610dc-705d-5524-8fbd-591349904b37",
+      "name": "Report stopped notices",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5520,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=No final notice went to {{ $json.changed.map((f) => f.name).join(', ') }}. The balance changed after the question was asked."
+      }
+    },
+    {
+      "id": "a1dfd9d9-f628-5f1a-b934-7e19ddbbe9d9",
+      "name": "Refused notices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge each account').first().json.finals.map((f) => ({ json: f }));"
+      }
+    },
+    {
+      "id": "a2ab6922-0df0-5bfa-9d9b-bfbb94ddaeb6",
+      "name": "Log refusal",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Contact log"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "contactId": "={{ $json.contactId }}",
+            "name": "={{ $json.name }}",
+            "currency": "={{ $json.currency }}",
+            "stage": 3,
+            "status": "declined",
+            "route": "final",
+            "overdue": "={{ $json.overdue }}",
+            "sentOn": "={{ $('Build input').first().json.today }}",
+            "reason": "Not approved in Slack"
+          },
+          "schema": []
+        }
+      },
+      "notes": "The log entry keeps the question away for a week",
+      "notesInFlow": true
+    },
+    {
+      "id": "11134884-8fff-5567-a805-260a60f8f9b9",
+      "name": "Hand back to receivables",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6300,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=Final notices were not approved for {{ $('Judge each account').first().json.finals.map((f) => f.name).join(', ') }}. Agree the next step with the controller. The question returns after {{ $('Settings').first().json.minDaysBetween }} days."
+      }
+    }
+  ],
+  "connections": {
+    "Every weekday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read overdue invoices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read credit notes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read overpayments",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read prepayments",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read customer rules",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read disputes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read contact log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read overdue invoices": {
+      "main": [
+        [
+          {
+            "node": "Wait for the ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read credit notes": {
+      "main": [
+        [
+          {
+            "node": "Wait for the ledger",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read overpayments": {
+      "main": [
+        [
+          {
+            "node": "Wait for the ledger",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read prepayments": {
+      "main": [
+        [
+          {
+            "node": "Wait for the ledger",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read customer rules": {
+      "main": [
+        [
+          {
+            "node": "Wait for the ledger",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Read disputes": {
+      "main": [
+        [
+          {
+            "node": "Wait for the ledger",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Read contact log": {
+      "main": [
+        [
+          {
+            "node": "Wait for the ledger",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Wait for the ledger": {
+      "main": [
+        [
+          {
+            "node": "Group what is owed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group what is owed": {
+      "main": [
+        [
+          {
+            "node": "Anything overdue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything overdue?": {
+      "main": [
+        [
+          {
+            "node": "Read customer emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read customer emails": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge each account",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge each account": {
+      "main": [
+        [
+          {
+            "node": "Post run summary",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per account",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any final notices?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per account": {
+      "main": [
+        [
+          {
+            "node": "Route by next step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by next step": {
+      "main": [
+        [
+          {
+            "node": "Get payment link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post call task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email account owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post ledger task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get payment link": {
+      "main": [
+        [
+          {
+            "node": "Send reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminder": {
+      "main": [
+        [
+          {
+            "node": "Note reminder in Xero",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Note reminder in Xero": {
+      "main": [
+        [
+          {
+            "node": "Log contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post call task": {
+      "main": [
+        [
+          {
+            "node": "Log contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email account owner": {
+      "main": [
+        [
+          {
+            "node": "Log contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post ledger task": {
+      "main": [
+        [
+          {
+            "node": "Log contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any final notices?": {
+      "main": [
+        [
+          {
+            "node": "Ask the controller",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the controller": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Read balances again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refused notices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Hand back to receivables",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read balances again": {
+      "main": [
+        [
+          {
+            "node": "Drop changed accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop changed accounts": {
+      "main": [
+        [
+          {
+            "node": "One item per final notice",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any balance changed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per final notice": {
+      "main": [
+        [
+          {
+            "node": "Send final notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send final notice": {
+      "main": [
+        [
+          {
+            "node": "Note final notice in Xero",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Note final notice in Xero": {
+      "main": [
+        [
+          {
+            "node": "Log final notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any balance changed?": {
+      "main": [
+        [
+          {
+            "node": "Report stopped notices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refused notices": {
+      "main": [
+        [
+          {
+            "node": "Log refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read overdue invoices": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f0951-61aa-4b0c-8f3d-000000000951",
+              "InvoiceNumber": "INV-0951",
+              "Contact": {
+                "ContactID": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+                "Name": "Sundial Events"
+              },
+              "DueDateString": "2026-01-20T00:00:00",
+              "DueDate": "/Date(1768867200000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 12400
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f0977-61aa-4b0c-8f3d-000000000977",
+              "InvoiceNumber": "INV-0977",
+              "Contact": {
+                "ContactID": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+                "Name": "Sundial Events"
+              },
+              "DueDateString": "2026-02-01T00:00:00",
+              "DueDate": "/Date(1769904000000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 640
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f0990-61aa-4b0c-8f3d-000000000990",
+              "InvoiceNumber": "INV-0990",
+              "Contact": {
+                "ContactID": "5b1c0de3-3f2a-4c7e-9d10-0000000000a3",
+                "Name": "Oakline Joinery"
+              },
+              "DueDateString": "2026-02-05T00:00:00",
+              "DueDate": "/Date(1770249600000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 2300
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f1005-61aa-4b0c-8f3d-000000001005",
+              "InvoiceNumber": "INV-1005",
+              "Contact": {
+                "ContactID": "5b1c0de4-3f2a-4c7e-9d10-0000000000a4",
+                "Name": "Northgate Clinic"
+              },
+              "DueDateString": "2026-02-18T00:00:00",
+              "DueDate": "/Date(1771372800000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 8600
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f1018-61aa-4b0c-8f3d-000000001018",
+              "InvoiceNumber": "INV-1018",
+              "Contact": {
+                "ContactID": "5b1c0de2-3f2a-4c7e-9d10-0000000000a2",
+                "Name": "Brightwell Print"
+              },
+              "DueDateString": "2026-02-20T00:00:00",
+              "DueDate": "/Date(1771545600000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 1250.5
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f1011-61aa-4b0c-8f3d-000000001011",
+              "InvoiceNumber": "INV-1011",
+              "Contact": {
+                "ContactID": "5b1c0de5-3f2a-4c7e-9d10-0000000000a5",
+                "Name": "Tidewater Foods"
+              },
+              "DueDateString": "2026-02-24T00:00:00",
+              "DueDate": "/Date(1771891200000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 900
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f1022-61aa-4b0c-8f3d-000000001022",
+              "InvoiceNumber": "INV-1022",
+              "Contact": {
+                "ContactID": "5b1c0de7-3f2a-4c7e-9d10-0000000000a7",
+                "Name": "Marlow Studio"
+              },
+              "DueDateString": "2026-02-25T00:00:00",
+              "DueDate": "/Date(1771977600000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 500
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f1031-61aa-4b0c-8f3d-000000001031",
+              "InvoiceNumber": "INV-1031",
+              "Contact": {
+                "ContactID": "5b1c0de2-3f2a-4c7e-9d10-0000000000a2",
+                "Name": "Brightwell Print"
+              },
+              "DueDateString": "2026-03-01T00:00:00",
+              "DueDate": "/Date(1772323200000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 300
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f1027-61aa-4b0c-8f3d-000000001027",
+              "InvoiceNumber": "INV-1027",
+              "Contact": {
+                "ContactID": "5b1c0de8-3f2a-4c7e-9d10-0000000000a8",
+                "Name": "Fenwick Tools"
+              },
+              "DueDateString": "2026-03-02T00:00:00",
+              "DueDate": "/Date(1772409600000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 760,
+              "ExpectedPaymentDate": "/Date(1773273600000+0000)/"
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f1042-61aa-4b0c-8f3d-000000001042",
+              "InvoiceNumber": "INV-1042",
+              "Contact": {
+                "ContactID": "5b1c0de1-3f2a-4c7e-9d10-0000000000a1",
+                "Name": "Harbour Cafe"
+              },
+              "DueDateString": "2026-03-04T00:00:00",
+              "DueDate": "/Date(1772582400000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 480
+            }
+          ]
+        }
+      }
+    ],
+    "Read credit notes": [
+      {
+        "json": {
+          "CreditNotes": [
+            {
+              "CreditNoteNumber": "CN-0031",
+              "Type": "ACCRECCREDIT",
+              "Status": "AUTHORISED",
+              "Contact": {
+                "ContactID": "5b1c0de5-3f2a-4c7e-9d10-0000000000a5",
+                "Name": "Tidewater Foods"
+              },
+              "CurrencyCode": "GBP",
+              "RemainingCredit": 400
+            }
+          ]
+        }
+      }
+    ],
+    "Read overpayments": [
+      {
+        "json": {
+          "Overpayments": [
+            {
+              "Type": "RECEIVE-OVERPAYMENT",
+              "Status": "AUTHORISED",
+              "Contact": {
+                "ContactID": "5b1c0de1-3f2a-4c7e-9d10-0000000000a1",
+                "Name": "Harbour Cafe"
+              },
+              "CurrencyCode": "GBP",
+              "RemainingCredit": 20
+            }
+          ]
+        }
+      }
+    ],
+    "Read prepayments": [
+      {
+        "json": {
+          "Prepayments": [
+            {
+              "Type": "RECEIVE-PREPAYMENT",
+              "Status": "AUTHORISED",
+              "Contact": {
+                "ContactID": "5b1c0de2-3f2a-4c7e-9d10-0000000000a2",
+                "Name": "Brightwell Print"
+              },
+              "CurrencyCode": "GBP",
+              "RemainingCredit": 0
+            }
+          ]
+        }
+      }
+    ],
+    "Read customer rules": [
+      {
+        "json": {
+          "contactId": "5b1c0de4-3f2a-4c7e-9d10-0000000000a4",
+          "name": "Northgate Clinic",
+          "segment": "key",
+          "ownerEmail": "amina.yusuf@example.com",
+          "payMethod": "bacs",
+          "hold": "",
+          "holdUntil": ""
+        }
+      }
+    ],
+    "Read disputes": [
+      {
+        "json": {
+          "number": "INV-1022",
+          "reason": "Customer says the banner was the wrong size",
+          "openedOn": "2026-02-10"
+        }
+      }
+    ],
+    "Read contact log": [
+      {
+        "json": {
+          "contactId": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+          "name": "Sundial Events",
+          "currency": "GBP",
+          "stage": 1,
+          "status": "sent",
+          "route": "email",
+          "overdue": "",
+          "sentOn": "2026-01-26",
+          "reason": ""
+        }
+      },
+      {
+        "json": {
+          "contactId": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+          "name": "Sundial Events",
+          "currency": "GBP",
+          "stage": 2,
+          "status": "sent",
+          "route": "email",
+          "overdue": "",
+          "sentOn": "2026-02-05",
+          "reason": ""
+        }
+      },
+      {
+        "json": {
+          "contactId": "5b1c0de3-3f2a-4c7e-9d10-0000000000a3",
+          "name": "Oakline Joinery",
+          "currency": "GBP",
+          "stage": 1,
+          "status": "sent",
+          "route": "email",
+          "overdue": "",
+          "sentOn": "2026-02-09",
+          "reason": ""
+        }
+      },
+      {
+        "json": {
+          "contactId": "5b1c0de3-3f2a-4c7e-9d10-0000000000a3",
+          "name": "Oakline Joinery",
+          "currency": "GBP",
+          "stage": 2,
+          "status": "sent",
+          "route": "email",
+          "overdue": "",
+          "sentOn": "2026-02-20",
+          "reason": ""
+        }
+      },
+      {
+        "json": {
+          "contactId": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+          "name": "Sundial Events",
+          "currency": "GBP",
+          "stage": 3,
+          "status": "sent",
+          "route": "call",
+          "overdue": "",
+          "sentOn": "2026-02-20",
+          "reason": ""
+        }
+      },
+      {
+        "json": {
+          "contactId": "5b1c0de4-3f2a-4c7e-9d10-0000000000a4",
+          "name": "Northgate Clinic",
+          "currency": "GBP",
+          "stage": 1,
+          "status": "sent",
+          "route": "email",
+          "overdue": "",
+          "sentOn": "2026-02-23",
+          "reason": ""
+        }
+      },
+      {
+        "json": {
+          "contactId": "5b1c0de2-3f2a-4c7e-9d10-0000000000a2",
+          "name": "Brightwell Print",
+          "currency": "GBP",
+          "stage": 1,
+          "status": "sent",
+          "route": "email",
+          "overdue": "",
+          "sentOn": "2026-02-24",
+          "reason": ""
+        }
+      }
+    ],
+    "Read customer emails": [
+      {
+        "json": {
+          "Contacts": [
+            {
+              "ContactID": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+              "Name": "Sundial Events",
+              "EmailAddress": "accounts@sundial-events.example.com"
+            },
+            {
+              "ContactID": "5b1c0de3-3f2a-4c7e-9d10-0000000000a3",
+              "Name": "Oakline Joinery",
+              "EmailAddress": "accounts@oakline-joinery.example.com"
+            },
+            {
+              "ContactID": "5b1c0de4-3f2a-4c7e-9d10-0000000000a4",
+              "Name": "Northgate Clinic",
+              "EmailAddress": "accounts@northgate-clinic.example.com"
+            },
+            {
+              "ContactID": "5b1c0de2-3f2a-4c7e-9d10-0000000000a2",
+              "Name": "Brightwell Print",
+              "EmailAddress": "accounts@brightwell-print.example.com"
+            },
+            {
+              "ContactID": "5b1c0de5-3f2a-4c7e-9d10-0000000000a5",
+              "Name": "Tidewater Foods",
+              "EmailAddress": "accounts@tidewater-foods.example.com"
+            },
+            {
+              "ContactID": "5b1c0de7-3f2a-4c7e-9d10-0000000000a7",
+              "Name": "Marlow Studio",
+              "EmailAddress": "accounts@marlow-studio.example.com"
+            },
+            {
+              "ContactID": "5b1c0de8-3f2a-4c7e-9d10-0000000000a8",
+              "Name": "Fenwick Tools",
+              "EmailAddress": "accounts@fenwick-tools.example.com"
+            },
+            {
+              "ContactID": "5b1c0de1-3f2a-4c7e-9d10-0000000000a1",
+              "Name": "Harbour Cafe",
+              "EmailAddress": "accounts@harbour-cafe.example.com"
+            }
+          ]
+        }
+      }
+    ],
+    "Post run summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Get payment link": [
+      {
+        "json": {
+          "OnlineInvoices": [
+            {
+              "OnlineInvoiceUrl": "https://in.xero.example.com/1018"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "OnlineInvoices": [
+            {
+              "OnlineInvoiceUrl": "https://in.xero.example.com/1042"
+            }
+          ]
+        }
+      }
+    ],
+    "Send reminder": [
+      {
+        "json": {
+          "id": "msg0"
+        }
+      },
+      {
+        "json": {
+          "id": "msg1"
+        }
+      }
+    ],
+    "Note reminder in Xero": [
+      {
+        "json": {
+          "Status": "OK"
+        }
+      },
+      {
+        "json": {
+          "Status": "OK"
+        }
+      }
+    ],
+    "Post call task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email account owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post ledger task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log contact": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask the controller": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Read balances again": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f0951-61aa-4b0c-8f3d-000000000951",
+              "InvoiceNumber": "INV-0951",
+              "Contact": {
+                "ContactID": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+                "Name": "Sundial Events"
+              },
+              "DueDateString": "2026-01-20T00:00:00",
+              "DueDate": "/Date(1768867200000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 12400
+            },
+            {
+              "Type": "ACCREC",
+              "InvoiceID": "9e7f0977-61aa-4b0c-8f3d-000000000977",
+              "InvoiceNumber": "INV-0977",
+              "Contact": {
+                "ContactID": "5b1c0de6-3f2a-4c7e-9d10-0000000000a6",
+                "Name": "Sundial Events"
+              },
+              "DueDateString": "2026-02-01T00:00:00",
+              "DueDate": "/Date(1769904000000+0000)/",
+              "Status": "AUTHORISED",
+              "CurrencyCode": "GBP",
+              "AmountDue": 640
+            }
+          ]
+        }
+      }
+    ],
+    "Send final notice": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note final notice in Xero": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log final notice": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report stopped notices": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Hand back to receivables": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

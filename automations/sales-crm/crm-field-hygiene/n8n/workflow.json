@@ -1,0 +1,1511 @@
+{
+  "name": "CRM field hygiene",
+  "nodes": [
+    {
+      "id": "dc577c78-3d8d-5f2e-bb36-0c99c2dfef9d",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## CRM field hygiene\nCleans the contact and company fields that changed today, asks people about the doubtful ones, and notices when another tool undoes its work.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables: hygiene_runs (until timestamptz, records int, fixes int, held boolean, conflicts int), hygiene_fixes (kind text, record_id text, field text, old_value text, new_value text, rule text, changed_at timestamptz), hygiene_issues (kind text, record_id text, field text, issue text, PRIMARY KEY (kind, record_id, field, issue)).\n2. Create a Google Sheet with a Countries tab: name, code, variants, dial, trunk, min, max. Variants are separated by commas. Trunk is the leading digit dropped abroad, and min and max count the digits after the country code. Format trunk as plain text.\n3. Turn off automatic phone formatting in HubSpot, or accept its format as the standard and leave phone out of the checks.\n4. Connect HubSpot, Google Sheets, Postgres and Slack. Enter the portal ID, sheet ID, channels and required fields in Settings.\n5. Run it by hand on a quiet day first. The first night often goes on hold, which is a good time to read the examples.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 520
+      }
+    },
+    {
+      "id": "178caaad-a782-558c-85d4-ebdebe885f6c",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find changed records",
+        "width": 1660,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "7febe8bd-aa3b-58ac-9224-9750668b78df",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Load rules and memory",
+        "width": 700,
+        "height": 890,
+        "color": 3
+      }
+    },
+    {
+      "id": "6d520298-4985-5cf4-acaf-e9c088b24ac4",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "a0f8682e-5de5-5318-bdab-6c26def3ed34",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Write the safe fixes",
+        "width": 1900,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "000012e6-1190-544e-aa20-f7a918a00622",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Ask people about the rest",
+        "width": 940,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "4e5265d2-40dd-5d2d-b8d4-f2b2cdb6f639",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Remember",
+        "width": 700,
+        "height": 690,
+        "color": 7
+      }
+    },
+    {
+      "id": "aa7e1e5d-1064-56f0-98b6-1c671e96bfe1",
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0be7aecb-16b7-59ab-990e-2354c39bafad",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"channel\": \"#crm-quality\",\n  \"adminChannel\": \"#revops\",\n  \"rules\": {\n    \"portalId\": \"1234567\",\n    \"freeDomains\": [\n      \"gmail.com\",\n      \"outlook.com\",\n      \"hotmail.com\",\n      \"yahoo.com\",\n      \"icloud.com\",\n      \"proton.me\"\n    ],\n    \"domainTypos\": {\n      \"gmial.com\": \"gmail.com\",\n      \"gmai.com\": \"gmail.com\",\n      \"gmail.co\": \"gmail.com\",\n      \"hotmial.com\": \"hotmail.com\",\n      \"outlok.com\": \"outlook.com\",\n      \"yaho.com\": \"yahoo.com\"\n    },\n    \"required\": {\n      \"opportunity\": {\n        \"contacts\": [\n          \"email\"\n        ],\n        \"companies\": [\n          \"domain\",\n          \"country\"\n        ]\n      },\n      \"customer\": {\n        \"contacts\": [\n          \"email\",\n          \"phone\"\n        ],\n        \"companies\": [\n          \"domain\",\n          \"country\"\n        ]\n      }\n    },\n    \"maxFixes\": 100,\n    \"maxSharePct\": 50,\n    \"minForShare\": 20,\n    \"conflictDays\": 30,\n    \"maxPerOwner\": 10\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "91b23c86-1581-514f-91d4-2598a95180d8",
+      "name": "Read last run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT to_char(until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"until\" FROM hygiene_runs ORDER BY until DESC LIMIT 1"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "fb571882-10e2-5160-9e0c-95c5ce8bd846",
+      "name": "Choose window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Five minutes of slack, because a changed record takes a moment to reach HubSpot's search.\nconst now = new Date().toISOString();\nconst since = $input.first().json.until ?? new Date(Date.parse(now) - 864e5).toISOString();\nreturn [{ json: { now, since, until: new Date(Date.parse(now) - 300000).toISOString() } }];"
+      }
+    },
+    {
+      "id": "f681b34a-4f73-5299-9147-af1fc89c7b0e",
+      "name": "Find changed contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/contacts/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'lastmodifieddate', operator: 'BETWEEN', value: String(Date.parse($json.since)), highValue: String(Date.parse($json.until)) }] }], sorts: [{ propertyName: 'lastmodifieddate', direction: 'ASCENDING' }], properties: ['firstname', 'lastname', 'email', 'phone', 'country', 'lifecyclestage', 'hubspot_owner_id', 'lastmodifieddate'], limit: 200 }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Oldest change first",
+      "notesInFlow": true
+    },
+    {
+      "id": "b2e9fad4-799a-5771-af20-b15c58064360",
+      "name": "Find changed companies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/companies/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'hs_lastmodifieddate', operator: 'BETWEEN', value: String(Date.parse($json.since)), highValue: String(Date.parse($json.until)) }] }], sorts: [{ propertyName: 'hs_lastmodifieddate', direction: 'ASCENDING' }], properties: ['name', 'domain', 'phone', 'country', 'lifecyclestage', 'hubspot_owner_id', 'hs_lastmodifieddate'], limit: 200 }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "191c9e9b-a116-5fdf-90f9-dceb8b316c97",
+      "name": "Wait for records",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "120b1d5e-8863-5de0-9a63-465fe357eea7",
+      "name": "Record list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { since, until } = $('Choose window').first().json;\nconst fields = { contacts: ['firstname', 'lastname', 'email', 'phone', 'country'], companies: ['name', 'domain', 'phone', 'country'] };\nlet end = until;\nconst records = Object.entries({ contacts: ['Find changed contacts', 'lastmodifieddate'], companies: ['Find changed companies', 'hs_lastmodifieddate'] }).flatMap(([kind, [node, changed]]) => {\n  const page = $(node).first().json;\n  // When there is more than one page, stop at the last record read. The next run starts there.\n  if (page.paging?.next) {\n    const last = new Date(Math.max(Date.parse(page.results.at(-1).properties[changed]), Date.parse(since) + 1)).toISOString();\n    if (last < end) end = last;\n  }\n  return page.results.map(({ id, properties: p }) => ({ kind, id: String(id), ownerId: p.hubspot_owner_id || null, stage: p.lifecyclestage || '', values: Object.fromEntries(fields[kind].map((f) => [f, p[f] ?? ''])) }));\n});\nreturn [{ json: { until: end, records, ids: records.map((r) => r.id) } }];"
+      }
+    },
+    {
+      "id": "36037f3a-c3dc-5840-9c70-145b58b381b2",
+      "name": "Read country table",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Countries"
+        }
+      }
+    },
+    {
+      "id": "8de6c21f-3995-564b-8a17-cdc9d5365d52",
+      "name": "List owners",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.hubapi.com/crm/owners/2026-09?limit=500",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "db018cab-b5e4-5aee-85b8-a903679d97c7",
+      "name": "Read earlier fixes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1740,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT ON (kind, record_id, field) kind, record_id AS \"id\", field, old_value AS \"from\", new_value AS \"to\", to_char(changed_at, 'YYYY-MM-DD') AS \"on\"\nFROM hygiene_fixes WHERE record_id IN (SELECT jsonb_array_elements_text($1::jsonb)) ORDER BY kind, record_id, field, changed_at DESC",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.ids)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Shows whether another tool undoes our work",
+      "notesInFlow": true
+    },
+    {
+      "id": "20fc0fe9-bd53-5f32-b613-27c0be54baf6",
+      "name": "Read known issues",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1740,
+        600
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT kind, record_id AS \"id\", field, issue FROM hygiene_issues WHERE record_id IN (SELECT jsonb_array_elements_text($1::jsonb))",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.ids)] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "4ebe17a3-74d0-54d5-b4a6-de82d4562358",
+      "name": "Wait for rules",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "d94949f2-06fa-5937-b9d5-3bae836d2818",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined && r[field] !== '');\nconst split = (v) => String(v ?? '').split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);\nreturn [{ json: {\n  now: $('Choose window').first().json.now, until: $('Record list').first().json.until, records: $('Record list').first().json.records,\n  countries: rows('Read country table', 'name').map((c) => ({ name: c.name, names: [c.name.toLowerCase(), c.code.toLowerCase(), ...split(c.variants)], dial: String(c.dial), trunk: String(c.trunk ?? ''), min: Number(c.min), max: Number(c.max) })),\n  owners: $('List owners').first().json.results.map((o) => ({ id: o.id, name: [o.firstName, o.lastName].filter(Boolean).join(' ') || o.email })),\n  earlier: rows('Read earlier fixes', 'field').map(({ kind, id, field, from, to, on }) => ({ kind, id, field, from, to, on })),\n  known: rows('Read known issues', 'field').map(({ kind, id, field, issue }) => ({ kind, id, field, issue })),\n  rules: $('Settings').first().json.rules,\n} }];"
+      }
+    },
+    {
+      "id": "94d6ef9d-0d2c-5878-8d57-cebeb0ad3fd0",
+      "name": "Check every field",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst dayOf = (d) => Date.parse(`${d.slice(0, 10)}T00:00:00Z`) / 864e5;\nconst tidy = (s) => s.replace(/[\\u200b\\ufeff]/g, '').split(/\\s+/).filter(Boolean).join(' ');\nconst safe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;\nconst fix = (to, rule) => ({ to, rule });\nconst ask = (issue) => ({ issue });\n\nconst findCountry = (value, countries) => countries.find((c) => c.names.includes(tidy(value).toLowerCase()));\n\n// Writes a number as + and digits when the country is certain. Anything else goes to a person.\nfunction phone(value, home, countries) {\n  const text = tidy(value);\n  if (/(ext\\.?|x|#) ?[0-9]+$/i.test(text)) return ask('has an extension');\n  if (/[a-z]/i.test(text)) return ask('contains letters');\n  const fits = (c, rest) => rest.length >= c.min && rest.length <= c.max;\n  let digits = text.replace(/[^0-9]/g, '');\n  if (text.startsWith('+') || digits.startsWith('00')) {\n    digits = (text.startsWith('+') ? text.replace('(0)', '').replace(/[^0-9]/g, '') : digits.slice(2));\n    const matches = countries.filter((c) => digits.startsWith(c.dial));\n    if (!matches.length) return ask('has an unknown country code');\n    return matches.some((c) => fits(c, digits.slice(c.dial.length))) ? fix(`+${digits}`, 'international format') : ask('has the wrong number of digits');\n  }\n  if (!home) return ask('has no country code, and the country is not known');\n  const local = home.trunk && digits.startsWith(home.trunk) ? digits.slice(home.trunk.length) : digits;\n  if (fits(home, local)) return fix(`+${home.dial}${local}`, `country code of ${home.name}`);\n  if (digits.startsWith(home.dial) && fits(home, digits.slice(home.dial.length))) return fix(`+${digits}`, 'international format');\n  return ask(`has the wrong number of digits for ${home.name}`);\n}\n\nfunction domain(value, rules) {\n  const host = tidy(value).toLowerCase().replace(/^https?:\\/\\//, '').split(/[/?#]/)[0].replace(/^www\\./, '').replace(/\\.$/, '');\n  if (!/^[a-z0-9-]+(\\.[a-z0-9-]+)+$/.test(host)) return ask('is not a web domain');\n  return rules.freeDomains.includes(host) ? ask('is a free mail domain') : fix(host, 'domain only');\n}\n\nfunction email(value, rules) {\n  const text = tidy(value);\n  if (!/^[^\\s@]+@[^\\s@.]+(\\.[^\\s@.]+)+$/.test(text)) return ask('is not a valid address');\n  const typo = rules.domainTypos[text.split('@')[1].toLowerCase()];\n  return typo ? ask(`looks like a typing mistake for ${typo}`) : fix(text, 'extra spaces');\n}\n\nfunction check(field, value, record, { countries, rules }) {\n  if (field === 'phone') return phone(value, findCountry(record.values.country, countries), countries);\n  if (field === 'domain') return domain(value, rules);\n  if (field === 'email') return email(value, rules);\n  if (field === 'country') { const c = findCountry(value, countries); return c ? fix(c.name, 'one spelling for each country') : ask('is not in the country table'); }\n  const text = tidy(value);\n  const capitals = field !== 'name' && text.length > 3 && text === text.toUpperCase() && text !== text.toLowerCase();\n  return capitals && text === value ? ask('is written in capitals') : fix(text, 'extra spaces');\n}\n\nmodule.exports = function run(input) {\n  const { now, records, owners, earlier, known, rules } = input;\n  const today = dayOf(now);\n  const names = new Map(owners.map((o) => [o.id, o.name]));\n  const [fixes, issues, conflicts] = [[], [], []];\n  const filled = {};\n  const same = (a, b) => a.kind === b.kind && a.id === b.id && a.field === b.field;\n  const link = (r) => {\n    const v = r.values;\n    const label = tidy(r.kind === 'companies' ? v.name : `${v.firstname} ${v.lastname}`) || tidy(v.email ?? v.domain) || 'no name';\n    return `<https://app.hubspot.com/contacts/${rules.portalId}/record/${r.kind === 'companies' ? '0-2' : '0-1'}/${r.id}|${safe(label)}>`;\n  };\n\n  for (const r of records) {\n    for (const [field, value] of Object.entries(r.values)) {\n      const base = { kind: r.kind, id: r.id, field };\n      const report = (issue) => issues.push({ ...base, issue, ownerId: names.has(r.ownerId) ? r.ownerId : null, line: `• ${link(r)}: ${field}${tidy(value) ? ` \"${safe(tidy(value))}\"` : ''} ${issue}.` });\n      if (!tidy(value)) {\n        if (rules.required[r.stage]?.[r.kind]?.includes(field)) report(`is missing for this ${r.stage}`);\n        continue;\n      }\n      filled[`${r.kind} ${field}`] = (filled[`${r.kind} ${field}`] ?? 0) + 1;\n      const result = check(field, value, r, input);\n      if (result.issue) { report(result.issue); continue; }\n      if (result.to === value) continue;\n      const before = earlier.find((e) => same(e, base));\n      if (before && before.from === value && before.to === result.to && today - dayOf(before.on) <= rules.conflictDays) {\n        const issue = 'was changed back';\n        if (!known.some((k) => same(k, base) && k.issue === issue)) conflicts.push({ ...base, issue, line: `• ${link(r)}: ${field} went from \"${safe(result.to)}\" back to \"${safe(value)}\".` });\n        issues.push({ ...base, issue, conflict: true });\n      } else fixes.push({ ...base, from: value, to: result.to, rule: result.rule });\n    }\n  }\n\n  // Two companies in this batch that end up with one domain are probably duplicates.\n  const domains = new Map();\n  for (const r of records.filter((x) => x.kind === 'companies')) {\n    const cleaned = r.values.domain ? domain(r.values.domain, rules) : {};\n    if (!cleaned.to) continue;\n    const twin = domains.get(cleaned.to);\n    if (twin) issues.push({ kind: r.kind, id: r.id, field: 'domain', issue: `is the same as in company ${twin}`, ownerId: names.has(r.ownerId) ? r.ownerId : null, line: `• ${link(r)}: domain \"${cleaned.to}\" is the same as in company ${twin}.` });\n    else domains.set(cleaned.to, r.id);\n  }\n\n  const isKnown = (i) => known.some((k) => same(k, i) && k.issue === i.issue);\n  const fresh = issues.filter((i) => !isKnown(i));\n  const key = (i) => ({ kind: i.kind, id: i.id, field: i.field, issue: i.issue });\n  const people = fresh.filter((i) => !i.conflict);\n  const groups = [...new Set(people.map((i) => i.ownerId))].sort((a, b) => (a === null) - (b === null) || (a < b ? -1 : 1));\n  const messages = groups.map((id) => {\n    const lines = people.filter((i) => i.ownerId === id).map((i) => i.line);\n    const more = lines.length - rules.maxPerOwner;\n    return { ownerId: id, text: [`*${id === null ? 'No active owner' : safe(names.get(id))}*: ${count(lines.length, 'field')} to check in HubSpot`, ...lines.slice(0, rules.maxPerOwner), ...(more > 0 ? [`and ${more} more`] : [])].join('\\n') };\n  });\n\n  // A sudden wave of changes points to a bad import or a bad rule, so a person looks first.\n  const perField = {};\n  for (const f of fixes) (perField[`${f.kind} ${f.field}`] ??= []).push(f);\n  const waves = Object.keys(perField).filter((k) => filled[k] >= rules.minForShare && (perField[k].length / filled[k]) * 100 > rules.maxSharePct);\n  const hold = fixes.length > rules.maxFixes || waves.length ? [\n    `*${count(fixes.length, 'automatic change')} on hold.* ${waves.length ? `Unusually many records would change in: ${waves.join(', ')}.` : `The limit is ${rules.maxFixes} a night.`}`,\n    ...Object.entries(perField).map(([k, list]) => `• ${k}: ${list.length} of ${filled[k]}, for example ${list.slice(0, 3).map((f) => `\"${safe(f.from)}\" to \"${safe(f.to)}\"`).join('; ')}`), '', 'Write them?'].join('\\n') : null;\n  return {\n    fixes, conflicts, newIssues: fresh.map(key), messages, hold,\n    solved: known.filter((k) => records.some((r) => r.kind === k.kind && r.id === k.id) && !issues.some((i) => same(i, k) && i.issue === k.issue)),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "33316b26-c9d4-510c-a7f5-03763aff817b",
+      "name": "How to fix",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.fixes.length === 0 ? 2 : $json.hold ? 1 : 0 }}"
+      },
+      "notes": "fix now | ask first | nothing to fix",
+      "notesInFlow": true
+    },
+    {
+      "id": "936f2b74-539d-503b-a3a1-7f9ddbf264af",
+      "name": "Ask the CRM admin",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.adminChannel }}"
+        },
+        "message": "={{ $json.hold }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Write them",
+            "disapproveLabel": "Discard"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 18,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "notes": "An unusual number of changes often means a broken rule",
+      "notesInFlow": true
+    },
+    {
+      "id": "a1e10060-5bb7-5ccb-825c-2d9e6e592301",
+      "name": "Write them?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cbac4ec8-0dcb-5fe3-a3ab-8892060f04b7",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3a106fb1-0deb-53c1-911a-b4fdbf59c025",
+      "name": "One item per batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { fixes } = $('Check every field').first().json;\nreturn ['contacts', 'companies'].flatMap((kind) => {\n  const mine = fixes.filter((f) => f.kind === kind);\n  const ids = [...new Set(mine.map((f) => f.id))];\n  return Array.from({ length: Math.ceil(ids.length / 100) }, (_, i) => ({ json: { kind, properties: [...new Set(mine.map((f) => f.field))], inputs: ids.slice(i * 100, i * 100 + 100).map((id) => ({ id })) } }));\n});"
+      }
+    },
+    {
+      "id": "46f9c06c-4793-523b-8f53-82d595b5fd8f",
+      "name": "Read current values",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.hubapi.com/crm/objects/2026-09/{{ $json.kind }}/batch/read",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: $json.properties, inputs: $json.inputs }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Somebody may have edited the record since",
+      "notesInFlow": true
+    },
+    {
+      "id": "c37923e4-ddb1-505d-bed2-45a02fbbd887",
+      "name": "Keep what is unchanged",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const batches = $('One item per batch').all().map((i) => i.json);\nconst current = new Map($input.all().flatMap((i, n) => i.json.results.map((r) => [`${batches[n].kind} ${r.id}`, r.properties])));\nconst fixes = $('Check every field').first().json.fixes.filter((f) => (current.get(`${f.kind} ${f.id}`)?.[f.field] ?? null) === f.from);\nconst writes = batches.map(({ kind, inputs }) => ({ kind, inputs: inputs.map(({ id }) => ({ id, properties: Object.fromEntries(fixes.filter((f) => f.kind === kind && f.id === id).map((f) => [f.field, f.to])) })).filter((r) => Object.keys(r.properties).length) })).filter((b) => b.inputs.length);\nreturn [{ json: { fixes, writes } }];"
+      }
+    },
+    {
+      "id": "561e2a07-a8f3-5a89-b888-dd7c3707dfab",
+      "name": "Record the fixes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO hygiene_fixes (kind, record_id, field, old_value, new_value, rule, changed_at)\nSELECT kind, id, field, \"from\", \"to\", rule, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, \"from\" text, \"to\" text, rule text) RETURNING record_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.fixes), $('Choose window').first().json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Old values are saved before anything is written",
+      "notesInFlow": true
+    },
+    {
+      "id": "946865e5-206e-599d-b9a6-b5fba5de4fb7",
+      "name": "One item per write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Keep what is unchanged').first().json.writes.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "462bf480-58f1-5bcd-a864-3090336f6d0d",
+      "name": "Write the fixes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.hubapi.com/crm/objects/2026-09/{{ $json.kind }}/batch/update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ inputs: $json.inputs }) }}"
+      }
+    },
+    {
+      "id": "23b298ed-d035-51d1-a29e-451750c5720a",
+      "name": "One item per owner",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "messages",
+        "options": {}
+      }
+    },
+    {
+      "id": "6d1e9de3-6f70-5d4a-8136-f9663b9391d2",
+      "name": "Tell record owners",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.ownerId === null ? $('Settings').first().json.adminChannel : $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      },
+      "notes": "Each problem is mentioned once",
+      "notesInFlow": true
+    },
+    {
+      "id": "449a2965-3ebc-5d86-b42e-9c4457a88d7f",
+      "name": "One item per conflict",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "conflicts",
+        "options": {}
+      }
+    },
+    {
+      "id": "9476c6ac-629c-5656-8b4f-da63721b5e3a",
+      "name": "Read who changed it back",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5280,
+        200
+      ],
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/objects/2026-09/{{ $json.kind }}/{{ $json.id }}?propertiesWithHistory={{ $json.field }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "4c3394fb-d177-5471-967c-37c1d33d5c2a",
+      "name": "Describe conflicts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5520,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const conflicts = $('Check every field').first().json.conflicts;\nconst lines = $input.all().map((i, n) => {\n  const change = i.json.propertiesWithHistory?.[conflicts[n].field]?.[0];\n  return `${conflicts[n].line} Changed by ${change?.sourceType ?? 'an unknown source'}${change?.sourceId ? ` (${change.sourceId})` : ''}${change?.timestamp ? ` on ${change.timestamp.slice(0, 10)}` : ''}.`;\n});\nreturn [{ json: { text: ['*Another tool or person undoes these fixes.* They are left alone until the source is corrected.', ...lines].join('\\n') } }];"
+      }
+    },
+    {
+      "id": "7600dbee-5971-5f85-a6f8-6c7cf434109d",
+      "name": "Report conflicts",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5760,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.adminChannel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "bb4bff5c-be35-5873-9ec6-40cd105980df",
+      "name": "Wait for all work",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 6
+      }
+    },
+    {
+      "id": "4d52fd6a-7164-5ea3-85e2-9f4fc0f0fb9f",
+      "name": "Run result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $('Check every field').first().json;\nlet written = 0;\ntry { written = $('Keep what is unchanged').first().json.fixes.length; } catch { /* nothing was written */ }\nreturn [{ json: { newIssues: r.newIssues, solved: r.solved, until: $('Record list').first().json.until, records: $('Record list').first().json.records.length, written, held: r.hold !== null, conflicts: r.conflicts.length } }];"
+      }
+    },
+    {
+      "id": "dbf48308-aeab-55a6-8f49-3781c71e40eb",
+      "name": "Save new issues",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO hygiene_issues (kind, record_id, field, issue)\nSELECT kind, id, field, issue FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text) ON CONFLICT DO NOTHING RETURNING record_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.newIssues)] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "656ecf8b-71a8-5743-bff6-402e2053c3ee",
+      "name": "Clear solved issues",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6540,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "DELETE FROM hygiene_issues AS h USING jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text)\nWHERE h.kind = r.kind AND h.record_id = r.id AND h.field = r.field AND h.issue = r.issue RETURNING h.record_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.solved)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "So that the same problem is reported if it returns",
+      "notesInFlow": true
+    },
+    {
+      "id": "7f69717c-a300-5406-b3b1-85d077b2412c",
+      "name": "Save run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6540,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO hygiene_runs (until, records, fixes, held, conflicts) VALUES ($1::timestamptz, $2::int, $3::int, $4::boolean, $5::int) RETURNING until",
+        "options": {
+          "queryReplacement": "={{ [$json.until, $json.records, $json.written, $json.held, $json.conflicts] }}"
+        }
+      },
+      "notes": "Last, so a failed run is repeated",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Every night": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read last run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read last run": {
+      "main": [
+        [
+          {
+            "node": "Choose window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose window": {
+      "main": [
+        [
+          {
+            "node": "Find changed contacts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find changed companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find changed contacts": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find changed companies": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for records": {
+      "main": [
+        [
+          {
+            "node": "Record list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record list": {
+      "main": [
+        [
+          {
+            "node": "Read country table",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List owners",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read earlier fixes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read known issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read country table": {
+      "main": [
+        [
+          {
+            "node": "Wait for rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List owners": {
+      "main": [
+        [
+          {
+            "node": "Wait for rules",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read earlier fixes": {
+      "main": [
+        [
+          {
+            "node": "Wait for rules",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read known issues": {
+      "main": [
+        [
+          {
+            "node": "Wait for rules",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for rules": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Check every field",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check every field": {
+      "main": [
+        [
+          {
+            "node": "How to fix",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per conflict",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait for all work",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "How to fix": {
+      "main": [
+        [
+          {
+            "node": "One item per batch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask the CRM admin",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait for all work",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Ask the CRM admin": {
+      "main": [
+        [
+          {
+            "node": "Write them?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write them?": {
+      "main": [
+        [
+          {
+            "node": "One item per batch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait for all work",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "One item per batch": {
+      "main": [
+        [
+          {
+            "node": "Read current values",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read current values": {
+      "main": [
+        [
+          {
+            "node": "Keep what is unchanged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep what is unchanged": {
+      "main": [
+        [
+          {
+            "node": "Record the fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the fixes": {
+      "main": [
+        [
+          {
+            "node": "One item per write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per write": {
+      "main": [
+        [
+          {
+            "node": "Write the fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per owner": {
+      "main": [
+        [
+          {
+            "node": "Tell record owners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per conflict": {
+      "main": [
+        [
+          {
+            "node": "Read who changed it back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read who changed it back": {
+      "main": [
+        [
+          {
+            "node": "Describe conflicts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Describe conflicts": {
+      "main": [
+        [
+          {
+            "node": "Report conflicts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the fixes": {
+      "main": [
+        [
+          {
+            "node": "Wait for all work",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Tell record owners": {
+      "main": [
+        [
+          {
+            "node": "Wait for all work",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Report conflicts": {
+      "main": [
+        [
+          {
+            "node": "Wait for all work",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Wait for all work": {
+      "main": [
+        [
+          {
+            "node": "Run result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run result": {
+      "main": [
+        [
+          {
+            "node": "Save new issues",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Clear solved issues",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every night": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read last run": [
+      {
+        "json": {
+          "until": "2026-04-13T01:55:00.000Z"
+        }
+      }
+    ],
+    "Find changed contacts": [
+      {
+        "json": {
+          "total": 4,
+          "results": [
+            {
+              "id": "1101",
+              "properties": {
+                "firstname": " Grace ",
+                "lastname": "ACHIENG",
+                "email": "grace@umoja.example.com",
+                "phone": "0712 345 678",
+                "country": "kenya",
+                "lifecyclestage": "customer",
+                "hubspot_owner_id": "101",
+                "lastmodifieddate": "2026-04-13T08:00:00.000Z"
+              }
+            },
+            {
+              "id": "1102",
+              "properties": {
+                "firstname": "Tom",
+                "lastname": "Okello",
+                "email": "tom@gmial.com",
+                "phone": "+256 (0) 772 123 456",
+                "country": "Uganda",
+                "lifecyclestage": "lead",
+                "hubspot_owner_id": "101",
+                "lastmodifieddate": "2026-04-13T09:00:00.000Z"
+              }
+            },
+            {
+              "id": "1103",
+              "properties": {
+                "firstname": "Lea",
+                "lastname": null,
+                "email": "lea@example.com",
+                "phone": "12345",
+                "country": "Atlantis",
+                "lifecyclestage": "lead",
+                "hubspot_owner_id": "999",
+                "lastmodifieddate": "2026-04-13T10:00:00.000Z"
+              }
+            },
+            {
+              "id": "1104",
+              "properties": {
+                "firstname": "Sam",
+                "lastname": "Mwangi",
+                "email": "sam@example.com",
+                "phone": "+254733000111",
+                "country": "KE",
+                "lifecyclestage": "lead",
+                "hubspot_owner_id": "102",
+                "lastmodifieddate": "2026-04-13T11:00:00.000Z"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Find changed companies": [
+      {
+        "json": {
+          "total": 2,
+          "results": [
+            {
+              "id": "2101",
+              "properties": {
+                "name": "Umoja  Foods",
+                "domain": "https://www.umoja.example.com/shop",
+                "phone": null,
+                "country": "Kenya",
+                "lifecyclestage": "lead",
+                "hubspot_owner_id": "102",
+                "hs_lastmodifieddate": "2026-04-13T08:30:00.000Z"
+              }
+            },
+            {
+              "id": "2102",
+              "properties": {
+                "name": "Safi & Co",
+                "domain": "gmail.com",
+                "phone": null,
+                "country": "",
+                "lifecyclestage": "opportunity",
+                "hubspot_owner_id": "102",
+                "hs_lastmodifieddate": "2026-04-13T12:00:00.000Z"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Read country table": [
+      {
+        "json": {
+          "name": "Kenya",
+          "code": "KE",
+          "variants": "republic of kenya, ken",
+          "dial": 254,
+          "trunk": "0",
+          "min": 9,
+          "max": 9
+        }
+      },
+      {
+        "json": {
+          "name": "Uganda",
+          "code": "UG",
+          "variants": "uga",
+          "dial": 256,
+          "trunk": "0",
+          "min": 9,
+          "max": 9
+        }
+      },
+      {
+        "json": {
+          "name": "United States",
+          "code": "US",
+          "variants": "usa, u.s., america",
+          "dial": 1,
+          "trunk": "1",
+          "min": 10,
+          "max": 10
+        }
+      }
+    ],
+    "List owners": [
+      {
+        "json": {
+          "results": [
+            {
+              "id": "101",
+              "email": "amina@example.com",
+              "firstName": "Amina",
+              "lastName": "Otieno",
+              "archived": false
+            },
+            {
+              "id": "102",
+              "email": "brian@example.com",
+              "firstName": "Brian",
+              "lastName": "Mwangi",
+              "archived": false
+            }
+          ]
+        }
+      }
+    ],
+    "Read earlier fixes": [
+      {
+        "json": {
+          "kind": "contacts",
+          "id": "1104",
+          "field": "country",
+          "from": "KE",
+          "to": "Kenya",
+          "on": "2026-04-10"
+        }
+      }
+    ],
+    "Read known issues": [
+      {
+        "json": {
+          "kind": "contacts",
+          "id": "1102",
+          "field": "phone",
+          "issue": "has the wrong number of digits"
+        }
+      },
+      {
+        "json": {
+          "kind": "companies",
+          "id": "2102",
+          "field": "domain",
+          "issue": "is a free mail domain"
+        }
+      }
+    ],
+    "Ask the CRM admin": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Read current values": [
+      {
+        "json": {
+          "status": "COMPLETE",
+          "results": [
+            {
+              "id": "1101",
+              "properties": {
+                "firstname": " Grace ",
+                "phone": "0712 345 679",
+                "country": "kenya"
+              }
+            },
+            {
+              "id": "1102",
+              "properties": {
+                "firstname": "Tom",
+                "phone": "+256 (0) 772 123 456",
+                "country": "Uganda"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "status": "COMPLETE",
+          "results": [
+            {
+              "id": "2101",
+              "properties": {
+                "name": "Umoja  Foods",
+                "domain": "https://www.umoja.example.com/shop"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Record the fixes": [
+      {
+        "json": {
+          "record_id": "1101"
+        }
+      },
+      {
+        "json": {
+          "record_id": "1101"
+        }
+      },
+      {
+        "json": {
+          "record_id": "1102"
+        }
+      },
+      {
+        "json": {
+          "record_id": "2101"
+        }
+      },
+      {
+        "json": {
+          "record_id": "2101"
+        }
+      }
+    ],
+    "Write the fixes": [
+      {
+        "json": {
+          "status": "COMPLETE",
+          "results": []
+        }
+      },
+      {
+        "json": {
+          "status": "COMPLETE",
+          "results": []
+        }
+      }
+    ],
+    "Tell record owners": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read who changed it back": [
+      {
+        "json": {
+          "id": "1104",
+          "properties": {},
+          "propertiesWithHistory": {
+            "country": [
+              {
+                "value": "KE",
+                "timestamp": "2026-04-13T11:00:00.000Z",
+                "sourceType": "INTEGRATION",
+                "sourceId": "480123"
+              },
+              {
+                "value": "Kenya",
+                "timestamp": "2026-04-10T02:00:05.000Z",
+                "sourceType": "INTEGRATION",
+                "sourceId": "991001"
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Report conflicts": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save new issues": [
+      {
+        "json": {
+          "record_id": "1101"
+        }
+      }
+    ],
+    "Clear solved issues": [
+      {
+        "json": {
+          "record_id": "1102"
+        }
+      }
+    ],
+    "Save run": [
+      {
+        "json": {
+          "until": "2026-04-14T01:55:00.000Z"
+        }
+      }
+    ]
+  },
+  "tags": []
+}

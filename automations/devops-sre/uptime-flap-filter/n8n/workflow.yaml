@@ -1,0 +1,216 @@
+nodes:
+  - name: Uptime Kuma webhook
+    section: 1. Record the change
+    type: webhook
+    params: {httpMethod: POST, path: uptime-kuma, authentication: headerAuth, options: {}}
+  - name: Settings
+    type: set
+    json:
+      downSeconds: 90
+      upSeconds: 300
+      flapDownMinutes: 10
+      flapUpMinutes: 20
+      windowMinutes: 60
+      flapStart: 6
+      blipNotice: 4
+      pageAfterMinutes: 30
+      defaultChannel: "#uptime"
+      monitorChannel: "#monitoring-host"
+      jiraProjectId: "10000"
+      jiraIssueTypeId: "10001"
+  - name: Read event
+    type: code
+    code: |
+      const { heartbeat: beat, monitor } = $('Uptime Kuma webhook').first().json.body ?? {};
+      // A test message has no heartbeat. Pending and maintenance are not outages.
+      if (!beat || !monitor || ![0, 1].includes(beat.status) || !beat.time) return [{ json: { usable: false } }];
+      return [{ json: { usable: true, monitorId: beat.monitorID, name: monitor.name, status: beat.status === 1 ? 'up' : 'down', at: `${beat.time.slice(0, 19).replace(' ', 'T')}Z`, detail: String(beat.msg ?? '').slice(0, 300) } }];
+  - {name: "Up or down?", type: if, when: "$json.usable"}
+  - name: Save event
+    type: postgres
+    always: true
+    note: No row back means it was delivered before
+    params:
+      operation: executeQuery
+      query: "INSERT INTO uptime_events (monitor_id, status, at, detail) VALUES ($1::int, $2, $3::timestamptz, $4) ON CONFLICT (monitor_id, at, status) DO NOTHING RETURNING id::int AS \"eventId\""
+      options: {queryReplacement: "={{ [$json.monitorId, $json.status, $json.at, $json.detail] }}"}
+  - {name: "First delivery?", type: if, when: "Boolean($json.eventId)"}
+
+  - name: Read monitor card
+    section: 2. Wait and see
+    type: postgres
+    after: "First delivery?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT m.id AS "monitorId", c.tier, c.team_channel AS "channel", c.depends_on AS "dependsOn", c.probe_host AS "probeHost", c.probe_path AS "probePath", s.status
+        FROM (SELECT $1::int AS id) m LEFT JOIN monitor_cards c ON c.monitor_id = m.id LEFT JOIN monitor_state s ON s.monitor_id = m.id
+      options: {queryReplacement: "={{ [$('Read event').first().json.monitorId] }}"}
+  - name: Choose hold time
+    type: code
+    code: |
+      const s = $('Settings').first().json;
+      const down = $('Read event').first().json.status === 'down';
+      const flapping = $input.first().json.status === 'flapping';
+      const seconds = flapping ? (down ? s.flapDownMinutes : s.flapUpMinutes) * 60 : down ? s.downSeconds : s.upSeconds;
+      return [{ json: { seconds } }];
+  - name: Hold
+    type: wait
+    note: Most blips are over before this ends
+    params: {amount: "={{ $json.seconds }}", unit: seconds}
+
+  - name: Read last 24 hours
+    section: 3. Look again
+    type: postgres
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT id::int AS id, status, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
+        FROM uptime_events WHERE monitor_id = $1::int AND at > now() - interval '24 hours' ORDER BY uptime_events.at, uptime_events.id
+      options: {queryReplacement: "={{ [$('Read event').first().json.monitorId] }}"}
+  - name: Read open states
+    type: postgres
+    after: Hold
+    always: true
+    note: This monitor and every other one that is not fine
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT monitor_id AS "monitorId", name, status, paged, to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS since
+        FROM monitor_state WHERE status <> 'ok' ORDER BY monitor_id
+  - name: Wait for both
+    type: merge
+    after: [Read last 24 hours, Read open states]
+    params: {}
+  - name: Check newest state
+    type: code
+    code: |
+      const event = $('Read event').first().json;
+      const card = $('Read monitor card').first().json;
+      const last = $('Read last 24 hours').all().at(-1).json;
+      const known = $('Read open states').all().some((i) => i.json.monitorId === event.monitorId && i.json.status === 'down');
+      return [{ json: { probe: event.status === 'down' && last.status === 'down' && !known && Boolean(card.probeHost), host: card.probeHost ?? '', path: card.probePath ?? '/' } }];
+  - {name: "Ask outside probes?", type: if, when: "$json.probe"}
+  - name: Start outside check
+    type: httpRequest
+    onError: continue
+    after: "Ask outside probes?:true"
+    note: Three continents, free, no key
+    params:
+      method: POST
+      url: https://api.globalping.io/v1/measurements
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ type: 'http', target: $json.host, locations: [{ continent: 'EU' }, { continent: 'NA' }, { continent: 'AS' }], measurementOptions: { protocol: 'HTTPS', request: { method: 'GET', path: $json.path } } }) }}"
+  - {name: "Check started?", type: if, when: "Boolean($json.id)"}
+  - name: Give probes time
+    type: wait
+    after: "Check started?:true"
+    params: {amount: 15, unit: seconds}
+  - name: Read outside result
+    type: httpRequest
+    onError: continue
+    params: {url: "=https://api.globalping.io/v1/measurements/{{ encodeURIComponent($('Start outside check').first().json.id) }}"}
+  - name: Build input
+    type: code
+    after: ["Ask outside probes?:false", "Check started?:false", Read outside result]
+    code: |
+      const { monitorId, name, status, at, detail } = $('Read event').first().json;
+      const card = $('Read monitor card').first().json;
+      const s = $('Settings').first().json;
+      const states = $('Read open states').all().map((i) => i.json).filter((r) => r.monitorId !== undefined);
+      const own = states.find((r) => r.monitorId === monitorId);
+      // 401, 403 and 429 mean that the probe was blocked, which says nothing about the service.
+      const votes = ($input.first().json.results ?? []).map(({ result: r }) => (r.status === 'failed' ? (r.failureSource === 'target' ? 'failed' : '') : r.status !== 'finished' || [401, 403, 429].includes(r.statusCode) ? '' : r.statusCode < 400 ? 'ok' : 'failed')).filter(Boolean);
+      return [{ json: {
+        now: new Date().toISOString(), event: { id: $('Save event').first().json.eventId, status, at, detail },
+        monitor: { id: monitorId, name, tier: card.tier ?? 3, channel: card.channel ?? s.defaultChannel, dependsOn: card.dependsOn ?? null },
+        state: own ? { status: own.status, paged: own.paged, since: own.since } : { status: 'ok', paged: false, since: null },
+        history: $('Read last 24 hours').all().map((i) => i.json),
+        neighbours: states.filter((r) => r !== own).map(({ monitorId: id, name: n, status: st }) => ({ monitorId: id, name: n, status: st })),
+        outside: votes.length >= 2 ? { ok: votes.filter((v) => v === 'ok').length, failed: votes.filter((v) => v === 'failed').length } : null,
+        settings: { windowMinutes: s.windowMinutes, flapStart: s.flapStart, flapDownMinutes: s.flapDownMinutes, flapUpMinutes: s.flapUpMinutes, blipNotice: s.blipNotice, monitorChannel: s.monitorChannel },
+      } }];
+
+  - {name: Judge change, section: 4. Decide, type: logic}
+  - name: Log decision
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "UPDATE uptime_events SET action = $2, reason = $3 WHERE id = $1::int RETURNING id"
+      options: {queryReplacement: "={{ [$('Save event').first().json.eventId, $json.next ? $json.next.status : $json.route, $json.reason] }}"}
+  - {name: Route, type: switch, after: Judge change, route: "['act', 'notice', 'quiet'].indexOf($json.route)", outputs: 3}
+  - name: Mention repeated blips
+    type: slack
+    after: "Route:1"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}", otherOptions: {includeLinkToWorkflow: false}}
+
+  - {name: "Pager involved?", section: 5. Tell the right people once, type: if, after: "Route:0", when: "$json.page !== null"}
+  - name: Open or close page
+    type: httpRequest
+    after: "Pager involved?:true"
+    note: Before the state is saved, because PagerDuty joins repeats and a lost page is worse
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.page) }}"
+  - name: Save new state
+    type: postgres
+    after: ["Pager involved?:false", Open or close page]
+    always: true
+    note: Only the run that changes the state gets a row back
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO monitor_state AS m (monitor_id, name, status, paged, since) VALUES ($1::int, $2, $3, $4::boolean, $5::timestamptz)
+        ON CONFLICT (monitor_id) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status, paged = EXCLUDED.paged, since = EXCLUDED.since
+        WHERE m.status <> EXCLUDED.status RETURNING monitor_id AS "monitorId"
+      options: {queryReplacement: "={{ [$('Read event').first().json.monitorId, $('Read event').first().json.name, $('Judge change').first().json.next.status, $('Judge change').first().json.next.paged, $('Judge change').first().json.next.since] }}"}
+  - {name: "Something to say?", type: if, when: "Boolean($json.monitorId) && $('Judge change').first().json.text !== ''"}
+  - name: Post to team
+    type: slack
+    after: "Something to say?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Judge change').first().json.channel }}"}, text: "={{ $('Judge change').first().json.text }}", otherOptions: {includeLinkToWorkflow: false}}
+  - {name: "Flapping ticket?", type: if, when: "$('Judge change').first().json.ticket !== null"}
+  - name: Open flapping ticket
+    type: jira
+    after: "Flapping ticket?:true"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $('Judge change').first().json.ticket.summary }}"
+      additionalFields: {description: "={{ $('Judge change').first().json.ticket.description }}"}
+
+  - {name: "Check back later?", section: 6. Page if a small service stays down, type: if, after: Post to team, when: "$('Judge change').first().json.checkBack"}
+  - name: Give the team time
+    type: wait
+    after: "Check back later?:true"
+    params: {amount: "={{ $('Settings').first().json.pageAfterMinutes }}", unit: minutes}
+  - name: Claim late page
+    note: Works only if the same outage is still open
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "UPDATE monitor_state SET paged = true WHERE monitor_id = $1::int AND status = 'down' AND since = $2::timestamptz AND NOT paged RETURNING monitor_id AS \"monitorId\""
+      options: {queryReplacement: "={{ [$('Read event').first().json.monitorId, $('Judge change').first().json.next.since] }}"}
+  - {name: "Same outage still open?", type: if, when: "Boolean($json.monitorId)"}
+  - name: Page after all
+    type: httpRequest
+    after: "Same outage still open?:true"
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event_action: 'trigger', dedup_key: 'uptime-' + $('Read event').first().json.monitorId, payload: { summary: $('Read event').first().json.name + ' is still down after ' + $('Settings').first().json.pageAfterMinutes + ' minutes', source: $('Read event').first().json.name, severity: 'error', timestamp: $('Judge change').first().json.next.since } }) }}"
+  - name: Say that it was paged
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Judge change').first().json.channel }}"}, text: "=:rotating_light: *{{ $('Read event').first().json.name }}* is still down. The person on call was paged.", otherOptions: {includeLinkToWorkflow: false}}

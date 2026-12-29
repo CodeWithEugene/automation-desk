@@ -1,0 +1,216 @@
+nodes:
+  - name: Monday morning
+    section: 1. Start the week
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: weeks, triggerAtDay: [1], triggerAtHour: 5}]}}
+  - name: Settings
+    type: set
+    json: {tenantId: YOUR_XERO_TENANT_ID, sheetId: YOUR_SHEET_ID, currency: USD, financeChannel: "#finance", managementChannel: "#management", directorsEmail: directors@example.com, collectionsEmail: collections@example.com, jiraProjectId: "10000", jiraIssueTypeId: "10001", minimumCash: 50000, doubtfulAfterDays: 90, slipDays: 10, urgentWeeks: 4, maxErrorPct: 15}
+  - name: Read earlier forecasts
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Forecasts}
+  - name: Check this week
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const at = Date.parse(`${now.slice(0, 10)}T00:00:00Z`), iso = (t) => new Date(t).toISOString().slice(0, 10);
+      const monday = at - ((new Date(at).getUTCDay() + 6) % 7) * 86400000;
+      const [weekStart, lastWeek] = [iso(monday), iso(monday - 7 * 86400000)];
+      const rows = $input.all().map((i) => i.json);
+      // What last week's run expected to have in the bank by now.
+      const said = rows.filter((r) => r.madeOn === lastWeek && r.weekOf === lastWeek).at(-1);
+      return [{ json: { now, weekStart, historyFrom: iso(monday - 180 * 86400000), done: rows.some((r) => r.madeOn === weekStart), previous: said ? { closing: Number(said.closing) } : null } }];
+  - {name: "Not made yet?", type: if, when: "!$json.done"}
+  - name: Say it exists
+    type: slack
+    after: "Not made yet?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.financeChannel }}"}, text: "=The cash forecast for the week of {{ $json.weekStart }} already exists. Delete its rows in the Forecasts tab to make it again."}
+
+  - name: Read bank balances
+    section: 2. Collect cash facts
+    type: httpRequest
+    after: "Not made yet?:true"
+    params:
+      url: https://api.xero.com/api.xro/2.0/Reports/BankSummary
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.tenantId }}"}, {name: accept, value: application/json}]}
+      sendQuery: true
+      queryParameters: {parameters: [{name: fromDate, value: "={{ $json.now.slice(0, 10) }}"}, {name: toDate, value: "={{ $json.now.slice(0, 10) }}"}]}
+  - name: Read open invoices and bills
+    type: httpRequest
+    after: "Not made yet?:true"
+    note: Follows every page
+    params:
+      url: https://api.xero.com/api.xro/2.0/Invoices
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.tenantId }}"}, {name: accept, value: application/json}]}
+      sendQuery: true
+      queryParameters: {parameters: [{name: Statuses, value: AUTHORISED}, {name: order, value: InvoiceID}, {name: page, value: "1"}]}
+      options: {pagination: {pagination: {parameters: {parameters: [{type: qs, name: page, value: "={{ typeof $pageCount === 'undefined' ? 1 : $pageCount + 1 }}"}]}, paginationCompleteWhen: other, completeExpression: "={{ typeof $response === 'undefined' || $response.body.Invoices.length < 100 }}", requestInterval: 1100}}}
+  - name: Read paid invoices
+    type: httpRequest
+    after: "Not made yet?:true"
+    note: Shows how late each customer usually pays
+    params:
+      url: https://api.xero.com/api.xro/2.0/Invoices
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.tenantId }}"}, {name: accept, value: application/json}]}
+      sendQuery: true
+      queryParameters: {parameters: [{name: Statuses, value: PAID}, {name: where, value: "=Type==\"ACCREC\" AND DueDate>=DateTime({{ $json.historyFrom.split('-').map(Number).join(',') }})"}, {name: order, value: InvoiceID}, {name: page, value: "1"}]}
+      options: {pagination: {pagination: {parameters: {parameters: [{type: qs, name: page, value: "={{ typeof $pageCount === 'undefined' ? 1 : $pageCount + 1 }}"}]}, paginationCompleteWhen: other, completeExpression: "={{ typeof $response === 'undefined' || $response.body.Invoices.length < 100 }}", requestInterval: 1100}}}
+  - name: Read planned items
+    type: googleSheets
+    after: "Not made yet?:true"
+    always: true
+    note: Payroll, rent, tax, loans, expected sales
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Plan}
+  - name: Read supplier terms
+    type: googleSheets
+    after: "Not made yet?:true"
+    always: true
+    note: Who accepts a later payment, and by how much
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Suppliers}
+  - name: Wait for all sources
+    type: merge
+    after: [Read bank balances, Read open invoices and bills, Read paid invoices, Read planned items, Read supplier terms]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const settings = $('Settings').first().json;
+      const { now, weekStart, previous } = $('Check this week').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+      // Xero writes dates as /Date(1764547200000+0000)/.
+      const date = (v) => { const ms = /\/Date\((-?\d+)/.exec(v ?? ''); return ms ? new Date(Number(ms[1])).toISOString().slice(0, 10) : null; };
+      const invoices = (name) => all(name).flatMap((p) => p.Invoices);
+      const home = (inv) => round(inv.AmountDue / (inv.CurrencyRate || 1));
+      const bank = all('Read bank balances')[0].Reports[0].Rows.flatMap((s) => s.Rows ?? []).filter((r) => r.RowType === 'Row')
+        .map((r) => ({ name: r.Cells[0].Value, balance: Number(r.Cells.at(-1).Value) }));
+      const open = invoices('Read open invoices and bills').filter((i) => i.AmountDue > 0 && i.DueDate);
+      const { minimumCash, doubtfulAfterDays, slipDays, urgentWeeks, maxErrorPct } = settings;
+      return [{ json: {
+        now, weekStart, currency: settings.currency, previous, bank,
+        receivables: open.filter((i) => i.Type === 'ACCREC').map((i) => ({ number: i.InvoiceNumber, contact: i.Contact.Name, amount: home(i), dueDate: date(i.DueDate), expectedDate: date(i.ExpectedPaymentDate) })),
+        payables: open.filter((i) => i.Type === 'ACCPAY').map((i) => ({ id: i.InvoiceID, number: i.InvoiceNumber || i.InvoiceID, contact: i.Contact.Name, amount: home(i), dueDate: date(i.DueDate), plannedDate: date(i.PlannedPaymentDate) })),
+        history: invoices('Read paid invoices').filter((i) => i.DueDate && i.FullyPaidOnDate).map((i) => ({ contact: i.Contact.Name, daysLate: (Date.parse(date(i.FullyPaidOnDate)) - Date.parse(date(i.DueDate))) / 86400000 })),
+        plan: all('Read planned items').filter((p) => p.name).map((p) => ({ name: p.name, direction: p.direction, amount: Number(p.amount) || 0, firstDate: p.firstDate, every: p.every, contact: p.contact || null })),
+        terms: all('Read supplier terms').filter((t) => t.contact).map((t) => ({ contact: t.contact, maxDeferDays: Number(t.maxDeferDays) || 0 })),
+        settings: { minimumCash, doubtfulAfterDays, slipDays, urgentWeeks, maxErrorPct },
+      } }];
+
+  - {name: Forecast 13 weeks, section: 3. Forecast, type: logic}
+  - {name: "Data complete?", type: if, when: "$json.status !== 'blocked'"}
+  - name: Explain the gap
+    type: slack
+    after: "Data complete?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.financeChannel }}"}, text: "=:warning: {{ $json.message }}"}
+  - name: Open data task
+    type: jira
+    after: "Data complete?:false"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Fix cash forecast data, week of {{ $json.weekStart }}"
+      additionalFields: {description: "={{ $json.message }}"}
+
+  - name: One row per week
+    section: 4. Keep the forecast
+    type: splitOut
+    after: "Data complete?:true"
+    params: {fieldToSplitOut: weeks, options: {}}
+  - name: Save the forecast
+    type: googleSheets
+    note: Next Monday compares this with the bank
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Forecasts}
+      columns: {mappingMode: autoMapInputData, value: {}}
+
+  - {name: Route by cash risk, section: 5. Tell the right people, type: switch, after: "Data complete?:true", route: "['ok', 'watch', 'act', 'urgent'].indexOf($json.status)", outputs: 4}
+  - name: Post weekly note
+    type: slack
+    after: "Route by cash risk:0"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.financeChannel }}"}, text: "={{ $json.message }}"}
+  - name: Post watch note
+    type: slack
+    after: "Route by cash risk:1"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.financeChannel }}"}, text: "=:eyes: Little room if payments slip or the forecast is off.\n{{ $json.message }}\n\n{{ $json.table }}"}
+  - name: Email directors
+    type: gmail
+    after: "Route by cash risk:3"
+    params: {sendTo: "={{ $('Settings').first().json.directorsEmail }}", subject: "=Cash falls below the floor within {{ $('Settings').first().json.urgentWeeks }} weeks", emailType: text, message: "={{ $json.message }}\n\n{{ $json.table }}"}
+  - name: Open cash meeting task
+    type: jira
+    after: "Route by cash risk:3"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Hold a cash meeting this week, low point {{ $json.lowestWeek }}"
+      additionalFields: {description: "={{ $json.message }}"}
+  - name: Warn management
+    type: slack
+    after: ["Route by cash risk:2", Email directors]
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managementChannel }}"}, text: "=:rotating_light: {{ $('Forecast 13 weeks').first().json.message }}\n\n{{ $('Forecast 13 weeks').first().json.table }}"}
+
+  - name: "Anything overdue?"
+    section: 6. Bring cash in
+    type: if
+    after: [Post watch note, Warn management]
+    when: "$('Forecast 13 weeks').first().json.chase.length > 0"
+  - name: Send chase list
+    type: gmail
+    after: "Anything overdue?:true"
+    params: {sendTo: "={{ $('Settings').first().json.collectionsEmail }}", subject: "=Invoices to chase, week of {{ $('Forecast 13 weeks').first().json.weekStart }}", emailType: text, message: "={{ $('Forecast 13 weeks').first().json.chaseText }}"}
+
+  - {name: "Bills that can wait?", section: 7. Hold cash back, type: if, after: Warn management, when: "$('Forecast 13 weeks').first().json.deferrals.length > 0"}
+  - name: Ask to move payments
+    type: slack
+    after: "Bills that can wait?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managementChannel }}"}
+      message: "={{ $('Forecast 13 weeks').first().json.askText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - name: One bill per decision
+    type: code
+    code: |
+      const approved = $input.first().json.data?.approved === true;
+      return $('Forecast 13 weeks').first().json.deferrals.map((d) => ({ json: { ...d, approved } }));
+  - name: Log each decision
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Deferrals}
+      columns: {mappingMode: defineBelow, value: {weekStart: "={{ $('Forecast 13 weeks').first().json.weekStart }}", bill: "={{ $json.number }}", contact: "={{ $json.contact }}", amount: "={{ $json.amount }}", from: "={{ $json.from }}", to: "={{ $json.to }}", decision: "={{ $json.approved ? 'moved' : 'kept' }}"}, schema: []}
+  - {name: "Move approved?", type: if, after: One bill per decision, when: "$json.approved"}
+  - name: Set planned payment date
+    type: httpRequest
+    after: "Move approved?:true"
+    note: Changes the plan in Xero. It pays nobody
+    params:
+      method: POST
+      url: "=https://api.xero.com/api.xro/2.0/Invoices/{{ $json.id }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.tenantId }}"}, {name: accept, value: application/json}]}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ InvoiceID: $json.id, PlannedPaymentDate: $json.to }) }}"

@@ -1,0 +1,1534 @@
+{
+  "name": "Customer renewal radar",
+  "nodes": [
+    {
+      "id": "6abb0b7c-74c8-5993-b68e-d2ab56518248",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Customer renewal radar\nWatches the last day on which each customer can still leave, scores the risk from usage, tickets and unpaid invoices, and starts the renewal work on time.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Add company properties in HubSpot: contract_end_date (date), notice_days (number), auto_renews (checkbox), contract_value (number), contract_seats (number) and stripe_customer_id (text).\n2. Create the table: renewal_alerts(company_id text, end_date date, milestone int, level text, alerted_on date, sponsor text, primary key (company_id, end_date)). The usage query expects product_events(company_id text, user_id text, occurred_at timestamptz) with the HubSpot company ID.\n3. In Settings, enter the Slack channels, the renewal pipeline and its first stage, and the sponsor's HubSpot owner ID.\n4. Connect HubSpot, Stripe, Slack and Postgres. Set the n8n workflow timezone to UTC.\n5. For the first week, send the messages to a private channel and check the notice deadlines against ten real contracts.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 527
+      }
+    },
+    {
+      "id": "560f49a8-441e-5bff-91cc-0b3af381cc40",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find contracts",
+        "width": 940,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "7b56ab59-808b-525e-a99e-ca49e4be9920",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Look up the evidence",
+        "width": 940,
+        "height": 1290,
+        "color": 3
+      }
+    },
+    {
+      "id": "f11aea8b-40c1-5fc2-99c5-4af4baa314ef",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 220,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "1423e97e-2593-5227-b89d-f42f279c5995",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Start the renewal",
+        "width": 940,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "15bbda13-1f36-5cbf-b0db-1c279abf9153",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Remember and report",
+        "width": 460,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "fb6a8a9b-8998-5c0c-b71f-5e86e6c4988c",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3830,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Bring in a sponsor",
+        "width": 1420,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "fcc5885b-b883-58ac-b462-2d3cdb9d736c",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d78f9e9c-05f7-50af-ab9a-54d2b32732dd",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"channel\": \"#renewals\",\n  \"managerChannel\": \"#cs-leadership\",\n  \"sponsorOwnerId\": \"900\",\n  \"renewalPipeline\": \"renewals\",\n  \"renewalStage\": \"renewal_open\",\n  \"horizonDays\": 270,\n  \"rules\": {\n    \"milestones\": [\n      90,\n      60,\n      30,\n      14,\n      7\n    ],\n    \"earlyMilestones\": [\n      180,\n      120\n    ],\n    \"defaultNoticeDays\": 60,\n    \"highRisk\": 5,\n    \"mediumRisk\": 2,\n    \"usageDropPct\": 30,\n    \"lowSeatPct\": 50,\n    \"overdueDays\": 30,\n    \"renewedWithinDays\": 180,\n    \"repeatDays\": 7,\n    \"sponsorDays\": 60,\n    \"summaryWeekday\": 1,\n    \"currency\": \"USD\"\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "7d75896e-03eb-5052-9d9f-385bbf4b5fed",
+      "name": "Find contracts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/companies/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'contract_end_date', operator: 'BETWEEN', value: String(Date.parse(new Date().toISOString().slice(0, 10)) - 60 * 864e5), highValue: String(Date.parse(new Date().toISOString().slice(0, 10)) + $json.horizonDays * 864e5) }] }], sorts: [{ propertyName: 'contract_end_date', direction: 'ASCENDING' }], properties: ['name', 'hubspot_owner_id', 'contract_end_date', 'notice_days', 'auto_renews', 'contract_value', 'contract_seats', 'stripe_customer_id'], limit: 200 }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "From 60 days ago, so lapsed contracts are seen too",
+      "notesInFlow": true
+    },
+    {
+      "id": "8be84c40-76ab-5650-b4f1-d0735a57d072",
+      "name": "Contract list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const page = $input.first().json;\nif (page.paging?.next) throw new Error('More than 200 contracts in the window: shorten horizonDays or add paging');\nconst accounts = page.results.map(({ id, properties: p }) => ({ id, ...p }));\nreturn [{ json: { now: new Date().toISOString(), accounts, ids: accounts.map((a) => a.id), billed: accounts.filter((a) => a.stripe_customer_id).map((a) => ({ customer: a.stripe_customer_id })) } }];"
+      }
+    },
+    {
+      "id": "4dc2ee74-f72b-5668-af9e-1a7ac24f8513",
+      "name": "Read product usage",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT company_id AS \"companyId\",\n  count(DISTINCT user_id) FILTER (WHERE occurred_at >= $2::timestamptz - interval '28 days')::int AS \"now\",\n  count(DISTINCT user_id) FILTER (WHERE occurred_at < $2::timestamptz - interval '28 days' AND occurred_at >= $2::timestamptz - interval '56 days')::int AS \"before\"\nFROM product_events\nWHERE company_id IN (SELECT jsonb_array_elements_text($1::jsonb)) AND occurred_at >= $2::timestamptz - interval '400 days' AND occurred_at < $2::timestamptz\nGROUP BY company_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.ids), $json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "People active in the last 28 days and the 28 before",
+      "notesInFlow": true
+    },
+    {
+      "id": "d9e47619-f0f8-5b06-a16a-91e22074bad7",
+      "name": "Read alert history",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1020,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT company_id AS \"companyId\", to_char(end_date, 'YYYY-MM-DD') AS \"endDate\", milestone, level, to_char(alerted_on, 'YYYY-MM-DD') AS \"alertedOn\", sponsor\nFROM renewal_alerts WHERE company_id IN (SELECT jsonb_array_elements_text($1::jsonb))",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.ids)] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "2c267acf-b27a-5176-8ada-4e446e1e934e",
+      "name": "List owners",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.hubapi.com/crm/owners/2026-09?limit=500",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Shows who has left",
+      "notesInFlow": true
+    },
+    {
+      "id": "f0cc780d-4eb5-53e3-b7c2-b7024f01220e",
+      "name": "One item per account",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1020,
+        600
+      ],
+      "parameters": {
+        "fieldToSplitOut": "accounts",
+        "options": {}
+      }
+    },
+    {
+      "id": "dd31ffaf-44db-5fc3-91af-9d77db5cb1bb",
+      "name": "Find open tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        600
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/tickets/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'associations.company', operator: 'EQ', value: $json.id }, { propertyName: 'closed_date', operator: 'NOT_HAS_PROPERTY' }] }], properties: ['hs_ticket_priority', 'createdate'], limit: 100 }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "cf7d29fd-73e6-50a7-9e34-cecf37d905c0",
+      "name": "Find renewal deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        800
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'associations.company', operator: 'EQ', value: $json.id }, { propertyName: 'pipeline', operator: 'EQ', value: $('Settings').first().json.renewalPipeline }] }], properties: ['closedate', 'hs_is_closed_won', 'hs_is_closed_lost'], limit: 100 }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Search allows 5 calls a second",
+      "notesInFlow": true
+    },
+    {
+      "id": "8c13e954-770e-522a-93c0-332040a243b7",
+      "name": "One item per billed account",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1020,
+        800
+      ],
+      "parameters": {
+        "fieldToSplitOut": "billed",
+        "options": {}
+      },
+      "notes": "Without a customer ID Stripe would list everybody",
+      "notesInFlow": true
+    },
+    {
+      "id": "110a1a81-e529-5919-8dc8-edbb8fe25dd7",
+      "name": "Fetch open invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        1000
+      ],
+      "parameters": {
+        "url": "=https://api.stripe.com/v1/invoices?customer={{ encodeURIComponent($json.customer) }}&status=open&limit=100",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "074fce0a-f163-58af-9ad3-3951575dfc2f",
+      "name": "Wait for evidence",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 7
+      }
+    },
+    {
+      "id": "1da1d7df-5aba-5be8-9e79-4aae811bcbe0",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// A branch without accounts never runs, so its list is empty.\nconst all = (name) => { try { return $(name).all().map((i) => i.json); } catch { return []; } };\nconst { now, accounts, billed } = $('Contract list').first().json;\nconst number = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));\nconst [tickets, deals, usage, history, bills] = [all('Find open tickets'), all('Find renewal deals'), all('Read product usage'), all('Read alert history'), all('Fetch open invoices')];\nreturn [{ json: {\n  now,\n  owners: $('List owners').first().json.results.map((o) => ({ id: o.id, name: [o.firstName, o.lastName].filter(Boolean).join(' ') || o.email })),\n  accounts: accounts.map((a, i) => {\n    const endDate = a.contract_end_date.slice(0, 10);\n    const seen = usage.find((u) => u.companyId === a.id);\n    const last = history.find((h) => h.companyId === a.id && h.endDate === endDate);\n    const won = deals[i].results.filter((d) => d.properties.hs_is_closed_won === 'true').map((d) => d.properties.closedate.slice(0, 10)).sort();\n    const bill = a.stripe_customer_id ? bills[billed.findIndex((b) => b.customer === a.stripe_customer_id)] : null;\n    return {\n      id: a.id, name: a.name || `Company ${a.id}`, ownerId: a.hubspot_owner_id || null, endDate, noticeDays: number(a.notice_days), autoRenews: a.auto_renews === 'true', value: number(a.contract_value), seats: number(a.contract_seats),\n      usage: seen ? { now: seen.now, before: seen.before } : null,\n      tickets: tickets[i].results.map((t) => ({ priority: t.properties.hs_ticket_priority || 'NONE', createdOn: t.properties.createdate.slice(0, 10) })),\n      // Stripe leaves due_date empty when it charges a card automatically.\n      unpaidSince: bill ? bill.data.map((v) => new Date((v.due_date ?? v.created) * 1000).toISOString().slice(0, 10)).sort() : [],\n      renewal: { open: deals[i].results.some((d) => d.properties.hs_is_closed_won !== 'true' && d.properties.hs_is_closed_lost !== 'true'), wonOn: won.at(-1) ?? null },\n      last: last ? { milestone: last.milestone, level: last.level, alertedOn: last.alertedOn, sponsor: last.sponsor ?? null } : null,\n    };\n  }),\n  rules: $('Settings').first().json.rules,\n} }];"
+      }
+    },
+    {
+      "id": "5c85925e-a3e6-5d72-b0ad-eb9bbb6ec0e0",
+      "name": "Judge every renewal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst dayOf = (d) => Date.parse(`${d.slice(0, 10)}T00:00:00Z`) / 864e5;\nconst dateOf = (n) => new Date(n * 864e5).toISOString().slice(0, 10);\nconst round = (n) => Math.round(n + Number.EPSILON);\nconst safe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;\nconst sum = (list) => round(list.reduce((s, a) => s + (a.value ?? 0), 0));\n\n// Evidence that the customer may leave. Every point carries its reason.\nfunction judge(a, today, rules) {\n  const found = [];\n  const add = (points, reason) => found.push({ points, reason });\n  if (!a.usage) add(1, 'no usage data');\n  else if (a.usage.now === 0) add(4, 'nobody used the product in 28 days');\n  else {\n    const change = a.usage.before > 0 ? round((a.usage.now / a.usage.before - 1) * 100) : 0;\n    if (change <= -rules.usageDropPct) add(3, `active users down ${-change}% (${a.usage.before} to ${a.usage.now})`);\n    else if (change <= -rules.usageDropPct / 2) add(1, `active users down ${-change}%`);\n    if (a.seats > 0 && (a.usage.now / a.seats) * 100 < rules.lowSeatPct) add(2, `${a.usage.now} of ${a.seats} seats used`);\n  }\n  const urgent = a.tickets.filter((t) => ['HIGH', 'URGENT'].includes(t.priority)).length;\n  const old = a.tickets.filter((t) => today - dayOf(t.createdOn) > 14).length;\n  if (urgent) add(2, `${count(urgent, 'urgent ticket')} open`);\n  if (old) add(1, `${count(old, 'ticket')} open for over 14 days`);\n  const late = a.unpaidSince.length ? today - dayOf(a.unpaidSince[0]) : 0;\n  if (late > 0) add(late > rules.overdueDays ? 2 : 1, `invoice ${count(late, 'day')} overdue`);\n  const points = found.reduce((s, f) => s + f.points, 0);\n  return { points, level: points >= rules.highRisk ? 'high' : points >= rules.mediumRisk ? 'medium' : 'low', reasons: found.map((f) => f.reason) };\n}\n\n// The date that matters is the last day on which the customer can still leave or must sign.\nfunction place(a, today, level, rules) {\n  const end = dayOf(a.endDate);\n  const decision = a.autoRenews ? end - (a.noticeDays ?? rules.defaultNoticeDays) : end;\n  const daysLeft = decision - today;\n  if (a.renewal.wonOn && dayOf(a.renewal.wonOn) >= end - rules.renewedWithinDays) return { decision, daysLeft, stage: 'renewed', milestone: -1 };\n  if (daysLeft < 0) return { decision, daysLeft, stage: a.autoRenews ? 'rolled' : 'lapsed', milestone: 0 };\n  const passed = [...rules.milestones, ...(level === 'high' ? rules.earlyMilestones : [])].filter((m) => daysLeft <= m);\n  return { decision, daysLeft, stage: 'open', milestone: passed.length ? Math.min(...passed) : null };\n}\n\nfunction action(a, p, level, today, rules) {\n  if (p.milestone === null) return 'none';\n  if (!a.last || p.milestone < a.last.milestone) return p.stage === 'open' ? 'milestone' : p.stage;\n  if (p.stage === 'open' && level === 'high' && a.last.level !== 'high') return 'risk rose';\n  if (p.stage === 'lapsed' && today - dayOf(a.last.alertedOn) >= rules.repeatDays) return 'lapsed';\n  return 'none';\n}\n\nmodule.exports = function run({ now, owners, accounts, rules }) {\n  const today = dayOf(now);\n  const names = new Map(owners.map((o) => [o.id, o.name]));\n  const weekday = (today + 4) % 7; // 1970-01-01 was a Thursday, and 0 is Sunday\n  const workday = (n) => { const d = (n + 4) % 7; return d === 6 ? n + 2 : d === 0 ? n + 1 : n; };\n  const money = (v) => (v === null ? 'value unknown' : `${rules.currency} ${round(v)}`);\n\n  const rows = accounts.map((a) => {\n    const risk = judge(a, today, rules);\n    const p = place(a, today, risk.level, rules);\n    return { ...a, ...risk, ...p, decisionDate: dateOf(p.decision), ownerId: names.has(a.ownerId) ? a.ownerId : null, action: action(a, p, risk.level, today, rules) };\n  }).sort((x, y) => x.daysLeft - y.daysLeft || (x.id < y.id ? -1 : 1));\n\n  const line = (r) => {\n    const guess = r.autoRenews && r.noticeDays === null ? ` Notice period is missing, so ${rules.defaultNoticeDays} days is assumed.` : '';\n    const why = r.reasons.length ? `Risk ${r.level}: ${r.reasons.join('; ')}.` : 'No risk signs.';\n    if (r.stage === 'renewed') return `renewal was won on ${r.renewal.wonOn}, but the contract still ends ${r.endDate}. Please enter the new end date.`;\n    if (r.stage === 'rolled') return `notice deadline ${r.decisionDate} has passed, so the contract rolls over after ${r.endDate}. Please confirm and enter the new end date.${guess}`;\n    if (r.stage === 'lapsed') return `contract ended ${count(-r.daysLeft, 'day')} ago (${r.endDate}) with no renewal won. ${why}`;\n    const when = r.autoRenews ? `${count(r.daysLeft, 'day')} until the notice deadline ${r.decisionDate} (contract ends ${r.endDate})` : `${count(r.daysLeft, 'day')} until the contract ends on ${r.endDate}`;\n    return `${when}. ${why}${r.action === 'risk rose' ? ' The risk is new since the last alert.' : ''}${guess}`;\n  };\n  const subjects = { milestone: 'Prepare renewal', 'risk rose': 'Renewal at risk', lapsed: 'Contract has lapsed', rolled: 'Confirm rollover', renewed: 'Update contract end date' };\n\n  const due = rows.filter((r) => r.action !== 'none');\n  const groups = [...new Set(due.map((r) => r.ownerId))].sort((x, y) => (x === null) - (y === null) || (x < y ? -1 : 1));\n  const messages = groups.map((id) => {\n    const mine = due.filter((r) => r.ownerId === id);\n    const head = id === null ? `*No active owner*: ${count(mine.length, 'contract')} to assign` : `*${safe(names.get(id))}*: ${count(mine.length, 'contract')} to act on`;\n    return { ownerId: id, orphan: id === null, text: [head, ...mine.map((r) => `• *${safe(r.name)}* (${money(r.value)}): ${line(r)}`)].join('\\n') };\n  });\n\n  const asked = rows.filter((r) => r.stage === 'open' && r.level === 'high' && r.daysLeft <= rules.sponsorDays && !['approved', 'declined'].includes(r.last?.sponsor));\n  const near = rows.filter((r) => r.stage === 'open' && r.daysLeft <= 90);\n  const lapsed = rows.filter((r) => r.stage === 'lapsed');\n  const at = (level) => near.filter((r) => r.level === level);\n  return {\n    accounts: rows.map((r) => ({ id: r.id, name: r.name, stage: r.stage, level: r.level, points: r.points, reasons: r.reasons, decisionDate: r.decisionDate, daysLeft: r.daysLeft, milestone: r.milestone, action: r.action })),\n    newDeals: due.filter((r) => ['open', 'lapsed'].includes(r.stage) && !r.renewal.open).map((r) => ({ companyId: r.id, name: `${r.name} renewal ${r.endDate}`, amount: r.value, closeDate: r.stage === 'lapsed' ? dateOf(today) : r.decisionDate, ownerId: r.ownerId })),\n    tasks: due.map((r) => ({\n      companyId: r.id, ownerId: r.ownerId, subject: `${subjects[r.action]}: ${r.name}`, body: line(r), priority: r.level === 'high' || r.stage === 'lapsed' || (r.stage === 'open' && r.daysLeft <= 14) ? 'HIGH' : 'MEDIUM',\n      dueAt: `${dateOf(workday(r.stage === 'open' && r.daysLeft <= 7 ? today : today + 2))}T09:00:00.000Z`,\n    })),\n    messages,\n    saves: due.map((r) => ({ companyId: r.id, endDate: r.endDate, milestone: r.milestone, level: r.level, alertedOn: dateOf(today) })),\n    sponsor: {\n      text: asked.length ? [`${count(asked.length, 'high-risk renewal')} worth ${money(sum(asked))} must be decided within ${rules.sponsorDays} days. Assign the executive sponsor?`, ...asked.map((r) => `• *${safe(r.name)}* (${money(r.value)}): ${line(r)}`)].join('\\n') : '',\n      accounts: asked.map((r) => ({ companyId: r.id, endDate: r.endDate, subject: `Sponsor call: ${r.name}`, body: line(r), priority: 'HIGH', dueAt: `${dateOf(workday(today + 2))}T09:00:00.000Z` })),\n    },\n    summary: weekday === rules.summaryWeekday ? `*Renewals decided in the next 90 days*: ${near.length} worth ${money(sum(near))}\\nHigh risk: ${at('high').length} worth ${money(sum(at('high')))}\\nMedium risk: ${at('medium').length} worth ${money(sum(at('medium')))}\\nLapsed without a renewal: ${lapsed.length} worth ${money(sum(lapsed))}` : null,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "bb5409f2-564c-5b33-8471-5685bd790e61",
+      "name": "One item per missing deal",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "newDeals",
+        "options": {}
+      }
+    },
+    {
+      "id": "92502ec9-f140-54bb-9ba2-957567e44594",
+      "name": "Create renewal deal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/deals",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { dealname: $json.name, pipeline: $('Settings').first().json.renewalPipeline, dealstage: $('Settings').first().json.renewalStage, closedate: $json.closeDate, ...($json.amount === null ? {} : { amount: $json.amount }), ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: [{ to: { id: $json.companyId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 341 }] }] }) }}"
+      },
+      "notes": "Puts the renewal in the forecast",
+      "notesInFlow": true
+    },
+    {
+      "id": "66fe6eaa-8b55-569d-b420-b9d35c2ebbee",
+      "name": "One item per task",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "tasks",
+        "options": {}
+      }
+    },
+    {
+      "id": "11c35449-0fb1-5e4f-9528-c65ef6ca3061",
+      "name": "Create owner task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2580,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/tasks",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { hs_timestamp: $json.dueAt, hs_task_subject: $json.subject, hs_task_body: $json.body, hs_task_priority: $json.priority, hs_task_status: 'NOT_STARTED', ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: [{ to: { id: $json.companyId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 192 }] }] }) }}"
+      }
+    },
+    {
+      "id": "90d4612e-ecf5-5369-9a7d-5e7bc7e76b72",
+      "name": "One item per owner",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "messages",
+        "options": {}
+      }
+    },
+    {
+      "id": "10e76ab0-b4a4-5f17-838e-47b27df02b8b",
+      "name": "Tell account owners",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2580,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.orphan ? $('Settings').first().json.managerChannel : $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.text }}"
+      },
+      "notes": "One message per owner. Accounts without an owner go to the manager",
+      "notesInFlow": true
+    },
+    {
+      "id": "9c86ec28-a4ce-5311-b94f-98d59da5d772",
+      "name": "Wait for actions",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "8a8cd47f-1e30-5eba-83da-7790a0957961",
+      "name": "Rows to save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $('Judge every renewal').first().json;\nreturn [{ json: { saves: r.saves, summary: r.summary, sponsor: r.sponsor } }];"
+      }
+    },
+    {
+      "id": "a75a35f5-8b2f-5216-b705-010a03b5b952",
+      "name": "Save alert history",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO renewal_alerts (company_id, end_date, milestone, level, alerted_on)\nSELECT \"companyId\", \"endDate\", milestone, level, \"alertedOn\" FROM jsonb_to_recordset($1::jsonb) AS r(\"companyId\" text, \"endDate\" date, milestone int, level text, \"alertedOn\" date)\nON CONFLICT (company_id, end_date) DO UPDATE SET milestone = EXCLUDED.milestone, level = EXCLUDED.level, alerted_on = EXCLUDED.alerted_on\nRETURNING company_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.saves)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "After the messages, so a crash repeats rather than loses",
+      "notesInFlow": true
+    },
+    {
+      "id": "ca637066-dca7-54b3-b810-b9d57193716f",
+      "name": "Weekly summary due?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3360,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a550318-e5b2-533c-96cc-22ff0a410903",
+              "leftValue": "={{ $json.summary !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5c720b66-7df0-517a-87a1-01d1955eff13",
+      "name": "Post weekly summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3600,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.managerChannel }}"
+        },
+        "text": "={{ $json.summary }}"
+      }
+    },
+    {
+      "id": "1a078d36-4d44-56b2-8d05-6a8ead872870",
+      "name": "Sponsor needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb158e9d-3303-5d75-b31c-fcfce388657a",
+              "leftValue": "={{ $('Judge every renewal').first().json.sponsor.accounts.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3abce210-ca1d-54b2-bcf5-4f50fbab9780",
+      "name": "Ask for a sponsor",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.managerChannel }}"
+        },
+        "message": "={{ $('Judge every renewal').first().json.sponsor.text }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Assign the sponsor",
+            "disapproveLabel": "Not now"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 20,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "notes": "Asks again tomorrow if nobody answers",
+      "notesInFlow": true
+    },
+    {
+      "id": "3717fddf-6668-5c7c-a5e1-0a5679589d79",
+      "name": "Sponsor agreed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "baa3f333-22a4-53cb-a035-9dc6d140644e",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e9083860-36e6-5671-b0da-16a28cc14f70",
+      "name": "One item per sponsored account",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge every renewal').first().json.sponsor.accounts.map((json) => ({ json: { ...json, ownerId: $('Settings').first().json.sponsorOwnerId } }));"
+      }
+    },
+    {
+      "id": "db053b62-fde2-546b-856b-7a9b540763a1",
+      "name": "Create sponsor task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/tasks",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { hs_timestamp: $json.dueAt, hs_task_subject: $json.subject, hs_task_body: $json.body, hs_task_priority: $json.priority, hs_task_status: 'NOT_STARTED', ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: [{ to: { id: $json.companyId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 192 }] }] }) }}"
+      }
+    },
+    {
+      "id": "76a665bc-cb76-59f3-8cfe-9bfeae466ab8",
+      "name": "Record sponsor decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE renewal_alerts AS a SET sponsor = $2\nFROM jsonb_to_recordset($1::jsonb) AS r(\"companyId\" text, \"endDate\" date)\nWHERE a.company_id = r.\"companyId\" AND a.end_date = r.\"endDate\" RETURNING a.company_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Judge every renewal').first().json.sponsor.accounts), $('Ask for a sponsor').first().json.data?.approved === true ? 'approved' : $('Ask for a sponsor').first().json.data?.approved === false ? 'declined' : 'no answer'] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "No answer is not a refusal",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Find contracts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find contracts": {
+      "main": [
+        [
+          {
+            "node": "Contract list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contract list": {
+      "main": [
+        [
+          {
+            "node": "Read product usage",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read alert history",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List owners",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per account",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per billed account",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per account": {
+      "main": [
+        [
+          {
+            "node": "Find open tickets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find renewal deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per billed account": {
+      "main": [
+        [
+          {
+            "node": "Fetch open invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read product usage": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read alert history": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "List owners": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Find open tickets": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Find renewal deals": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Fetch open invoices": {
+      "main": [
+        [
+          {
+            "node": "Wait for evidence",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Wait for evidence": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge every renewal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge every renewal": {
+      "main": [
+        [
+          {
+            "node": "One item per missing deal",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per task",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait for actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per missing deal": {
+      "main": [
+        [
+          {
+            "node": "Create renewal deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per task": {
+      "main": [
+        [
+          {
+            "node": "Create owner task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per owner": {
+      "main": [
+        [
+          {
+            "node": "Tell account owners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create renewal deal": {
+      "main": [
+        [
+          {
+            "node": "Wait for actions",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Create owner task": {
+      "main": [
+        [
+          {
+            "node": "Wait for actions",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Tell account owners": {
+      "main": [
+        [
+          {
+            "node": "Wait for actions",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for actions": {
+      "main": [
+        [
+          {
+            "node": "Rows to save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows to save": {
+      "main": [
+        [
+          {
+            "node": "Save alert history",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Weekly summary due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly summary due?": {
+      "main": [
+        [
+          {
+            "node": "Post weekly summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save alert history": {
+      "main": [
+        [
+          {
+            "node": "Sponsor needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sponsor needed?": {
+      "main": [
+        [
+          {
+            "node": "Ask for a sponsor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for a sponsor": {
+      "main": [
+        [
+          {
+            "node": "Sponsor agreed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sponsor agreed?": {
+      "main": [
+        [
+          {
+            "node": "One item per sponsored account",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record sponsor decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per sponsored account": {
+      "main": [
+        [
+          {
+            "node": "Create sponsor task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create sponsor task": {
+      "main": [
+        [
+          {
+            "node": "Record sponsor decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Find contracts": [
+      {
+        "json": {
+          "total": 5,
+          "results": [
+            {
+              "id": "503",
+              "properties": {
+                "name": "Baraka Clinics",
+                "hubspot_owner_id": "999",
+                "contract_end_date": "2026-02-20",
+                "notice_days": null,
+                "auto_renews": "false",
+                "contract_value": "12500",
+                "contract_seats": "10",
+                "stripe_customer_id": "cus_baraka"
+              }
+            },
+            {
+              "id": "502",
+              "properties": {
+                "name": "Kilele Tours",
+                "hubspot_owner_id": "102",
+                "contract_end_date": "2026-04-15",
+                "notice_days": null,
+                "auto_renews": "false",
+                "contract_value": "20000",
+                "contract_seats": "25",
+                "stripe_customer_id": null
+              }
+            },
+            {
+              "id": "504",
+              "properties": {
+                "name": "Tamu Retail",
+                "hubspot_owner_id": "102",
+                "contract_end_date": "2026-05-31",
+                "notice_days": "",
+                "auto_renews": "true",
+                "contract_value": "30000",
+                "contract_seats": "40",
+                "stripe_customer_id": "cus_tamu"
+              }
+            },
+            {
+              "id": "501",
+              "properties": {
+                "name": "Umoja & Sons",
+                "hubspot_owner_id": "101",
+                "contract_end_date": "2026-06-30",
+                "notice_days": "60",
+                "auto_renews": "true",
+                "contract_value": "48000",
+                "contract_seats": "40",
+                "stripe_customer_id": "cus_umoja"
+              }
+            },
+            {
+              "id": "505",
+              "properties": {
+                "name": "Safi Labs",
+                "hubspot_owner_id": "101",
+                "contract_end_date": "2026-09-10",
+                "notice_days": "90",
+                "auto_renews": "true",
+                "contract_value": null,
+                "contract_seats": null,
+                "stripe_customer_id": null
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Read product usage": [
+      {
+        "json": {
+          "companyId": "501",
+          "now": 14,
+          "before": 25
+        }
+      },
+      {
+        "json": {
+          "companyId": "502",
+          "now": 22,
+          "before": 20
+        }
+      },
+      {
+        "json": {
+          "companyId": "503",
+          "now": 9,
+          "before": 10
+        }
+      },
+      {
+        "json": {
+          "companyId": "504",
+          "now": 30,
+          "before": 30
+        }
+      }
+    ],
+    "Read alert history": [
+      {
+        "json": {
+          "companyId": "501",
+          "endDate": "2025-06-30",
+          "milestone": 7,
+          "level": "low",
+          "alertedOn": "2025-04-24",
+          "sponsor": null
+        }
+      },
+      {
+        "json": {
+          "companyId": "501",
+          "endDate": "2026-06-30",
+          "milestone": 90,
+          "level": "medium",
+          "alertedOn": "2026-01-31",
+          "sponsor": null
+        }
+      },
+      {
+        "json": {
+          "companyId": "502",
+          "endDate": "2026-04-15",
+          "milestone": 60,
+          "level": "low",
+          "alertedOn": "2026-02-14",
+          "sponsor": null
+        }
+      },
+      {
+        "json": {
+          "companyId": "503",
+          "endDate": "2026-02-20",
+          "milestone": 0,
+          "level": "medium",
+          "alertedOn": "2026-02-21",
+          "sponsor": null
+        }
+      }
+    ],
+    "List owners": [
+      {
+        "json": {
+          "results": [
+            {
+              "id": "101",
+              "email": "amina@example.com",
+              "firstName": "Amina",
+              "lastName": "Otieno",
+              "userId": 9101,
+              "archived": false
+            },
+            {
+              "id": "102",
+              "email": "brian@example.com",
+              "firstName": "Brian",
+              "lastName": "Mwangi",
+              "userId": 9102,
+              "archived": false
+            }
+          ]
+        }
+      }
+    ],
+    "Find open tickets": [
+      {
+        "json": {
+          "total": 0,
+          "results": []
+        }
+      },
+      {
+        "json": {
+          "total": 0,
+          "results": []
+        }
+      },
+      {
+        "json": {
+          "total": 0,
+          "results": []
+        }
+      },
+      {
+        "json": {
+          "total": 1,
+          "results": [
+            {
+              "id": "7001",
+              "properties": {
+                "hs_ticket_priority": "HIGH",
+                "createdate": "2026-02-20T08:12:00.000Z"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "total": 0,
+          "results": []
+        }
+      }
+    ],
+    "Find renewal deals": [
+      {
+        "json": {
+          "total": 1,
+          "results": [
+            {
+              "id": "8003",
+              "properties": {
+                "closedate": "2026-02-20T00:00:00Z",
+                "hs_is_closed_won": "false",
+                "hs_is_closed_lost": "false"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "total": 1,
+          "results": [
+            {
+              "id": "8002",
+              "properties": {
+                "closedate": "2026-04-15T00:00:00Z",
+                "hs_is_closed_won": "false",
+                "hs_is_closed_lost": "false"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "total": 1,
+          "results": [
+            {
+              "id": "8004",
+              "properties": {
+                "closedate": "2026-02-25T14:00:00Z",
+                "hs_is_closed_won": "true",
+                "hs_is_closed_lost": "false"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "total": 1,
+          "results": [
+            {
+              "id": "8001",
+              "properties": {
+                "closedate": "2025-05-20T14:00:00Z",
+                "hs_is_closed_won": "true",
+                "hs_is_closed_lost": "false"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "total": 0,
+          "results": []
+        }
+      }
+    ],
+    "Fetch open invoices": [
+      {
+        "json": {
+          "object": "list",
+          "has_more": false,
+          "data": [
+            {
+              "id": "in_example1",
+              "status": "open",
+              "created": 1765497600,
+              "due_date": 1768003200
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "object": "list",
+          "has_more": false,
+          "data": []
+        }
+      },
+      {
+        "json": {
+          "object": "list",
+          "has_more": false,
+          "data": []
+        }
+      }
+    ],
+    "Create renewal deal": [
+      {
+        "json": {
+          "id": "8101"
+        }
+      }
+    ],
+    "Create owner task": [
+      {
+        "json": {
+          "id": "9101"
+        }
+      }
+    ],
+    "Tell account owners": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save alert history": [
+      {
+        "json": {
+          "company_id": "501"
+        }
+      },
+      {
+        "json": {
+          "company_id": "503"
+        }
+      },
+      {
+        "json": {
+          "company_id": "504"
+        }
+      }
+    ],
+    "Post weekly summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask for a sponsor": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Create sponsor task": [
+      {
+        "json": {
+          "id": "9201"
+        }
+      }
+    ],
+    "Record sponsor decision": [
+      {
+        "json": {
+          "company_id": "501"
+        }
+      }
+    ]
+  },
+  "tags": []
+}

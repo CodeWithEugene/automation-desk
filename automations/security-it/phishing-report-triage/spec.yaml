@@ -1,0 +1,76 @@
+title: Triage a reported phishing email across every mailbox
+summary: Takes one user report, finds every copy and click across the company, weighs the evidence, and removes the mail only after an analyst approves.
+effort: L
+tags: [security, phishing, microsoft-365, defender, incident-response]
+problem: >
+  A "report phishing" button turns every doubtful email into analyst work. For each report somebody has to read it,
+  check the sender and links, search for the other recipients, find out who clicked, remove the copies and answer
+  the reporter. Most reports are harmless, and the one that is not is often sitting in other inboxes while it waits.
+who: [SOC analysts, IT security leads, Managed service providers running Microsoft 365]
+bottlenecks:
+  - {before: An analyst searches the mail logs by hand for other recipients, after: "One hunting query lists every copy with the same sender and subject, and its delivery result"}
+  - {before: Clickers are found late or not at all, after: "Allowed clicks on any copy raise the severity and can be signed out in the same approval"}
+  - {before: The same campaign is triaged once per reporter, after: A settled campaign is counted and the reporter is thanked without new work}
+  - {before: Reporters hear nothing and stop reporting, after: Every report gets a plain answer}
+trigger: {type: webhook, detail: "A report button, mail rule or flow posts {reporter, messageId}."}
+inputs:
+  - {name: reporter and messageId, type: text, source: Report webhook, required: true, notes: "Both are checked before they go into a query"}
+  - {name: message, type: "object with subject, sender, replyTo, bodyText, authentication, threatTypes, copies", source: Microsoft Graph, required: true}
+  - {name: "links, files, clicks", type: arrays, source: Defender advanced hunting, required: false}
+  - {name: reputation and ages, type: arrays, source: VirusTotal and RDAP, required: false, notes: A failed lookup counts for nothing either way}
+  - {name: judgement, type: "{intent, quotes}", source: Claude, required: false}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: verdict, type: "malicious, suspicious, clean or simulation", destination: Routing}
+  - {name: score and reasons, type: number and array, destination: "Slack and Jira"}
+  - {name: remove, type: array, destination: Defender remediation, notes: Delivered and junked copies only}
+  - {name: clickers, type: array, destination: Session revocation}
+  - {name: reply, type: text, destination: Reporter}
+steps:
+  - {name: Take the report, kind: trigger, detail: Refuses anything that is not a company reporter and a well-formed message ID., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Find every copy, kind: fetch, detail: "EmailEvents rows with the same sender and subject in the last 7 days.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Skip settled campaigns, kind: decision, detail: "A campaign removed or closed in the last 7 days is only counted.", make: Postgres and Router, zapier: PostgreSQL and Filter}
+  - {name: "Collect links, files and clicks", kind: fetch, detail: Reads the message and three hunting tables., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Check reputation and age, kind: fetch, detail: "VirusTotal for up to 4 domains and 3 files, RDAP registration date for the domains.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge the wording, kind: ai, detail: Claude names what the message wants the reader to do and quotes it., make: Anthropic Claude, zapier: AI by Zapier}
+  - {name: Weigh the evidence, kind: logic, detail: Fixed points per signal give the verdict and the list of copies to remove., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Approve containment, kind: human, detail: An analyst sees the reasons and counts before anything is deleted., make: Slack, zapier: Slack}
+  - {name: Contain, kind: action, detail: "Soft deletes delivered copies and revokes the sessions of people who clicked.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: "Ticket, answer and record", kind: store, detail: "Opens a ticket for anything not closed, records the campaign and replies to the reporter.", make: "Jira, Postgres, HTTP", zapier: "Jira, PostgreSQL, Webhooks"}
+ai:
+  role: Reads the subject and body and says what the message asks the reader to do, with copied quotes.
+  guardrail: "Quotes that are not in the message are discarded. Wording is worth at most 3 points, so it can send a message to an analyst but cannot remove mail by itself. A failed answer never closes a report as clean."
+decision_rules:
+  - "A training-simulation sender domain ends the matter: thank the reporter."
+  - "Defender's Phish or Malware label, or at least 3 VirusTotal engines on a link domain or file, means malicious."
+  - "Otherwise a trusted sender domain that passes DMARC is clean."
+  - "Points: 1-2 engines +2, lookalike of our domain +3, domain under 30 days +3 (under 90 days +1), DMARC fail +2 (SPF fail without DKIM +1), Reply-To elsewhere +2, risky attachment type +2, verified wording +2 or +3."
+  - "6 points or more is malicious, 3 to 5 goes to an analyst, below 3 is clean."
+  - "Only Delivered and Junked copies are removed, and only after approval."
+  - "Any allowed click makes the severity high."
+failure_modes:
+  - {what: The report is faster than the mail logs, handling: The message is not found. A ticket and a Slack message ask for a manual check}
+  - {what: Claude is down or refuses, handling: A report that would otherwise be clean goes to an analyst}
+  - {what: VirusTotal does not know a file or rate limits, handling: That lookup adds no points and does not stop the run}
+  - {what: Nobody answers the approval, handling: "The mail stays in place. Set a time limit on the Slack node and escalate"}
+  - {what: The remediation call fails, handling: "The run stops with an error before the case is recorded, so the report can be replayed"}
+idempotency: A campaign is keyed by sender and subject. Once removed or closed it is only counted for 7 days. Soft delete and session revocation are safe to repeat.
+security: >
+  The message is untrusted: Claude is told to treat it as data, has no tools, and cannot remove anything. The reporter and message ID are validated before they are
+  placed in KQL. The subject and body are sent to the Claude API, and domains and file hashes (never files or URLs) to VirusTotal and RDAP.
+limits: >
+  Needs Defender for Office 365 Plan 2. The remediation call is a Graph beta API. The campaign match is exact sender and subject, so a campaign that varies either is
+  split. It does not open links or detonate files. The lookalike test is a simple character check, not a full homoglyph list. Clickers are signed out but passwords are not reset.
+metrics: [Minutes from report to removal, Share of reports closed without an analyst, Clickers per campaign, Verdicts an analyst overturns]
+setup:
+  - "Run schema.sql on a Postgres database."
+  - "Register an Entra app with ThreatHunting.Read.All, Mail.Read, Mail.Send, SecurityAnalyzedMessage.ReadWrite.All and User.RevokeSessions.All, and restrict mail access to the mailboxes it needs."
+  - "Set your domains, trusted senders, training-platform domains, Slack channel and Jira project in Settings."
+  - "Connect Graph (OAuth2), VirusTotal (header x-apikey), Anthropic, Slack, Jira and Postgres, and point your report button at the webhook."
+  - "Replay old reports with the approval declined and compare verdicts before relying on it."
+sources:
+  - {title: "Microsoft Community Hub: automating phishing email triage", url: "https://techcommunity.microsoft.com/blog/SecurityCopilotBlog/automating-phishing-email-triage-with-microsoft-security-copilot/4416559", note: "How reports are triaged by hand and why it is slow"}
+  - {title: "Microsoft Graph: security runHuntingQuery", url: "https://learn.microsoft.com/en-us/graph/api/security-security-runhuntingquery", note: Query and response format}
+  - {title: "Microsoft Graph: analyzedEmail remediate (beta)", url: "https://learn.microsoft.com/en-us/graph/api/security-analyzedemail-remediate?view=graph-rest-beta", note: "Soft delete request body and permission"}
+  - {title: "VirusTotal API v3: domain report", url: "https://docs.virustotal.com/reference/domain-info", note: Lookup URL and key header}
+  - {title: "About RDAP.org", url: "https://about.rdap.org/", note: Domain registration lookups and rate limit}

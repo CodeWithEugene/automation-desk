@@ -1,0 +1,64 @@
+title: Preview environment cleanup
+summary: Each morning, finds preview environments whose pull request is finished or idle, warns the author, scales idle ones to zero and deletes finished ones, with their database branches, after a person approves.
+effort: M
+tags: [kubernetes, preview-environments, github, neon, cloud-cost]
+problem: >
+  Preview environments are created by a pipeline and removed by another pipeline that only runs when a pull request closes.
+  When that job fails, or is never triggered, the namespace and its database branch stay and keep costing money.
+  A blunt sweep is risky too. It can delete the demo somebody needs on Friday, or delete everything when a token stops
+  working and every pull request looks missing.
+who: [Platform engineers, Engineering leads watching cloud cost, Developers who share preview links]
+bottlenecks:
+  - {before: Orphaned namespaces are found when the cluster runs out of room, after: A daily sweep compares every preview with the pull request it belongs to}
+  - {before: Database branches outlive their application, after: The matching branch is removed in the same approved step}
+  - {before: Cleanup scripts delete without warning, after: "Idle previews are warned on the pull request first, then scaled to zero, which can be undone"}
+trigger: {type: schedule, detail: Daily at 06:00.}
+inputs:
+  - {name: environments, type: "array of {namespace, phase, prNumber, protected, keepUntil, deployedAt, pr, warnedAt, deployments}", source: "Kubernetes, GitHub and the event log", required: true, notes: "pr is null when the pull request could not be read"}
+  - {name: branches, type: "array of {id, name, default, protected}", source: Neon, required: true}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Grace 4 hours, idle 5 days, notice 24 hours, at most 20 deletions a run"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: deletions, type: array, destination: "Approval, then Kubernetes and Neon"}
+  - {name: warnings, type: array, destination: Pull request comment}
+  - {name: sleeps, type: array, destination: Kubernetes scale request}
+  - {name: review, type: array, destination: Slack, notes: Cases the rules will not decide}
+  - {name: summary, type: text, destination: Event log}
+steps:
+  - {name: Take inventory, kind: fetch, detail: "Lists namespaces and deployments labelled preview=true, the database branches and the event log.", make: "HTTP and Google Sheets", zapier: "Webhooks and Google Sheets"}
+  - {name: Check each pull request, kind: fetch, detail: "Reads the pull request behind every namespace. A failed read is kept as unknown.", make: GitHub, zapier: GitHub}
+  - {name: Judge each preview, kind: logic, detail: "Gives one verdict per namespace: keep, warn, sleep, delete or ask a person.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Warn and sleep, kind: action, detail: "Comments on idle pull requests and, after the notice period, scales their deployments to zero.", make: "GitHub and HTTP", zapier: "GitHub and Webhooks"}
+  - {name: Approve deletion, kind: human, detail: "Lists every namespace and branch to be removed, with the reason.", make: Slack, zapier: Slack}
+  - {name: Check again, kind: decision, detail: A pull request reopened while the question was waiting is left alone., make: GitHub and Filter, zapier: GitHub and Filter}
+  - {name: Delete and confirm, kind: action, detail: "Deletes the namespace and branch, comments on the pull request and records it.", make: "HTTP, GitHub, Google Sheets", zapier: "Webhooks, GitHub, Google Sheets"}
+decision_rules:
+  - "Only namespaces that start with the prefix and are not labelled preview/protected=true can be changed."
+  - "A pull request that cannot be read, a namespace without a number, one stuck in Terminating or an unreadable keep-until date goes to a person."
+  - "preview/keep-until=YYYY-MM-DD holds a preview up to and including that day."
+  - "A closed pull request is deleted after 4 hours of grace, so a quick reopen costs nothing."
+  - "An open one with no deployment for 5 days is warned. If it is still not deployed 24 hours after the warning, it is scaled to zero. A newer deployment cancels the warning."
+  - "Database branches are only touched when their name matches a namespace being deleted and they are neither default nor protected. A branch with no namespace is reported."
+  - "At most 20 namespaces are deleted in one run, oldest closure first."
+failure_modes:
+  - {what: GitHub token expired or repository renamed, handling: Every lookup fails and every preview goes to the report. Nothing is deleted}
+  - {what: Pull request reopened while the approval waits, handling: The second read drops it from the list}
+  - {what: Namespace deleted but the branch request fails, handling: The next run reports the branch as having no namespace}
+  - {what: More than one page of namespaces or branches, handling: "The flow reads the first page only. Raise the limit or add paging for large clusters"}
+  - {what: Nobody answers the approval, handling: "Nothing is deleted. Warnings and scale downs have already happened, because the approval is asked last"}
+idempotency: "Warnings are written to the event log, so a second run waits instead of warning again. Scaled-down and deleted items no longer match. A rerun on the same day changes nothing new."
+security: "Give the cluster token a role that can list namespaces and deployments and can patch scale and delete only preview namespaces (use an admission policy, because RBAC cannot filter by name prefix). The Neon and GitHub tokens should be limited to one project and one repository."
+limits: "Idleness is measured from the last deployment annotation or the creation time, not from traffic. Your deploy job must set preview/last-deployed. Volumes with a Retain policy and cloud resources created outside the namespace are not removed."
+metrics: [Preview namespaces older than their pull request, Deployments scaled to zero per week, Deletions declined at approval, Cases sent to a person]
+setup:
+  - "Label preview namespaces and deployments preview=true, name them preview-pr-<number>, and have the deploy job set the preview/last-deployed annotation."
+  - "Name database branches preview/pr-<number>, or change the branch prefix."
+  - "Create a Google Sheet with an Events tab: at, kind, namespace, prNumber, detail."
+  - "Add header credentials for the cluster, GitHub and Neon, and connect Slack and Google Sheets."
+  - Run once and read the report before approving any deletion.
+sources:
+  - {title: "Neon: preview branch cleanup with Vercel", url: "https://neon.com/docs/guides/vercel-branch-cleanup", note: "How database branches get orphaned, and the delete call"}
+  - {title: "Neon API: list project branches", url: "https://neon.com/docs/reference/api/branches/list-project-branches", note: Branch fields including default and protected}
+  - {title: "Qovery: clean up preview environments", url: "https://www.qovery.com/docs/configuration/organization/policy-examples/clean-up-preview-environments", note: "A common policy of deleting on close or after inactivity, with protected environments"}
+  - {title: "Kubernetes API: Namespace", url: "https://kubernetes.io/docs/reference/kubernetes-api/cluster-resources/namespace-v1/", note: Listing by label and deleting namespaces}
+  - {title: "GitHub REST: pull requests", url: "https://docs.github.com/en/rest/pulls/pulls", note: State and close time}

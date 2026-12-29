@@ -1,0 +1,1735 @@
+{
+  "name": "Duplicate supplier bill detector for Xero",
+  "nodes": [
+    {
+      "id": "3d654813-0bee-5416-8615-15424f90b583",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Duplicate supplier bill detector for Xero\nCompares open and recently paid bills with a year of history before each payment run, warns inside Xero, asks before it voids a copy, and prepares the letter when money has already left twice.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet. Findings: pair, verdict, on, supplier, detail. Runs: on, checked, toVoid, paidTwice, newFindings.\n2. Connect Xero with access to transactions and contacts, and connect Google Sheets, Slack and Gmail.\n3. Set the channel, the address of your payables team and the tenant id.\n4. The first run may report many old pairs. Answer no to the question until you have gone through the list.\n5. Write kept in the verdict column for pairs that are fine.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 546
+      }
+    },
+    {
+      "id": "a19124e3-9cb6-520f-ad77-c9ea2b08c783",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find bills to check",
+        "width": 940,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "57e2c072-3290-54a3-9759-f963346fb17e",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Join double supplier records",
+        "width": 1420,
+        "height": 690,
+        "color": 3
+      }
+    },
+    {
+      "id": "73a1633d-db5f-5197-b785-0331a2a91bae",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Compare and leave a trace",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "dc4cf99d-30da-5724-9dd8-90ccd4f6080d",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Unsure or already paid",
+        "width": 460,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "dd1133d4-853f-5a55-8378-8b395afd1480",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Void after a yes",
+        "width": 1900,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "4476d04b-2a55-5965-a39f-0717cafa393d",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Log",
+        "width": 220,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "158afd0e-7233-5cfe-9843-dbe7db3026a2",
+      "name": "Before the payment run",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e3de994c-7ec3-52dc-b417-72fd62a590ac",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"xeroTenantId\": \"YOUR_TENANT_ID\",\n  \"slackChannel\": \"#accounts-payable\",\n  \"payablesEmail\": \"payables@example.com\",\n  \"historyDays\": 365,\n  \"paidDays\": 7,\n  \"sameDays\": 10,\n  \"changeDays\": 90\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "43acd016-ca43-5089-a1aa-894e24ad1749",
+      "name": "Read open bills",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "Type==\"ACCPAY\""
+            },
+            {
+              "name": "Statuses",
+              "value": "DRAFT,SUBMITTED,AUTHORISED"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "0753a38b-f0ae-50ee-adbf-4ba412d7c73a",
+      "name": "Read bills paid lately",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            },
+            {
+              "name": "If-Modified-Since",
+              "value": "={{ new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.paidDays * 86400000).toISOString().slice(0, 19) }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "Type==\"ACCPAY\""
+            },
+            {
+              "name": "Statuses",
+              "value": "PAID"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Money that left twice can still come back",
+      "notesInFlow": true
+    },
+    {
+      "id": "9d5ea15f-1615-5d98-b2e2-fd436833dd50",
+      "name": "Read suppliers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Contacts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "IsSupplier==true"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "4a12889b-1e68-5d9a-a146-6b3695c28204",
+      "name": "Wait for bills",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "eb083bb1-04f6-5736-a448-586a8fe36117",
+      "name": "Group supplier records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const all = (name, field) => { const rows = $(name).first().json[field]; if (rows.length >= 1000) throw new Error(`${name} is cut off at 1000 rows`); return rows; };\nconst suppliers = all('Read suppliers', 'Contacts');\nconst recent = [...all('Read open bills', 'Invoices'), ...all('Read bills paid lately', 'Invoices')];\nconst plain = (s) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');\nconst LEGAL = ['LTD', 'LIMITED', 'LLC', 'INC', 'GMBH', 'BV', 'PLC', 'CO'];\nconst shortName = (s) => plain(s.toUpperCase().split(/[\\s,]+/).filter((w) => !LEGAL.includes(plain(w))).join(' '));\nconst group = new Map();\nconst owner = new Map(); // first supplier with this tax number, bank account or name\nfor (const c of suppliers) {\n  const keys = [['tax', plain(c.TaxNumber)], ['bank', plain(c.BankAccountDetails)], ['name', shortName(c.Name)]].filter(([, v]) => v.length >= 4).map((k) => k.join(':'));\n  const known = [...new Set(keys.filter((k) => owner.has(k)).map((k) => group.get(owner.get(k))))];\n  const mine = known[0] ?? c.ContactID;\n  for (const [id, g] of group) if (known.includes(g)) group.set(id, mine);\n  group.set(c.ContactID, mine);\n  for (const k of keys) if (!owner.has(k)) owner.set(k, c.ContactID);\n}\nconst groupOf = (id) => group.get(id) ?? id;\nconst active = new Set(recent.map((b) => groupOf(b.Contact.ContactID)));\nconst ids = [...new Set([...recent.map((b) => b.Contact.ContactID), ...suppliers.map((c) => c.ContactID).filter((id) => active.has(groupOf(id)))])];\nconst batches = [];\nfor (let i = 0; i < ids.length; i += 40) batches.push({ ids: ids.slice(i, i + 40).join(',') });\nreturn [{ json: { batches, groups: Object.fromEntries(ids.map((id) => [id, groupOf(id)])), emails: Object.fromEntries(suppliers.map((c) => [c.ContactID, c.EmailAddress ?? ''])) } }];"
+      },
+      "notes": "One supplier entered twice hides a duplicate from Xero's own warning",
+      "notesInFlow": true
+    },
+    {
+      "id": "b16546e3-027a-55bf-99a0-0dc95efb22d0",
+      "name": "Any bills?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bd4efdcf-653c-503a-ab7a-42c3b1264408",
+              "leftValue": "={{ $json.batches.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "11d5b8e3-a9d6-53fd-93d4-200e45fc5fc0",
+      "name": "One item per supplier batch",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "batches",
+        "options": {}
+      }
+    },
+    {
+      "id": "78f3194b-cf27-560e-8cbe-984cc926961c",
+      "name": "Read paid history",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "={{ `Type==\"ACCPAY\" AND Date>=DateTime(${new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.historyDays * 86400000).toISOString().slice(0, 10).split('-').map(Number).join(',')})` }}"
+            },
+            {
+              "name": "Statuses",
+              "value": "PAID"
+            },
+            {
+              "name": "ContactIDs",
+              "value": "={{ $json.ids }}"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Most duplicates copy a bill that is already paid",
+      "notesInFlow": true
+    },
+    {
+      "id": "c0acf918-8d66-5903-bfba-214de74142a4",
+      "name": "Read supplier credits",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/CreditNotes",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "={{ `Type==\"ACCPAYCREDIT\" AND Date>=DateTime(${new Date(Date.parse(new Date().toISOString()) - $('Settings').first().json.historyDays * 86400000).toISOString().slice(0, 10).split('-').map(Number).join(',')})` }}"
+            },
+            {
+              "name": "page",
+              "value": "1"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7892c43c-7ac5-510f-b51a-9af7138297d6",
+      "name": "Read earlier findings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "A pair that a person has judged does not come back",
+      "notesInFlow": true
+    },
+    {
+      "id": "b5ad34e2-ba24-5f8b-b72a-23a0cbb4b645",
+      "name": "Wait for history",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "72df1636-765e-5ee7-a1dd-5df189906b14",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst s = $('Settings').first().json;\nconst { groups, emails } = $('Group supplier records').first().json;\nconst full = (rows, name) => { if (rows.length >= 1000) throw new Error(`${name} is cut off at 1000 rows`); return rows; };\nconst recent = [...$('Read open bills').first().json.Invoices, ...$('Read bills paid lately').first().json.Invoices];\nconst history = $('Read paid history').all().flatMap((i) => full(i.json.Invoices, 'Read paid history'));\nconst unique = [...new Map([...recent, ...history].map((b) => [b.InvoiceID, b])).values()];\nconst credits = full($('Read supplier credits').first().json.CreditNotes, 'Read supplier credits');\nreturn [{ json: {\n  now, today: now.slice(0, 10),\n  bills: unique.map((b) => ({\n    id: b.InvoiceID, number: b.InvoiceNumber ?? '', contactId: b.Contact.ContactID, supplier: b.Contact.Name, supplierEmail: emails[b.Contact.ContactID] ?? '', group: groups[b.Contact.ContactID] ?? b.Contact.ContactID,\n    date: b.DateString.slice(0, 10), total: b.Total, currency: b.CurrencyCode, status: b.Status, repeating: Boolean(b.RepeatingInvoiceID), updated: Number(/\\/Date\\((\\d+)/.exec(b.UpdatedDateUTC)[1]),\n  })),\n  suspects: [...new Set(recent.map((b) => b.InvoiceID))],\n  credits: credits.filter((c) => !['VOIDED', 'DELETED'].includes(c.Status)).map((c) => ({ group: groups[c.Contact.ContactID] ?? c.Contact.ContactID, date: c.DateString.slice(0, 10), total: c.Total, currency: c.CurrencyCode })),\n  reviewed: $('Read earlier findings').all().map((i) => i.json).filter((r) => r.pair).map((r) => ({ pair: r.pair, verdict: r.verdict })),\n  settings: { sameDays: s.sameDays, changeDays: s.changeDays },\n} }];"
+      }
+    },
+    {
+      "id": "ad5abe6e-4e6c-5d98-87fa-2f7ae379c947",
+      "name": "Compare bills",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst plain = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');\nconst isDigit = (c) => c >= '0' && c <= '9';\nconst daysBetween = (a, b) => Math.abs(Math.round((Date.parse(b) - Date.parse(a)) / 86400000));\nconst sameAmount = (a, b) => Math.abs(a - b) < 0.005;\n\n// Bill numbers as people mistype them: INV-0104l, 1041 and \"1041 copy\" are all the same number.\nfunction tidy(number) {\n  let s = plain(number);\n  for (const word of ['DUPLICATE', 'REVISED', 'COPY', 'DUP']) if (s.length > word.length && s.endsWith(word)) { s = s.slice(0, -word.length); break; }\n  for (const word of ['INVOICE', 'BILL', 'INV', 'NO', 'NR']) if (s.length > word.length && s.startsWith(word)) { s = s.slice(word.length); break; }\n  const c = [...s.replace(/O/g, '0').replace(/[IL]/g, '1')];\n  let out = '';\n  c.forEach((x, i) => { if (!(x === '0' && !isDigit(out.at(-1) ?? '') && isDigit(c[i + 1] ?? ''))) out += x; });\n  return out;\n}\n\n// Two neighbours changed places, the most common slip when somebody types a number.\nfunction swapped(a, b) {\n  if (a.length !== b.length) return false;\n  const off = [...a].map((_, i) => i).filter((i) => a[i] !== b[i]);\n  return off.length === 2 && off[1] === off[0] + 1 && a[off[0]] === b[off[1]] && a[off[1]] === b[off[0]];\n}\n\nfunction compareNumbers(a, b) {\n  const [x, y] = [tidy(a), tidy(b)];\n  if (!x || !y) return 'missing';\n  if (x === y) return 'same';\n  if (Math.min(x.length, y.length) < 5) return 'other';\n  const [short, long] = x.length < y.length ? [x, y] : [y, x];\n  const oneMore = long.length === short.length + 1 && [...long].some((_, i) => long.slice(0, i) + long.slice(i + 1) === short);\n  // One digit that differs is not a slip: 1041 and 1042 are simply two invoices.\n  return swapped(x, y) || oneMore ? 'near' : 'other';\n}\n\nfunction weigh(bill, other, family, credits, settings) {\n  if (bill.repeating && other.repeating) return null;\n  const number = compareNumbers(bill.number, other.number);\n  const same = sameAmount(bill.total, other.total);\n  const slip = !same && swapped(String(Math.round(bill.total * 100)), String(Math.round(other.total * 100)));\n  const days = daysBetween(bill.date, other.date);\n  const equal = family.filter((b) => sameAmount(b.total, bill.total)).map((b) => b.date).sort();\n  const series = equal.length >= 3 && equal.every((d, i) => i === 0 || daysBetween(equal[i - 1], d) >= 6);\n  // Utilities and landlords often print the customer number where the bill number should be.\n  const reused = family.filter((b) => compareNumbers(b.number, bill.number) === 'same').length >= 3;\n\n  let tier = null;\n  if (same && number === 'same') tier = series ? 'possible' : 'certain';\n  else if (same && !series && (number === 'near' || (number === 'missing' && days <= settings.sameDays))) tier = 'likely';\n  else if (same && !series && number === 'other' && days <= settings.sameDays) tier = 'possible';\n  else if (slip && number === 'same' && !reused) tier = 'likely';\n  else if (number === 'same' && !reused && days <= settings.changeDays) tier = 'possible';\n  if (!tier) return null;\n\n  const credited = credits.some((c) => c.group === bill.group && c.currency === bill.currency && sameAmount(c.total, other.total) && c.date >= other.date);\n  if (credited) tier = 'possible';\n  const reasons = [\n    { same: 'same number', near: 'number differs by one slip', missing: 'a number is missing', other: 'different numbers' }[number],\n    same ? 'same amount' : slip ? 'two digits of the amount are swapped' : 'different amounts', `${days} day(s) apart`,\n    ...(bill.contactId !== other.contactId ? [`two supplier records (${other.supplier} and ${bill.supplier})`] : []),\n    ...(credited ? ['a credit note for this amount exists'] : []), ...(series ? ['the same amount comes regularly'] : [])];\n  return { tier, reasons };\n}\n\nmodule.exports = function run({ today, bills, suspects, credits, reviewed, settings }) {\n  const rank = { certain: 0, likely: 1, possible: 2 };\n  const describe = (b) => `${b.number || '(no number)'} of ${b.date} for ${b.currency} ${b.total.toFixed(2)}`;\n  // Paid bills come first, so an unpaid copy is stopped even when it is the older one.\n  const key = (b) => [b.status === 'PAID' ? '0' : '1', b.date, String(b.updated).padStart(15, '0'), b.id].join(' ');\n  const ordered = [...bills].sort((a, b) => (key(a) < key(b) ? -1 : 1));\n  const settled = new Set(reviewed.filter((r) => r.verdict !== 'asked').map((r) => r.pair));\n  const asked = new Set(reviewed.filter((r) => r.verdict === 'asked').map((r) => r.pair));\n\n  const findings = [];\n  ordered.forEach((bill, at) => {\n    if (!suspects.includes(bill.id)) return;\n    const family = ordered.filter((b) => b.group === bill.group && b.currency === bill.currency);\n    let best = null;\n    for (const other of ordered.slice(0, at)) {\n      const pair = `${other.id}|${bill.id}`;\n      if (other.group !== bill.group || other.currency !== bill.currency || settled.has(pair)) continue;\n      const found = weigh(bill, other, family, credits, settings);\n      if (found && (!best || rank[found.tier] < rank[best.tier])) best = { ...found, pair, other };\n    }\n    if (!best) return;\n    const paid = bill.status === 'PAID';\n    findings.push({\n      pair: best.pair, billId: bill.id, originalId: best.other.id, tier: best.tier, action: best.tier !== 'certain' ? 'review' : paid ? 'recover' : 'void', isNew: !asked.has(best.pair),\n      supplier: bill.supplier, supplierEmail: bill.supplierEmail, status: bill.status, total: bill.total, currency: bill.currency,\n      text: `${bill.supplier}: bill ${describe(bill)} (${bill.status.toLowerCase()}) looks like ${describe(best.other)} (${best.other.status.toLowerCase()}): ${best.reasons.join(', ')}.`,\n      letter: `our records show that we paid ${describe(best.other)} and also ${describe(bill)}. We believe that these are the same delivery.`,\n    });\n  });\n\n  const voids = findings.filter((f) => f.action === 'void');\n  const recoveries = findings.filter((f) => f.action === 'recover');\n  const review = findings.filter((f) => f.action === 'review');\n  const bullets = (list) => list.map((f) => `- ${f.text}`).join('\\n');\n  const verdict = { void: 'asked', recover: 'paid twice', review: 'reported' };\n  return {\n    findings: findings.map(({ pair, tier, action, text }) => ({ pair, tier, action, text })),\n    voids: voids.map((f) => ({ billId: f.billId, pair: f.pair, supplier: f.supplier, status: f.status, total: f.total, isNew: f.isNew, closeWith: f.status === 'AUTHORISED' ? 'VOIDED' : 'DELETED', text: f.text })),\n    notes: findings.filter((f) => f.isNew && f.status !== 'PAID' && f.tier !== 'possible').map((f) => ({ billId: f.billId, text: `Possible duplicate, please do not pay before it is checked. ${f.text}`.slice(0, 450) })),\n    recoveries: recoveries.map((f) => ({\n      pair: f.pair, subject: `Paid twice: ${f.supplier}, ${f.currency} ${f.total.toFixed(2)}`,\n      text: `${f.text}\\n\\nPlease check both bills. If you agree, send this to ${f.supplierEmail || 'the supplier'}:\\n\\nHello,\\n\\n${f.letter} Please confirm the credit of ${f.currency} ${f.total.toFixed(2)} and tell us if you will pay it back or set it off against the next invoice.\\n\\nThank you.`,\n    })),\n    records: findings.filter((f) => f.isNew).map((f) => ({ pair: f.pair, verdict: verdict[f.action], on: today, supplier: f.supplier, detail: f.text })),\n    askText: voids.length ? `These ${voids.length} unpaid bill(s) are already in Xero under another entry:\\n${bullets(voids)}\\nVoid all of them? With a no, or without an answer, nothing changes and the question returns on the next working day. To keep a bill, set its row in the Findings tab to \"kept\".` : '',\n    reviewText: review.length ? `These bills need a look before the next payment run:\\n${bullets(review)}` : '',\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "e9e862fb-d1f7-51a8-92a5-1091b7c76994",
+      "name": "One item per note",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "notes",
+        "options": {}
+      }
+    },
+    {
+      "id": "dda5e541-d7c3-5c47-bb5b-55d6c112f346",
+      "name": "Write note in Xero",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.xero.com/api.xro/2.0/Invoices/{{ $json.billId }}/History",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ HistoryRecords: [{ Details: $json.text }] }) }}"
+      },
+      "notes": "Whoever opens the bill to pay it sees the warning in its history",
+      "notesInFlow": true
+    },
+    {
+      "id": "a06a1933-25ef-5365-8507-a8151cf06313",
+      "name": "One item per new finding",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "records",
+        "options": {}
+      }
+    },
+    {
+      "id": "a4d912fb-d5d4-5c10-be3a-bdc784be7e1d",
+      "name": "Record finding",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3000,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "pair": "={{ $json.pair }}",
+            "verdict": "={{ $json.verdict }}",
+            "on": "={{ $json.on }}",
+            "supplier": "={{ $json.supplier }}",
+            "detail": "={{ $json.detail }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "6a25644b-a6d2-51e7-ae65-5f7e30edec8b",
+      "name": "Anything to review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b459bdd4-c2d2-5f7d-95ab-fa9651b78603",
+              "leftValue": "={{ $json.reviewText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bec5b453-9f3c-500d-8c68-0bb2877d5536",
+      "name": "Post review list",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.reviewText }}"
+      }
+    },
+    {
+      "id": "d1d830cb-6d8e-5d5b-8cd4-1322e7c3e83d",
+      "name": "One item per double payment",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3300,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "recoveries",
+        "options": {}
+      }
+    },
+    {
+      "id": "bc0a59b7-716d-535e-a69b-9cce79bbbeb9",
+      "name": "Email credit request draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.payablesEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      },
+      "notes": "Goes to your own team. A person sends it to the supplier",
+      "notesInFlow": true
+    },
+    {
+      "id": "4cfb5780-95d1-5ff1-b957-38af2e2eb53f",
+      "name": "Anything to void?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fab59f0c-1902-5443-958a-5405a0713fcb",
+              "leftValue": "={{ $json.voids.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "54bf377b-4f21-5bec-b089-e755112fef61",
+      "name": "Ask to void",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.askText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 20,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "2bfc0569-1daf-519f-b468-689d24087efa",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8cd282e0-e605-5c63-98cb-f7a45582fea9",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ee66a4ec-4d61-5057-b7fe-b6328683799e",
+      "name": "Read bills again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "IDs",
+              "value": "={{ $('Compare bills').first().json.voids.map((v) => v.billId).join(',') }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Somebody may have paid or changed a bill in the meantime",
+      "notesInFlow": true
+    },
+    {
+      "id": "f6a95ab7-ef95-5aa2-91f7-1518ab7e3642",
+      "name": "Drop changed bills",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const fresh = new Map($input.first().json.Invoices.map((b) => [b.InvoiceID, b]));\nconst voids = $('Compare bills').first().json.voids;\nconst same = (v) => { const b = fresh.get(v.billId); return b && b.Status === v.status && !b.AmountPaid && Math.abs(b.Total - v.total) < 0.005; };\nconst left = voids.filter((v) => !same(v));\nconst list = (rows) => rows.map((v) => `- ${v.text}`).join('\\n');\nconst ready = voids.filter(same);\nreturn [{ json: { ready, report: [...(ready.length ? [`Voided ${ready.length} duplicate bill(s):\\n${list(ready)}`] : []), ...(left.length ? [`Not touched, because the bill changed after the question:\\n${list(left)}`] : [])].join('\\n') } }];"
+      }
+    },
+    {
+      "id": "6800875a-1e02-5f90-8059-b2e0820a0713",
+      "name": "One item per duplicate",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "ready",
+        "options": {}
+      }
+    },
+    {
+      "id": "d7ae270a-1f7e-504a-9d4f-058e97f4b9b8",
+      "name": "Void duplicate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.xero.com/api.xro/2.0/Invoices/{{ $json.billId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Settings').first().json.xeroTenantId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ InvoiceID: $json.billId, Status: $json.closeWith }) }}"
+      },
+      "notes": "Approved bills are voided. Drafts are deleted",
+      "notesInFlow": true
+    },
+    {
+      "id": "989a704c-da11-53d4-aeed-b1306db0f2fb",
+      "name": "Record voided",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "pair": "={{ $('One item per duplicate').item.json.pair }}",
+            "verdict": "voided",
+            "on": "={{ $('Build input').first().json.today }}",
+            "supplier": "={{ $('One item per duplicate').item.json.supplier }}",
+            "detail": "={{ $('One item per duplicate').item.json.text }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "788b559b-faa1-55c6-8dba-59f049fd4572",
+      "name": "Report voided bills",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.report }}"
+      }
+    },
+    {
+      "id": "d5492ec8-a39e-583d-8c68-15d12c0f40f1",
+      "name": "Report nothing voided",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4560,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $('Compare bills').first().json.voids.length }} duplicate bill(s) were not voided and can still be paid. Their history in Xero carries a warning."
+      }
+    },
+    {
+      "id": "aad5fd92-16f5-54e6-a4a5-0a2c576cc70d",
+      "name": "Log run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "on": "={{ $('Build input').first().json.today }}",
+            "checked": "={{ $('Build input').first().json.suspects.length }}",
+            "toVoid": "={{ $json.voids.length }}",
+            "paidTwice": "={{ $json.recoveries.length }}",
+            "newFindings": "={{ $json.records.length }}"
+          },
+          "schema": []
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Before the payment run": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read open bills",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read bills paid lately",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read suppliers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open bills": {
+      "main": [
+        [
+          {
+            "node": "Wait for bills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read bills paid lately": {
+      "main": [
+        [
+          {
+            "node": "Wait for bills",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read suppliers": {
+      "main": [
+        [
+          {
+            "node": "Wait for bills",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for bills": {
+      "main": [
+        [
+          {
+            "node": "Group supplier records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group supplier records": {
+      "main": [
+        [
+          {
+            "node": "Any bills?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any bills?": {
+      "main": [
+        [
+          {
+            "node": "One item per supplier batch",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read supplier credits",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read earlier findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per supplier batch": {
+      "main": [
+        [
+          {
+            "node": "Read paid history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read paid history": {
+      "main": [
+        [
+          {
+            "node": "Wait for history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read supplier credits": {
+      "main": [
+        [
+          {
+            "node": "Wait for history",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read earlier findings": {
+      "main": [
+        [
+          {
+            "node": "Wait for history",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for history": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Compare bills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare bills": {
+      "main": [
+        [
+          {
+            "node": "One item per note",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per new finding",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to review?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per double payment",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to void?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per note": {
+      "main": [
+        [
+          {
+            "node": "Write note in Xero",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per new finding": {
+      "main": [
+        [
+          {
+            "node": "Record finding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to review?": {
+      "main": [
+        [
+          {
+            "node": "Post review list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per double payment": {
+      "main": [
+        [
+          {
+            "node": "Email credit request draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to void?": {
+      "main": [
+        [
+          {
+            "node": "Ask to void",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to void": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Read bills again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report nothing voided",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read bills again": {
+      "main": [
+        [
+          {
+            "node": "Drop changed bills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop changed bills": {
+      "main": [
+        [
+          {
+            "node": "One item per duplicate",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Report voided bills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per duplicate": {
+      "main": [
+        [
+          {
+            "node": "Void duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Void duplicate": {
+      "main": [
+        [
+          {
+            "node": "Record voided",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Before the payment run": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read open bills": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "InvoiceID": "b-1",
+              "InvoiceNumber": "INV-01041",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-2",
+                "Name": "Nordwind Papier"
+              },
+              "DateString": "2026-03-06T00:00:00",
+              "Total": 1240.5,
+              "AmountPaid": 0,
+              "CurrencyCode": "EUR",
+              "Status": "AUTHORISED",
+              "UpdatedDateUTC": "/Date(1772755200000+0000)/"
+            },
+            {
+              "InvoiceID": "b-2",
+              "InvoiceNumber": "77120",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-4",
+                "Name": "Harbor Print LLC"
+              },
+              "DateString": "2026-03-05T00:00:00",
+              "Total": 310,
+              "AmountPaid": 0,
+              "CurrencyCode": "EUR",
+              "Status": "SUBMITTED",
+              "UpdatedDateUTC": "/Date(1772668800000+0000)/"
+            },
+            {
+              "InvoiceID": "b-3",
+              "InvoiceNumber": "LV-2026-03",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-3",
+                "Name": "Lakeview Offices Ltd"
+              },
+              "DateString": "2026-03-01T00:00:00",
+              "Total": 2000,
+              "AmountPaid": 0,
+              "CurrencyCode": "EUR",
+              "Status": "AUTHORISED",
+              "UpdatedDateUTC": "/Date(1772323200000+0000)/"
+            },
+            {
+              "InvoiceID": "b-4",
+              "InvoiceNumber": "77210 copy",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-4",
+                "Name": "Harbor Print LLC"
+              },
+              "DateString": "2026-03-02T00:00:00",
+              "Total": 310,
+              "AmountPaid": 0,
+              "CurrencyCode": "EUR",
+              "Status": "DRAFT",
+              "UpdatedDateUTC": "/Date(1772409600000+0000)/"
+            }
+          ]
+        }
+      }
+    ],
+    "Read bills paid lately": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "InvoiceID": "b-5",
+              "InvoiceNumber": "88-14",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-4",
+                "Name": "Harbor Print LLC"
+              },
+              "DateString": "2026-03-04T00:00:00",
+              "Total": 95.4,
+              "AmountPaid": 95.4,
+              "CurrencyCode": "EUR",
+              "Status": "PAID",
+              "UpdatedDateUTC": "/Date(1772582400000+0000)/"
+            }
+          ]
+        }
+      }
+    ],
+    "Read suppliers": [
+      {
+        "json": {
+          "Contacts": [
+            {
+              "ContactID": "c-1",
+              "Name": "Nordwind Papier GmbH",
+              "EmailAddress": "rechnung@nordwind.example.com",
+              "TaxNumber": "DE 811 000 111",
+              "BankAccountDetails": ""
+            },
+            {
+              "ContactID": "c-2",
+              "Name": "Nordwind Papier",
+              "TaxNumber": "",
+              "BankAccountDetails": ""
+            },
+            {
+              "ContactID": "c-3",
+              "Name": "Lakeview Offices Ltd",
+              "TaxNumber": "",
+              "BankAccountDetails": "EXAMPLE 0003"
+            },
+            {
+              "ContactID": "c-4",
+              "Name": "Harbor Print LLC",
+              "EmailAddress": "billing@harborprint.example.com"
+            },
+            {
+              "ContactID": "c-9",
+              "Name": "Unrelated Ltd"
+            }
+          ]
+        }
+      }
+    ],
+    "Read paid history": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "InvoiceID": "b-6",
+              "InvoiceNumber": "1041",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-1",
+                "Name": "Nordwind Papier GmbH"
+              },
+              "DateString": "2026-02-20T00:00:00",
+              "Total": 1240.5,
+              "AmountPaid": 1240.5,
+              "CurrencyCode": "EUR",
+              "Status": "PAID",
+              "UpdatedDateUTC": "/Date(1771545600000+0000)/"
+            },
+            {
+              "InvoiceID": "b-7",
+              "InvoiceNumber": "LV-2026-02",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-3",
+                "Name": "Lakeview Offices Ltd"
+              },
+              "DateString": "2026-02-01T00:00:00",
+              "Total": 2000,
+              "AmountPaid": 2000,
+              "CurrencyCode": "EUR",
+              "Status": "PAID",
+              "UpdatedDateUTC": "/Date(1769904000000+0000)/"
+            },
+            {
+              "InvoiceID": "b-8",
+              "InvoiceNumber": "LV-2026-01",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-3",
+                "Name": "Lakeview Offices Ltd"
+              },
+              "DateString": "2026-01-01T00:00:00",
+              "Total": 2000,
+              "AmountPaid": 2000,
+              "CurrencyCode": "EUR",
+              "Status": "PAID",
+              "UpdatedDateUTC": "/Date(1767225600000+0000)/"
+            },
+            {
+              "InvoiceID": "b-9",
+              "InvoiceNumber": "8814",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-4",
+                "Name": "Harbor Print LLC"
+              },
+              "DateString": "2026-02-25T00:00:00",
+              "Total": 95.4,
+              "AmountPaid": 95.4,
+              "CurrencyCode": "EUR",
+              "Status": "PAID",
+              "UpdatedDateUTC": "/Date(1771977600000+0000)/"
+            },
+            {
+              "InvoiceID": "b-5",
+              "InvoiceNumber": "88-14",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-4",
+                "Name": "Harbor Print LLC"
+              },
+              "DateString": "2026-03-04T00:00:00",
+              "Total": 95.4,
+              "AmountPaid": 95.4,
+              "CurrencyCode": "EUR",
+              "Status": "PAID",
+              "UpdatedDateUTC": "/Date(1772582400000+0000)/"
+            }
+          ]
+        }
+      }
+    ],
+    "Read supplier credits": [
+      {
+        "json": {
+          "CreditNotes": [
+            {
+              "CreditNoteID": "n-1",
+              "Contact": {
+                "ContactID": "c-3",
+                "Name": "Lakeview Offices Ltd"
+              },
+              "DateString": "2026-02-10T00:00:00",
+              "Total": 50,
+              "CurrencyCode": "EUR",
+              "Status": "AUTHORISED"
+            },
+            {
+              "CreditNoteID": "n-2",
+              "Contact": {
+                "ContactID": "c-1",
+                "Name": "Nordwind Papier GmbH"
+              },
+              "DateString": "2026-03-01T00:00:00",
+              "Total": 1240.5,
+              "CurrencyCode": "EUR",
+              "Status": "VOIDED"
+            }
+          ]
+        }
+      }
+    ],
+    "Read earlier findings": [
+      {
+        "json": {
+          "pair": "b-0|b-00",
+          "verdict": "kept",
+          "on": "2026-01-05",
+          "supplier": "x",
+          "detail": "x"
+        }
+      }
+    ],
+    "Write note in Xero": [
+      {
+        "json": {
+          "HistoryRecords": []
+        }
+      },
+      {
+        "json": {
+          "HistoryRecords": []
+        }
+      }
+    ],
+    "Record finding": [
+      {
+        "json": {
+          "ok": true
+        }
+      },
+      {
+        "json": {
+          "ok": true
+        }
+      },
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post review list": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email credit request draft": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to void": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Read bills again": [
+      {
+        "json": {
+          "Invoices": [
+            {
+              "InvoiceID": "b-1",
+              "InvoiceNumber": "INV-01041",
+              "Type": "ACCPAY",
+              "Contact": {
+                "ContactID": "c-2",
+                "Name": "Nordwind Papier"
+              },
+              "DateString": "2026-03-06T00:00:00",
+              "Total": 1240.5,
+              "AmountPaid": 0,
+              "CurrencyCode": "EUR",
+              "Status": "AUTHORISED",
+              "UpdatedDateUTC": "/Date(1772755200000+0000)/"
+            }
+          ]
+        }
+      }
+    ],
+    "Void duplicate": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record voided": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report voided bills": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report nothing voided": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

@@ -1,0 +1,229 @@
+nodes:
+  - name: Every morning
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 6}]}}
+  - name: Settings
+    type: set
+    json: {repo: acme/shop, clusterUrl: "https://k8s.example.com", neonProjectId: prj-example, sheetId: YOUR_SHEET_ID, slackChannel: "#dev-platform", namespacePrefix: preview-pr-, branchPrefix: preview/pr-, graceHours: 4, idleDays: 5, noticeHours: 24, maxDeletes: 20}
+
+  - name: List preview namespaces
+    section: 2. Inventory
+    type: httpRequest
+    params:
+      url: "={{ $('Settings').first().json.clusterUrl }}/api/v1/namespaces"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: labelSelector, value: preview=true}]}
+  - name: List preview deployments
+    type: httpRequest
+    params:
+      url: "={{ $('Settings').first().json.clusterUrl }}/apis/apps/v1/deployments"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: labelSelector, value: preview=true}]}
+  - name: List database branches
+    type: httpRequest
+    params:
+      url: "=https://console.neon.tech/api/v2/projects/{{ $('Settings').first().json.neonProjectId }}/branches"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Read event log
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+  - name: One item per preview
+    type: code
+    code: |
+      const prefix = $('Settings').first().json.namespacePrefix;
+      const list = $('List preview namespaces').first().json.items ?? [];
+      return list.map((ns) => {
+        const notes = ns.metadata.annotations ?? {};
+        const text = String(notes['preview/pr'] ?? ns.metadata.name.slice(prefix.length));
+        return { json: {
+          namespace: ns.metadata.name, phase: ns.status.phase, prNumber: /^[0-9]+$/.test(text) ? Number(text) : null,
+          protected: (ns.metadata.labels ?? {})['preview/protected'] === 'true', keepUntil: notes['preview/keep-until'] ?? null,
+          deployedAt: notes['preview/last-deployed'] ?? ns.metadata.creationTimestamp,
+        } };
+      });
+  - name: Fetch pull request
+    section: 3. Check each preview
+    type: httpRequest
+    onError: continue
+    note: A failed read never leads to deletion
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/pulls/{{ $json.prNumber ?? 0 }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Build input
+    type: code
+    code: |
+      const settings = $('Settings').first().json;
+      const prs = $('Fetch pull request').all().map((i) => i.json);
+      const deployments = $('List preview deployments').first().json.items ?? [];
+      const log = $('Read event log').all().map((i) => i.json);
+      const environments = $('One item per preview').all().map((item, i) => {
+        const env = item.json, pr = prs[i];
+        const warned = log.filter((r) => r.kind === 'warned' && r.namespace === env.namespace).map((r) => r.at).sort();
+        return {
+          ...env,
+          pr: env.prNumber !== null && pr && !pr.error && pr.state ? { state: pr.state, merged: pr.merged === true, closedAt: pr.closed_at } : null,
+          warnedAt: warned.at(-1) ?? null,
+          deployments: deployments.filter((d) => d.metadata.namespace === env.namespace).map((d) => ({ name: d.metadata.name, replicas: d.spec.replicas ?? 0 })),
+        };
+      });
+      const branches = ($('List database branches').first().json.branches ?? []).map((b) => ({ id: b.id, name: b.name, default: b.default === true, protected: b.protected === true }));
+      const { graceHours, idleDays, noticeHours, maxDeletes, namespacePrefix, branchPrefix } = settings;
+      return [{ json: { now: new Date().toISOString(), settings: { graceHours, idleDays, noticeHours, maxDeletes, namespacePrefix, branchPrefix }, environments, branches } }];
+
+  - {name: Judge each preview, section: 4. Decide, type: logic}
+  - name: Log run
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", kind: run, detail: "={{ $json.summary }}"}, schema: []}
+  - name: Anything to check?
+    type: if
+    after: Judge each preview
+    when: "$json.review.length > 0"
+  - name: Report for a person
+    type: slack
+    after: "Anything to check?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.reviewMessage }}"}
+
+  - name: One item per warning
+    section: 5. Warn and sleep idle previews
+    type: splitOut
+    after: Judge each preview
+    params: {fieldToSplitOut: warnings, options: {}}
+  - name: Warn on the pull request
+    type: httpRequest
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.prNumber }}/comments"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: $json.comment }) }}"
+  - name: Record warning
+    type: googleSheets
+    after: One item per warning
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", kind: warned, namespace: "={{ $json.namespace }}", prNumber: "={{ $json.prNumber }}", detail: "=Idle {{ $json.idleDays }} days"}, schema: []}
+  - name: One item per idle deployment
+    type: splitOut
+    after: Judge each preview
+    params: {fieldToSplitOut: sleeps, options: {}}
+  - name: Scale to zero
+    type: httpRequest
+    params:
+      method: PATCH
+      url: "={{ $('Settings').first().json.clusterUrl }}/apis/apps/v1/namespaces/{{ $json.namespace }}/deployments/{{ $json.deployment }}/scale"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendHeaders: true
+      headerParameters: {parameters: [{name: content-type, value: application/merge-patch+json}]}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ spec: { replicas: 0 } }) }}"
+  - name: Record scale down
+    type: googleSheets
+    after: One item per idle deployment
+    note: Keeps the old replica count
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", kind: slept, namespace: "={{ $json.namespace }}", prNumber: "={{ $json.prNumber }}", detail: "={{ $json.deployment }} had {{ $json.replicas }} replica(s)"}, schema: []}
+
+  - name: Anything to delete?
+    section: 6. Approve deletion
+    type: if
+    after: Judge each preview
+    when: "$json.deletions.length > 0"
+  - name: Approve deletion
+    type: slack
+    after: "Anything to delete?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.approvalMessage }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Log declined deletion
+    type: googleSheets
+    after: "Approved?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", kind: declined, detail: "={{ $('Judge each preview').first().json.deletions.map((d) => d.namespace).join(', ') }}"}, schema: []}
+  - name: One item per deletion
+    type: code
+    after: "Approved?:true"
+    code: |
+      return $('Judge each preview').first().json.deletions.map((d) => ({ json: d }));
+
+  - name: Recheck pull request
+    section: 7. Delete and confirm
+    type: httpRequest
+    onError: continue
+    note: It may have been reopened while waiting
+    params:
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/pulls/{{ $json.prNumber }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Keep only still closed
+    type: code
+    code: |
+      const fresh = $input.all().map((i) => i.json);
+      return $('One item per deletion').all().filter((d, i) => fresh[i]?.state === 'closed').map((d) => ({ json: d.json }));
+  - name: Delete namespace
+    type: httpRequest
+    params:
+      method: DELETE
+      url: "={{ $('Settings').first().json.clusterUrl }}/api/v1/namespaces/{{ $json.namespace }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: With a database branch
+    type: code
+    after: Keep only still closed
+    code: |
+      return $input.all().filter((i) => i.json.branchId !== null).map((i) => ({ json: i.json }));
+  - name: Delete database branch
+    type: httpRequest
+    params:
+      method: DELETE
+      url: "=https://console.neon.tech/api/v2/projects/{{ $('Settings').first().json.neonProjectId }}/branches/{{ $json.branchId }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - name: Tell the pull request
+    type: httpRequest
+    after: Keep only still closed
+    params:
+      method: POST
+      url: "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.prNumber }}/comments"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ body: 'The preview environment `' + $json.namespace + '` was removed: ' + $json.reason + '.' }) }}"
+  - name: Log deletion
+    type: googleSheets
+    after: Keep only still closed
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Events}
+      columns: {mappingMode: defineBelow, value: {at: "={{ $('Build input').first().json.now }}", kind: deleted, namespace: "={{ $json.namespace }}", prNumber: "={{ $json.prNumber }}", detail: "={{ $json.reason }}"}, schema: []}

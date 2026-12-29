@@ -1,0 +1,215 @@
+nodes:
+  - name: Every hour
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: hours, hoursInterval: 1}]}}
+  - name: Settings
+    type: set
+    json: {prometheusUrl: "https://prometheus.example.com", sheetId: YOUR_SHEET_ID, slackChannel: "#infra-alerts", jiraProjectId: "10000", jiraIssueTypeId: "10001"}
+  - name: Read volume register
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Volumes}
+  - name: Read open findings
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Findings}
+  - name: Set query window
+    type: code
+    code: |
+      // The last 24 hours, one sample an hour.
+      const now = new Date().toISOString();
+      const end = Math.floor(Date.parse(now) / 1000);
+      return [{ json: { now, end, start: end - 86400, filter: '{fstype!~"tmpfs|overlay|squashfs|ramfs"}' } }];
+
+  - name: Fetch free space
+    section: 2. Read Prometheus
+    type: httpRequest
+    after: Set query window
+    onError: continue
+    params:
+      url: "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query_range"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: query, value: "=node_filesystem_avail_bytes{{ $json.filter }}"}
+          - {name: start, value: "={{ $json.start }}"}
+          - {name: end, value: "={{ $json.end }}"}
+          - {name: step, value: "3600"}
+  - name: Fetch volume size
+    type: httpRequest
+    after: Set query window
+    onError: continue
+    params:
+      url: "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: query, value: "=node_filesystem_size_bytes{{ $json.filter }}"}
+          - {name: time, value: "={{ $json.end }}"}
+  - name: Fetch free inodes
+    type: httpRequest
+    after: Set query window
+    onError: continue
+    note: A volume can run out of inodes with space to spare
+    params:
+      url: "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query_range"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: query, value: "=node_filesystem_files_free{{ $json.filter }}"}
+          - {name: start, value: "={{ $json.start }}"}
+          - {name: end, value: "={{ $json.end }}"}
+          - {name: step, value: "3600"}
+  - name: Fetch inode total
+    type: httpRequest
+    after: Set query window
+    onError: continue
+    params:
+      url: "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: query, value: "=node_filesystem_files{{ $json.filter }}"}
+          - {name: time, value: "={{ $json.end }}"}
+  - name: Wait for all metrics
+    type: merge
+    after: [Fetch free space, Fetch volume size, Fetch free inodes, Fetch inode total]
+    params: {}
+
+  - name: Build input
+    section: 3. Forecast
+    type: code
+    code: |
+      const names = ['Fetch free space', 'Fetch volume size', 'Fetch free inodes', 'Fetch inode total'];
+      const replies = names.map((n) => $(n).first().json);
+      const bad = replies.findIndex((r) => r.status !== 'success');
+      const metricsError = bad < 0 ? null : `${names[bad]}: ${String(replies[bad].error?.message ?? replies[bad].error ?? 'unexpected answer')}`;
+      const [free, size, inodesFree, inodes] = replies.map((r) => (bad < 0 ? r.data.result : []));
+      const key = (s) => `${s.metric.instance} ${s.metric.mountpoint}`;
+      const find = (list, k) => list.find((s) => key(s) === k);
+      const points = (s) => (s ? s.values.map(([t, v]) => [Number(t), Number(v)]) : []);
+      const rows = (name) => $(name).all().map((i) => i.json);
+
+      const volumes = free.map((s) => ({
+        instance: s.metric.instance, mountpoint: s.metric.mountpoint,
+        sizeBytes: Number(find(size, key(s))?.value[1] ?? 0), free: points(s),
+        inodesTotal: Number(find(inodes, key(s))?.value[1] ?? 0), inodesFree: points(find(inodesFree, key(s))),
+      }));
+      const registered = rows('Read volume register').filter((r) => r.instance).map((r) => ({
+        key: `${r.instance} ${r.mountpoint}`, owner: String(r.owner ?? ''), pageable: String(r.pageable).toLowerCase() !== 'no', muteUntil: String(r.muteUntil ?? ''),
+      }));
+      // The log is append-only: the last row for a volume is its state.
+      const latest = new Map(rows('Read open findings').filter((r) => r.key).map((r) => [r.key, r]));
+      const findings = [...latest.values()].filter((r) => r.level !== 'ok').map((r) => ({ key: r.key, level: r.level, issueKey: r.issueKey }));
+      return [{ json: { now: $('Set query window').first().json.now, metricsError, volumes, registered, findings } }];
+  - {name: Forecast volumes, type: logic}
+  - {name: "Metrics readable?", type: if, when: "$json.status === 'ok'"}
+  - name: Warn that monitoring is blind
+    type: slack
+    after: "Metrics readable?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.message }}"}
+
+  - name: One item per page
+    section: 4. Page and clear
+    type: splitOut
+    after: "Metrics readable?:true"
+    params: {fieldToSplitOut: pages, options: {}}
+  - name: Page on-call
+    type: httpRequest
+    note: The credential adds routing_key to the body
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event_action: 'trigger', dedup_key: $json.dedupKey, payload: { summary: $json.summary, source: $json.source, severity: 'critical', custom_details: { owner: $json.owner } } }) }}"
+      options: {}
+  - name: One item per cleared page
+    type: splitOut
+    after: "Metrics readable?:true"
+    params: {fieldToSplitOut: resolves, options: {}}
+  - name: Resolve page
+    type: httpRequest
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event_action: 'resolve', dedup_key: $json.dedupKey }) }}"
+      options: {}
+
+  - name: One item per new ticket
+    section: 5. Track in Jira
+    type: splitOut
+    after: "Metrics readable?:true"
+    params: {fieldToSplitOut: tickets, options: {}}
+  - name: Open ticket
+    type: jira
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.summary }}"
+      additionalFields: {description: "={{ $json.description }}"}
+  - name: Record ticket
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Findings}
+      columns: {mappingMode: defineBelow, value: {key: "={{ $('One item per new ticket').item.json.key }}", level: "={{ $('One item per new ticket').item.json.level }}", issueKey: "={{ $json.key }}", hoursLeft: "={{ $('One item per new ticket').item.json.hoursLeft }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: One item per changed ticket
+    type: splitOut
+    after: "Metrics readable?:true"
+    params: {fieldToSplitOut: updates, options: {}}
+  - name: Comment change
+    type: jira
+    params: {resource: issueComment, operation: add, issueKey: "={{ $json.issueKey }}", comment: "={{ $json.comment }}"}
+  - name: Record change
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Findings}
+      columns: {mappingMode: defineBelow, value: {key: "={{ $('One item per changed ticket').item.json.key }}", level: "={{ $('One item per changed ticket').item.json.level }}", issueKey: "={{ $('One item per changed ticket').item.json.issueKey }}", hoursLeft: "={{ $('One item per changed ticket').item.json.hoursLeft }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: One item per recovery
+    type: splitOut
+    after: "Metrics readable?:true"
+    params: {fieldToSplitOut: recoveries, options: {}}
+  - name: Comment recovery
+    type: jira
+    params: {resource: issueComment, operation: add, issueKey: "={{ $json.issueKey }}", comment: "={{ $json.comment }}"}
+  - name: Record recovery
+    type: googleSheets
+    note: A person closes the ticket
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Findings}
+      columns: {mappingMode: defineBelow, value: {key: "={{ $('One item per recovery').item.json.key }}", level: ok, issueKey: "={{ $('One item per recovery').item.json.issueKey }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+
+  - name: "Anything changed?"
+    section: 6. Summarise
+    type: if
+    after: "Metrics readable?:true"
+    when: "$json.message !== ''"
+  - name: Post summary
+    type: slack
+    after: "Anything changed?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.message }}"}

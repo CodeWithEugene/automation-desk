@@ -1,0 +1,182 @@
+nodes:
+  - name: Twice a day
+    section: 1. Find the jobs
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 5,16 * * *"}]}}
+    note: The afternoon run plans, the early run is final
+  - name: Settings
+    type: set
+    json: {officeChannel: "#site-planning", smsFrom: "+15005550006", rules: {finalHours: 14, noticeHours: 2, workDays: [1, 2, 3, 4, 5]}}
+  - name: Read planned jobs
+    type: postgres
+    always: true
+    note: With the limits of each task and what the crew was last told
+    params:
+      operation: executeQuery
+      query: >-
+        SELECT j.id, j.crew, j.crew_email, j.crew_phone, j.supplier_email, j.site, j.latitude::float8, j.longitude::float8, j.task, to_char(j.work_date, 'YYYY-MM-DD') AS work_date,
+        j.start_hour, j.duration_hours, j.earliest_hour, j.latest_hour,
+        (SELECT json_build_object('maxGustMs', l.max_gust_ms, 'maxRainMm', l.max_rain_mm, 'minTempC', l.min_temp_c, 'maxFeelsC', l.max_feels_c, 'minDewSpreadC', l.min_dew_spread_c, 'dryHoursAfter', l.dry_hours_after) FROM task_limits l WHERE l.task = j.task) AS limits,
+        (SELECT json_build_object('outcome', c.outcome, 'date', c.for_date, 'hour', c.for_hour) FROM weather_calls c WHERE c.job_id = j.id AND c.told_at IS NOT NULL ORDER BY c.run_at DESC LIMIT 1) AS last_told,
+        (SELECT json_build_object('date', c.for_date, 'hour', c.for_hour, 'toDate', c.to_date, 'toHour', c.to_hour) FROM weather_calls c WHERE c.job_id = j.id AND c.answer = 'rejected' ORDER BY c.run_at DESC LIMIT 1) AS refused,
+        (SELECT coalesce(json_agg(DISTINCT to_char(o.work_date, 'YYYY-MM-DD')), '[]'::json) FROM jobs o WHERE o.crew = j.crew AND o.id <> j.id AND o.status = 'planned') AS crew_busy
+        FROM jobs j WHERE j.status = 'planned' AND j.work_date BETWEEN current_date - 1 AND current_date + 2 ORDER BY j.work_date, j.start_hour, j.id
+  - name: Check the rows
+    type: code
+    note: One bad coordinate would make the whole forecast request fail
+    code: |
+      const between = (v, low, high) => typeof v === 'number' && v >= low && v <= high;
+      const good = [], broken = [];
+      for (const j of $input.all().map((i) => i.json).filter((r) => r.id)) {
+        const faults = [];
+        if (!between(j.latitude, -90, 90) || !between(j.longitude, -180, 180)) faults.push('no usable coordinates');
+        if (!between(j.earliest_hour, 0, 23) || !between(j.latest_hour, 1, 24) || !(j.duration_hours >= 1) || !between(j.start_hour, j.earliest_hour, j.latest_hour - j.duration_hours)) faults.push('the hours do not fit together');
+        if (!String(j.crew_email ?? '').includes('@')) faults.push('no crew email');
+        if (faults.length) broken.push(`- ${j.id}, ${j.site}: ${faults.join(', ')}`); else good.push(j);
+      }
+      return [{ json: { now: new Date().toISOString(), good, broken } }];
+  - {name: "Any broken rows?", type: if, when: "$json.broken.length > 0"}
+  - name: Report broken rows
+    type: slack
+    after: "Any broken rows?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.officeChannel }}"}, text: "=No weather check is possible for these jobs. Fix the rows:\n{{ $json.broken.join('\\n') }}"}
+  - {name: "Any job to check?", type: if, after: Check the rows, when: "$json.good.length > 0"}
+  - name: Log quiet run
+    type: postgres
+    after: "Any job to check?:false"
+    note: Shows that the check ran and found no work
+    params:
+      operation: executeQuery
+      query: INSERT INTO weather_runs (run_at, jobs) VALUES ($1, 0) RETURNING run_at
+      options: {queryReplacement: "={{ [$json.now] }}"}
+
+  - name: Fetch two forecasts
+    section: 2. Compare two forecasts
+    type: httpRequest
+    after: "Any job to check?:true"
+    note: ECMWF and ICON for every site in one request
+    params:
+      url: https://api.open-meteo.com/v1/forecast
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: latitude, value: "={{ $json.good.map((j) => j.latitude).join(',') }}"}
+          - {name: longitude, value: "={{ $json.good.map((j) => j.longitude).join(',') }}"}
+          - {name: hourly, value: "temperature_2m,apparent_temperature,dew_point_2m,precipitation,wind_gusts_10m,weather_code"}
+          - {name: models, value: "ecmwf_ifs025,icon_seamless"}
+          - {name: wind_speed_unit, value: ms}
+          - {name: timezone, value: auto}
+          - {name: forecast_days, value: "5"}
+  - name: Build input
+    type: code
+    code: |
+      const { now, good } = $('Check the rows').first().json;
+      const sites = $input.all().map((i) => i.json);
+      const fields = { gust: 'wind_gusts_10m', rain: 'precipitation', temp: 'temperature_2m', feels: 'apparent_temperature', dew: 'dew_point_2m', code: 'weather_code' };
+      const models = (hourly) => [['ECMWF', 'ecmwf_ifs025'], ['ICON', 'icon_seamless']]
+        .map(([name, id]) => ({ name, ...Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, hourly[`${field}_${id}`] ?? []])) }));
+      const jobs = good.map((j, i) => ({
+        id: j.id, crew: j.crew, crewEmail: j.crew_email, crewPhone: j.crew_phone ?? '', supplierEmail: j.supplier_email ?? '', site: j.site, task: j.task,
+        date: j.work_date, hour: j.start_hour, durationHours: j.duration_hours, earliest: j.earliest_hour, latest: j.latest_hour,
+        limits: j.limits, lastTold: j.last_told, refused: j.refused, crewBusy: j.crew_busy,
+        localNow: new Date(Date.parse(now) + sites[i].utc_offset_seconds * 1000).toISOString().slice(0, 16), models: models(sites[i].hourly),
+      }));
+      return [{ json: { now, jobs, settings: $('Settings').first().json.rules } }];
+  - {name: Make the calls, type: logic, note: "Go, wait, move or postpone, for each job"}
+  - name: Save every call
+    type: postgres
+    note: Saved before anyone is told, so a later run can see what was planned
+    params:
+      operation: executeQuery
+      query: >-
+        INSERT INTO weather_calls (run_at, job_id, outcome, route, for_date, for_hour, to_date, to_hour, reasons)
+        SELECT $1::timestamptz, r."jobId", r.outcome, r.route, r.date, r.hour, r."toDate", r."toHour", r.reasons
+        FROM json_to_recordset($2::json) AS r("jobId" text, outcome text, route text, date text, hour int, "toDate" text, "toHour" int, reasons json)
+        ON CONFLICT (run_at, job_id) DO NOTHING RETURNING job_id
+      options: {queryReplacement: "={{ [$('Build input').first().json.now, JSON.stringify($json.calls)] }}"}
+  - name: Post the board
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.officeChannel }}"}, text: "={{ $('Make the calls').first().json.board }}"}
+
+  - name: One item per job
+    section: 3. Tell the crews
+    type: code
+    code: |
+      return $('Make the calls').first().json.calls.map((c) => ({ json: c }));
+  - {name: Route by call, type: switch, route: "['go', 'watch', 'check', 'change', 'quiet'].indexOf($json.route)", outputs: 5, note: Quiet means that nothing changed since the last message}
+  - name: Email go
+    type: gmail
+    after: "Route by call:0"
+    params: {sendTo: "={{ $json.crewEmail }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Email not confirmed
+    type: gmail
+    after: "Route by call:1"
+    params: {sendTo: "={{ $json.crewEmail }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Ask for a manual call
+    type: slack
+    after: "Route by call:2"
+    note: No limits set, or a gap in the forecast
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.officeChannel }}"}, text: "=:grey_question: {{ $json.text }}"}
+  - {name: "Must the crew stop?", type: if, after: "Route by call:3", when: $json.hold, note: Only crews that were told to go or to wait}
+  - name: Text the crew to hold
+    type: twilio
+    after: "Must the crew stop?:true"
+    note: Goes out before anyone approves the new time
+    params: {resource: sms, operation: send, from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $json.crewPhone }}", message: "={{ $json.sms }}"}
+  - name: Mark as told
+    type: postgres
+    after: [Email go, Email not confirmed, Text the crew to hold]
+    note: Without this mark the next run sends the message again
+    params:
+      operation: executeQuery
+      query: UPDATE weather_calls SET told_at = now() WHERE run_at = $1 AND job_id = $2 RETURNING job_id
+      options: {queryReplacement: "={{ [$('Build input').first().json.now, $('One item per job').item.json.jobId] }}"}
+
+  - {name: "Any change to approve?", section: 4. Approve changes, type: if, after: Post the board, when: "$('Make the calls').first().json.changes > 0"}
+  - name: Ask the dispatcher
+    type: slack
+    after: "Any change to approve?:true"
+    note: One question for all changes
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.officeChannel }}"}
+      message: "={{ $('Make the calls').first().json.question }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Change the plan, disapproveLabel: Keep the plan}}
+  - name: Record the answer
+    type: postgres
+    params:
+      operation: executeQuery
+      query: UPDATE weather_calls SET answer = $2 WHERE run_at = $1 AND route = 'change' RETURNING job_id
+      options: {queryReplacement: "={{ [$('Build input').first().json.now, $json.data?.approved === true ? 'approved' : 'rejected'] }}"}
+  - {name: "Change the plan?", type: if, when: "$('Ask the dispatcher').first().json.data?.approved === true"}
+  - name: Say the plan stands
+    type: slack
+    after: "Change the plan?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.officeChannel }}"}, text: "=The plan stands. These crews were told to hold, so call them yourself: {{ $('Make the calls').first().json.calls.filter((c) => c.hold).map((c) => c.crew + ' ' + c.crewPhone).join(', ') || 'none' }}"}
+
+  - name: Move the jobs
+    section: 5. Carry out the change
+    type: postgres
+    after: "Change the plan?:true"
+    note: A late click changes nothing if the job has moved since
+    params:
+      operation: executeQuery
+      query: >-
+        UPDATE jobs SET work_date = coalesce(r."toDate"::date, jobs.work_date), start_hour = coalesce(r."toHour", jobs.start_hour), status = CASE WHEN r."toDate" IS NULL THEN 'on_hold' ELSE 'planned' END
+        FROM json_to_recordset($1::json) AS r("jobId" text, date text, hour int, "toDate" text, "toHour" int)
+        WHERE jobs.id = r."jobId" AND jobs.status = 'planned' AND jobs.work_date = r.date::date AND jobs.start_hour = r.hour RETURNING jobs.id
+      options: {queryReplacement: "={{ [JSON.stringify($('Make the calls').first().json.calls.filter((c) => c.route === 'change'))] }}"}
+  - name: Keep what moved
+    type: code
+    code: |
+      const moved = $input.all().map((i) => i.json.id);
+      return $('Make the calls').first().json.calls.filter((c) => c.route === 'change' && moved.includes(c.jobId)).map((c) => ({ json: c }));
+  - name: Email the new plan
+    type: gmail
+    params: {sendTo: "={{ $json.crewEmail }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - {name: "Delivery booked?", type: if, after: Keep what moved, when: "$json.supplierEmail !== ''"}
+  - name: Email the supplier
+    type: gmail
+    after: "Delivery booked?:true"
+    params: {sendTo: "={{ $json.supplierEmail }}", subject: "=Delivery change: {{ $json.site }}, {{ $json.date }}", emailType: text, message: "={{ $json.supplierText }}"}

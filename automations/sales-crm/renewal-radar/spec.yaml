@@ -1,0 +1,66 @@
+title: Customer renewal radar
+summary: Watches the last day on which each customer can still leave, scores the risk from usage, tickets and unpaid invoices, and starts the renewal work on time.
+effort: M
+tags: [renewals, churn, hubspot, stripe, customer-success]
+problem: >
+  Most renewal reminders count down to the contract end date. The date that decides the renewal is earlier: the last day on which the customer can give notice.
+  A reminder based only on dates also treats a healthy account and one that has stopped using the product in the same way.
+  Usage, open tickets and unpaid invoices sit in three other systems, so nobody sees the trouble until the customer has already decided.
+who: [Customer success managers, Account managers, Heads of revenue]
+bottlenecks:
+  - {before: Reminders are set by hand for the end date, after: "Each alert counts down to the notice deadline, which is worked out from the contract terms"}
+  - {before: "Somebody opens the CRM, analytics, help desk and billing for each account", after: "One line per account lists the risk signs with their numbers"}
+  - {before: Renewals are missing from the forecast until somebody remembers them, after: "A renewal deal and a dated task are created at the first alert"}
+  - {before: Leadership hears about a lost account afterwards, after: "High-risk renewals due within 60 days are put to a manager, who can assign a sponsor"}
+trigger: {type: schedule, detail: "Every day at 06:00. An account is mentioned again only when it reaches the next milestone, its risk rises to high, or it has been lapsed for another week."}
+inputs:
+  - {name: accounts, type: "array of {id, name, ownerId, endDate, noticeDays, autoRenews, value, seats, usage, tickets, unpaidSince, renewal, last}", source: "HubSpot, Postgres and Stripe", required: true, notes: "Contracts that end from 60 days ago to 270 days ahead"}
+  - {name: owners, type: "array of {id, name}", source: HubSpot owners, required: true, notes: Only active owners. Accounts of people who left go to the manager}
+  - {name: rules, type: object, source: Settings, required: true, notes: "Milestones, risk limits and the weekday of the summary"}
+  - {name: now, type: time, source: Clock, required: true}
+outputs:
+  - {name: accounts, type: array, destination: Audit, notes: "Risk points with reasons, decision date and chosen action for every account"}
+  - {name: newDeals, type: array, destination: HubSpot, notes: Renewals that have no open deal}
+  - {name: tasks, type: array, destination: HubSpot, notes: "Due in two days, or today in the last week"}
+  - {name: messages, type: array, destination: Slack, notes: "One per owner, and one for accounts without an owner"}
+  - {name: sponsor, type: "{text, accounts}", destination: Manager approval, notes: High-risk renewals inside 60 days}
+  - {name: summary, type: text or null, destination: Slack, notes: Mondays only}
+  - {name: saves, type: array, destination: Postgres, notes: Stops repeated alerts}
+steps:
+  - {name: Every morning, kind: trigger, detail: "Finds companies whose contract ends soon or ended recently.", make: Scheduler and HubSpot, zapier: Schedule and HubSpot}
+  - {name: Collect evidence, kind: fetch, detail: "Reads active users from the product database, open tickets and renewal deals from HubSpot, and open invoices from Stripe.", make: "PostgreSQL, HubSpot and Stripe", zapier: "PostgreSQL, HubSpot and Stripe"}
+  - {name: Score the risk, kind: logic, detail: Gives points for each risk sign and keeps the reason with the number behind it., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Choose what is new, kind: decision, detail: "Compares the notice deadline with the milestones and with earlier alerts. A missed day is caught up with one alert.", make: Router, zapier: Paths}
+  - {name: Start the renewal, kind: action, detail: "Creates the missing renewal deal, a task for the owner and one Slack message per owner.", make: HubSpot and Slack, zapier: HubSpot and Slack}
+  - {name: Remember and report, kind: store, detail: "Saves which milestone was announced. On Mondays the manager gets totals by risk.", make: PostgreSQL and Slack, zapier: PostgreSQL and Slack}
+  - {name: Ask for a sponsor, kind: human, detail: "Shows high-risk renewals within 60 days. Yes creates sponsor tasks, no is remembered, and silence is asked again the next day.", make: Slack, zapier: Slack}
+decision_rules:
+  - "The decision date is the end date less the notice period if the contract renews by itself, otherwise the end date. A missing notice period counts as 60 days and is pointed out."
+  - "Usage: 4 points if nobody was active in 28 days, 3 if active users fell by 30% or more against the 28 days before, 1 for a fall of 15% or more, and 1 if there is no data. Using less than half of the paid seats adds 2."
+  - "Support and billing: 2 points for an urgent open ticket, 1 for a ticket open over 14 days, 1 for an overdue invoice and 2 when it is over 30 days late."
+  - "5 points or more is high risk and 2 to 4 is medium. One sign alone never makes an account high risk."
+  - "Alerts go out at 90, 60, 30, 14 and 7 days. High-risk accounts are also announced at 180 and 120 days."
+  - A renewal deal won within 180 days before the end date stops the countdown and asks for the new end date.
+  - "After the deadline, a contract that renews by itself is reported once. One that does not has lapsed, and is reported every 7 days."
+failure_modes:
+  - {what: Contract dates in the CRM are wrong or blank, handling: "Companies without an end date are not found. Run a monthly HubSpot list of customers with a blank contract_end_date"}
+  - {what: One of the lookups fails, handling: "The run stops before any message. The next run catches up, because milestones are compared with what was announced"}
+  - {what: The run stops after the messages but before the history is saved, handling: The next run repeats those alerts and tasks. A repeated alert is better than a missing one}
+  - {what: More than 200 contracts in the window, handling: The run stops with an explanation. Shorten the window or add paging}
+  - {what: The account owner has left, handling: "The task is created without an owner and the account is posted to the manager channel"}
+idempotency: The last milestone for each company and end date is kept in Postgres. Running twice on the same day sends nothing new, except the Monday summary and an unanswered sponsor question. A new end date starts a fresh countdown.
+security: "Uses company data, counts of active users and invoice dates. No message to a customer is sent. Give HubSpot access to companies, deals, tickets, tasks and owners only, Stripe a restricted key that can read invoices, and Postgres a role that reads product_events and writes renewal_alerts."
+limits: "The points are a starting set, not a trained churn model. Compare them with the renewals you lost last year before relying on the levels. The flow does not read contract documents, see a competitor evaluation, or notice that a champion has left."
+metrics: [Share of renewals with a deal at least 60 days before the decision date, Renewal rate by risk level, Days between the first alert and first customer contact, Lapsed contracts still in use]
+setup:
+  - "Add company properties in HubSpot: contract_end_date (date), notice_days (number), auto_renews (checkbox), contract_value (number), contract_seats (number) and stripe_customer_id (text)."
+  - "Create the table: renewal_alerts(company_id text, end_date date, milestone int, level text, alerted_on date, sponsor text, primary key (company_id, end_date)). The usage query expects product_events(company_id text, user_id text, occurred_at timestamptz) with the HubSpot company ID."
+  - "In Settings, enter the Slack channels, the renewal pipeline and its first stage, and the sponsor's HubSpot owner ID."
+  - "Connect HubSpot, Stripe, Slack and Postgres. Set the n8n workflow timezone to UTC."
+  - "For the first week, send the messages to a private channel and check the notice deadlines against ten real contracts."
+sources:
+  - {title: "Rework: Renewal Timeline and Process, the 90-Day Renewal Playbook", url: "https://resources.rework.com/libraries/post-sale-management/renewal-timeline-process", note: "Milestones from 90 days down to 7, an early start at 180 days for accounts in trouble, and the usual risk signs"}
+  - {title: "n8n template: Monitor contract renewal risk with HubSpot, Asana, Slack, and Gmail", url: "https://n8n.io/workflows/16270", note: "A public flow for the same need. This one adds notice deadlines, memory between runs and billing evidence"}
+  - {title: "HubSpot: Search the CRM", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm.md", note: "BETWEEN filters, association filters, the page size of 200 and the search rate limit"}
+  - {title: "HubSpot: Associate records", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/associations/associate-records/guide.md", note: "Type 341 links a deal to a company and 192 a task to a company"}
+  - {title: "Stripe API: List all invoices", url: "https://docs.stripe.com/api/invoices/list", note: "Filters by customer and status, and the due_date field"}

@@ -1,0 +1,70 @@
+title: Lead scoring with company enrichment
+summary: Scores every open HubSpot lead on fit and on recent interest, buys company data only when it is needed, and hands a lead to sales once both scores are high.
+effort: M
+tags: [hubspot, lead-scoring, enrichment, people-data-labs]
+problem: >
+  Most lead scores add points and never take them away. A student who opened ten emails outranks a director who asked for a demo,
+  and a lead that was keen in spring still looks hot in winter. Company data is often missing, and a missing value is quietly counted as a bad one.
+  Reps stop trusting a number that nobody can explain, and go back to working from memory.
+who: [Sales development teams, Revenue operations, Marketing teams that pass leads to sales]
+bottlenecks:
+  - {before: Reps research each lead by hand to see if it is worth a call, after: "Company size, industry and country arrive on their own, and the task lists every point and its reason"}
+  - {before: Old activity keeps leads hot for months, after: Every signal loses half its value in 30 days and each lead is rescored daily}
+  - {before: The same company is looked up and paid for again and again, after: "Results are kept for 90 days, dead domains are filtered out for free, and a monthly limit caps the spend"}
+  - {before: A form flood fills the sales queue, after: More than five new handovers in one run wait for a person}
+trigger: {type: schedule, detail: "Every hour. Takes up to 50 leads that were never scored, and up to 50 whose score is more than a day old, oldest first."}
+inputs:
+  - {name: leads, type: "array of {id, email, domain, freeMail, name, company, jobTitle, country, ownerId, optedOut, bounced, previousTier and five activity dates}", source: HubSpot, required: true, notes: "Missing values are null, never zero"}
+  - {name: companies, type: "array of {domain, status, employees, industry, country}", source: Companies tab and People Data Labs, required: true, notes: "status is found, not found or no mail"}
+  - {name: history, type: "array of {contactId, outcome, loggedAt}", source: History tab, required: true, notes: "Earlier handovers, refusals and research requests"}
+  - {name: failures, type: "array of {domain, status}", source: People Data Labs, required: true, notes: "Lookups that failed, for example because the credit ran out"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Your ideal customer, the two lines, the half-life and the limits"}
+outputs:
+  - {name: updates, type: array, destination: HubSpot, notes: "Fit, interest, tier, reasons and time for every lead"}
+  - {name: counts, type: object, destination: Run history, notes: Leads per tier}
+  - {name: handoffs, type: array, destination: "HubSpot tasks, Slack and History tab", notes: "Ready leads that were not handed over in the last 30 days"}
+  - {name: hold and holdMessage, type: true or false and text, destination: Slack approval, notes: Set when too many leads become ready at once}
+  - {name: research and researchMessage, type: array and text, destination: Slack, notes: Interested leads with too little company data}
+  - {name: problemMessage, type: text or null, destination: Slack, notes: Failed lookups}
+steps:
+  - {name: Pick leads, kind: trigger, detail: "Two searches find new leads and leads with an old score. Both are small, so a large database is worked through over the day.", make: Scheduler and HubSpot CRM, zapier: Schedule by Zapier and HubSpot}
+  - {name: Check the mail server, kind: fetch, detail: "Asks Google's public DNS for each new company domain. A domain that cannot receive email is marked and never paid for.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Enrich the company, kind: fetch, detail: "Asks People Data Labs for size, industry and country, within the monthly limit. The answer is kept for 90 days, also when there was no match.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Score fit, kind: logic, detail: "Up to 35 points for size, 25 for industry, 20 for country and 20 for job title, as a percentage of what is known.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Score interest, kind: logic, detail: "Meetings, replies, forms, visits and clicks count, and each fades with time.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Write scores, kind: store, detail: Saves both scores with the tier and the reasons on the contact in one request., make: HubSpot CRM, zapier: HubSpot}
+  - {name: Stop a flood, kind: human, detail: "If more than five leads become ready at once, revenue operations decides first. A refusal is remembered.", make: Slack, zapier: Slack}
+  - {name: Hand over, kind: action, detail: "Creates a HubSpot call task for the owner, posts the reasons in Slack and logs the handover.", make: "HubSpot CRM, Slack, Google Sheets", zapier: "HubSpot, Slack, Google Sheets"}
+  - {name: Ask for research, kind: action, detail: Lists interested leads with too little company data once a month., make: Slack, zapier: Slack}
+decision_rules:
+  - "Fit is points earned divided by points possible for the facts that are known. With under 50 of 100 points known there is no fit score."
+  - "Size gives 35 points inside your range, 17 from half the minimum to twice the maximum, and 0 beyond that."
+  - "Interest adds a meeting (40), a sales email reply (35), a demo or pricing form (40, other forms 20), a visit (15) and a click (10). Each is halved every 30 days, and the sum stops at 100."
+  - Email opens are ignored, because mail programs load images without anyone reading.
+  - "Ready means fit of 70 or more and interest of 50 or more. A lead that is already ready stays ready down to 60 and 40, so it does not flicker."
+  - "Good fit without interest is nurture. Interest without fit is check. Neither is low."
+  - "A bounced address, a domain without mail or a domain on the exclusion list is excluded whatever its points."
+  - The country a person states wins over the company data. The reasons show both when they differ.
+  - The same lead is handed over at most once in 30 days.
+failure_modes:
+  - {what: Company lookup fails or the credit runs out, handling: "The lead is scored without company data, operations is told, and the lookup is tried again the next day"}
+  - {what: The monthly limit is reached, handling: Leads are scored on what is known. Interested ones appear in the research list}
+  - {what: HubSpot search lags behind, handling: "Search can miss a record that changed moments ago, so a lead may be scored one run later or twice. The history stops a second handover"}
+  - {what: The run stops after the scores are written but before the handover, handling: The lead is rescored a day later and handed over then because the history has no entry}
+  - {what: Nobody answers the flood question, handling: "The run waits in n8n. Scores are already saved, and the leads can be found in HubSpot by tier"}
+idempotency: Scores are overwritten, never added up. Handovers and research requests are checked against the History tab, so repeating a run sends nothing twice unless it stopped between a Slack message and its log entry.
+security: "Only the company domain leaves your systems, for DNS and for enrichment. Names and email addresses stay in HubSpot, Slack and your sheet. Check that your privacy notice covers scoring."
+limits: "The weights are a starting point, not a trained model. Compare the tiers with won and lost deals after a quarter and adjust. HubSpot keeps only the latest date of each activity, so ten visits count the same as one. A country must be written out or listed among the aliases. More than about 2,400 open leads cannot all be rescored in a day with these batch sizes."
+metrics: [Share of handed-over leads that sales accepts, Win rate by tier, Hours from ready to first call, Paid lookups per handed-over lead]
+setup:
+  - "In HubSpot create five contact properties: lead_fit_score and lead_interest_score (number), lead_tier (single-line text), lead_score_reasons (multi-line text) and lead_scored_at (date and time)."
+  - "Create a private app with read and write access to contacts, and connect it in n8n."
+  - "Create a Google Sheet with two tabs. Companies: domain, checkedAt, status, employees, industry, country. History: loggedAt, contactId, email, outcome."
+  - "Create a header credential named X-Api-Key with your People Data Labs key."
+  - "Describe your ideal customer in Settings. Industry names must match the People Data Labs list, in lower case."
+  - "Fill in the sheet ID, HubSpot portal ID and Slack channels. Run it once on pinned data, then on ten real leads, before you activate it."
+sources:
+  - {title: "HubSpot: build lead scores", url: "https://knowledge.hubspot.com/scoring/build-lead-scores", note: "How teams do this today, with separate fit and engagement groups, caps and score decay. Its example halves scores every three months; this flow defaults to 30 days for shorter sales cycles"}
+  - {title: "HubSpot: search the CRM", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm", note: "Filters, sorting, the limit of five searches a second and the delay before new records appear"}
+  - {title: "People Data Labs: company enrichment", url: "https://docs.peopledatalabs.com/docs/reference-company-enrichment-api", note: "Lookup by website, minimum likelihood and one charge per match"}
+  - {title: "People Data Labs: errors", url: "https://docs.peopledatalabs.com/docs/errors", note: "Status 404 means that no profile matched"}

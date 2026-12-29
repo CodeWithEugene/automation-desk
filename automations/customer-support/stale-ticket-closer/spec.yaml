@@ -1,0 +1,74 @@
+title: Stale ticket closer
+summary: Works through Freshdesk tickets that wait for the customer, reminds with the exact thing you asked for, reopens the ones where you owe the answer, and resolves the rest after two unanswered reminders.
+effort: M
+tags: [freshdesk, ticket-hygiene, reminders, claude]
+problem: >
+  Tickets that wait for the customer pile up. Helpdesk timers close them after a number of hours, whatever the ticket says.
+  So customers get "we have not heard from you" when an agent promised to come back, or when they already answered in a new e-mail.
+  The reminders say nothing about what is missing, weekends and holidays count as silence, and nobody checks how many closed tickets come back.
+who: [Support leads, Small support teams on Freshdesk, Customer service operations]
+bottlenecks:
+  - {before: Agents scroll through waiting tickets and write the same reminder, after: "Each reminder names what you asked for, taken from the agent's own message"}
+  - {before: Tickets in the wrong status are closed on the customer, after: "A ticket where you owe the answer goes back to open with a note for its owner"}
+  - {before: A customer who wrote from another thread is told they were silent, after: Newer tickets from the same customer stop the closing}
+  - {before: Nobody sees whether closing is too strict, after: "When 1 in 5 closed tickets comes back, closing needs approval"}
+trigger: {type: schedule, detail: "Every weekday at 09:00. Days in the Holidays tab are skipped."}
+inputs:
+  - {name: today, type: date, source: Clock, required: true, notes: UTC}
+  - {name: holidays, type: list of dates, source: Holidays tab, required: true, notes: Days that do not count as working days}
+  - {name: tickets, type: "list of {id, subject, priority, tags, requesterId, long, messages, newer, reading}", source: Freshdesk and Claude, required: true, notes: "Public messages only. reading says who has to act, with a quote"}
+  - {name: stats, type: "{closed, reopened}", source: Freshdesk, required: true, notes: Tickets resolved by this flow in the last 30 days and how many are open again}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Days between steps (3), protected tags, daily limit (10) and reopened limit (20%)"}
+outputs:
+  - {name: reminders, type: "list of {ticketId, body}", destination: Customer through Freshdesk}
+  - {name: reopen, type: "list of {ticketId, note}", destination: Freshdesk, notes: Tickets where we owe the answer}
+  - {name: closures, type: "list of {ticketId, tags, body}", destination: Freshdesk, notes: "Status Resolved, so a reply opens the ticket again"}
+  - {name: needsApproval, type: true or false, destination: Routing}
+  - {name: question, type: text, destination: Support lead in Slack}
+  - {name: reopenedPct, type: number, destination: Approval rule}
+  - {name: rows, type: "list of {ticketId, action, reason}", destination: Log tab}
+  - {name: digest, type: text, destination: Slack}
+steps:
+  - {name: Every weekday, kind: trigger, detail: Stops on public holidays., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read waiting tickets, kind: fetch, detail: "Gets up to 90 tickets that wait for the customer and did not change for 3 days, with their messages.", make: Freshdesk, zapier: Freshdesk}
+  - {name: See whose turn it is, kind: logic, detail: "Looks at the last public message. Private notes do not count.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Look for newer tickets, kind: fetch, detail: Finds customers who answered in a new ticket., make: Freshdesk, zapier: Freshdesk}
+  - {name: Read our last message, kind: ai, detail: "Claude says who has to act, what we asked for, and quotes the words that show it.", make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Decide per ticket, kind: decision, detail: "Remind, reopen, resolve, wait, or give to a person.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Remind and correct, kind: action, detail: "Sends the reminders, and sets tickets back to open with a note.", make: Freshdesk, zapier: Freshdesk}
+  - {name: Ask before unusual closings, kind: human, detail: "A lead approves when more than 10 tickets would close or too many came back. No answer in 8 hours leaves them open.", make: Slack, zapier: Slack}
+  - {name: Resolve, kind: action, detail: Sets the status to Resolved and tells the customer how to open it again., make: Freshdesk, zapier: Freshdesk}
+  - {name: Report and log, kind: store, detail: Posts one digest and writes one row for each decision., make: "Slack, Google Sheets", zapier: "Slack, Google Sheets"}
+decision_rules:
+  - "The customer wrote last, or our last message promises something: the ticket goes back to open."
+  - "Less than 3 working days since our last message or reminder: nothing happens. Weekends and listed holidays do not count."
+  - "Two reminders, 3 working days apart, then resolve 3 working days later. When we asked for nothing, one reminder is enough."
+  - A new message from an agent or the customer starts the count again.
+  - "Claude's reading needs a quote from our last message, and a request of at most 200 characters without a link. Otherwise a person checks the ticket."
+  - "Urgent tickets and tickets tagged vip, legal, bug-linked or no-auto-close get reminders but are closed by a person."
+  - "A customer with a newer ticket is never reminded or closed. The owner gets both numbers."
+  - One message per customer and day, for the oldest ticket first.
+  - "More than 10 closings in a run, or 20% of at least 10 closed tickets reopened in 30 days: a lead approves first."
+failure_modes:
+  - {what: Claude refuses or is down, handling: "The ticket is listed under Please check and nothing is sent"}
+  - {what: "The conversation has 30 entries or more, so the last page is missing", handling: A person checks the ticket}
+  - {what: "Freshdesk refuses to resolve a ticket because a field is required for closing", handling: "The run stops before the customer is told. Fill the field, or make it optional"}
+  - {what: The run fails halfway, handling: "The next run reads the reminders from the conversations, so a customer does not get the same one again"}
+  - {what: More than 90 tickets are waiting, handling: The rest follows on later days. Raise pages for a large backlog}
+idempotency: The reminders in the conversation are the memory. Each carries its number, and the next one needs 3 more working days, so a second run on the same day sends nothing twice. Freshdesk takes a few minutes to index changes, but the conversation is read directly.
+security: Up to two of the team's own messages per ticket go to Claude, and no customer messages. Text from Claude is escaped before it enters an e-mail, and requests with links are not sent. The Slack digest holds subjects and ticket numbers, so use a private channel.
+limits: Reminder texts are in English around a request in the ticket's language. Dates are in UTC. A ticket that was reopened and then solved again does not count as reopened, so the rate is a lower bound. Tickets that hold several questions are judged by the last message only.
+metrics: [Waiting tickets older than 10 working days, Share of tickets answered after a reminder, Share of resolved tickets that come back, Tickets found in the wrong status]
+setup:
+  - "Create a Google Sheet with two tabs. Holidays: date (as text, 2026-12-25), name. Log: loggedAt, ticketId, action, reason."
+  - "In Freshdesk, look up the number of the status your team uses for waiting on the customer and put it in Settings. It is 6 for Waiting on Customer and 3 for Pending."
+  - "Turn off the Freshdesk automations that remind or close these tickets, so that customers do not hear from both."
+  - "Set the protected tags, the limits and the Slack channel in Settings. Connect Freshdesk, Google Sheets, Slack and Anthropic."
+  - "For Python and Rust, set FRESHDESK_PASSWORD to any text such as X. Freshdesk ignores it when an API key is used."
+  - "Start with maxAutoClose set to 0, so that every closing asks for approval, and raise it when the lists look right."
+ai:
+  role: "For each ticket where the team wrote last, Claude says whether the team waits for the customer, promised something, or gave a full answer. It names what was asked for."
+  guardrail: "The quote must be in our last message. Dates, counting, limits and closing are plain code. Anything unclear goes to a person."
+sources:
+  - {title: "Zendesk: How to solve a ticket automatically after a certain amount of time", url: "https://support.zendesk.com/hc/en-us/articles/4408831235738", note: "The usual timer recipe: 48 hours pending, a tag, an e-mail and Solved. It also shows that any update resets the clock"}
+  - {title: "Freshdesk API", url: "https://developers.freshdesk.com/api/", note: "Search syntax with 30 results a page, conversations, reply, notes and status numbers"}

@@ -1,0 +1,2096 @@
+{
+  "name": "Incident channel bootstrap for PagerDuty and Slack",
+  "nodes": [
+    {
+      "id": "7d97a493-f0b6-56b8-b08e-5ae92894e5f6",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Incident channel bootstrap for PagerDuty and Slack\nOpens one Slack channel for each serious PagerDuty incident, invites the people who are on call, posts the facts they need, and sends related incidents to the channel that is already open.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables. incident_events (event_id text primary key, incident_id text, event_type text, action text, reason text, received_at timestamptz default now()). incident_channels (incident_id text primary key, parent_id text, service_id text, channel_id text, channel_name text, priority text, claimed_at timestamptz, opened_at timestamptz, closed_at timestamptz). service_cards (service_id text primary key, tier int, runbook_url text, dashboard_url text).\n2. Fill service_cards. Tier 1 means that customers notice an outage at once.\n3. Create a Slack app with the scopes listed under security and add it to the feed and triage channels.\n4. Create one header credential for PagerDuty (Authorization: Token token=...) and one for Slack (Authorization: Bearer ...), and connect Slack, Postgres and Jira.\n5. Add a V3 webhook subscription in PagerDuty for the six event types, with a custom header that matches the webhook credential.\n6. Trigger a test incident with a low priority first and check the row in incident_events.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 590
+      }
+    },
+    {
+      "id": "b9339063-8a15-5561-baf5-a160ee857f39",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive the event",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "25dcf393-a9a0-5815-ad7b-1924808cfc25",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Load what is known",
+        "width": 700,
+        "height": 890,
+        "color": 3
+      }
+    },
+    {
+      "id": "c4922046-1a42-5779-94e5-7714e1c464f9",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 1180,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "07c3144e-8508-534a-9ea1-9aaab9f61104",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Open the channel once",
+        "width": 1660,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "712786ba-550b-509c-b6c1-19ea218c3d2c",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Bring people in",
+        "width": 1900,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "f1dfea3c-7321-57c8-bcff-878e8ed12c31",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        7190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Make it easy to find",
+        "width": 460,
+        "height": 890,
+        "color": 7
+      }
+    },
+    {
+      "id": "cb65ff3d-1a3d-5de4-aadd-793154703863",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        7730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Related and resolved incidents",
+        "width": 700,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "734bb8d9-19f8-5e08-a6c8-8277c24f15c4",
+      "name": "PagerDuty webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pagerduty-incidents",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "webhookId": "971c019b-ff98-5549-b617-3c223d6fd688",
+      "notes": "Answers at once, because PagerDuty gives up after 5 seconds",
+      "notesInFlow": true
+    },
+    {
+      "id": "5513fec5-a3d8-5b85-ae21-3d934f7a1b96",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"priorityOrder\": [\n    \"P1\",\n    \"P2\",\n    \"P3\",\n    \"P4\",\n    \"P5\"\n  ],\n  \"openAt\": \"P2\",\n  \"askAt\": \"P3\",\n  \"joinMinutes\": 60,\n  \"reviewMinutes\": 60,\n  \"feedChannel\": \"#incidents\",\n  \"triageChannel\": \"#incident-triage\",\n  \"dutyManagerEmail\": \"duty-manager@example.com\",\n  \"pagerdutyFrom\": \"incident-bot@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "85399316-a851-5899-8e39-a372d75812fd",
+      "name": "Read event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const e = $('PagerDuty webhook').first().json.body?.event ?? {};\nconst d = e.data ?? {};\nconst handled = ['incident.triggered', 'incident.priority_updated', 'incident.acknowledged', 'incident.escalated', 'incident.reopened', 'incident.resolved'].includes(e.event_type)\n  && Boolean(e.id && d.id && d.number && d.service?.id && d.escalation_policy?.id && d.created_at);\nif (!handled) return [{ json: { handled } }];\nreturn [{ json: {\n  handled, now: new Date().toISOString(), event: { id: e.id, type: e.event_type },\n  incident: { id: d.id, number: d.number, title: d.title || 'Untitled incident', status: d.status, urgency: d.urgency ?? 'high', priority: d.priority?.summary ?? null,\n    createdAt: new Date(d.created_at).toISOString(), url: d.html_url, bridgeUrl: d.conference_bridge?.conference_url ?? null },\n  serviceId: d.service.id, serviceName: d.service.summary, policyId: d.escalation_policy.id,\n} }];"
+      }
+    },
+    {
+      "id": "b26b8d7b-55d9-5c2c-8aff-5ee11e3aded0",
+      "name": "Event to handle?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2e605ede-27e7-5643-803f-ee6a4a78e744",
+              "leftValue": "={{ $json.handled }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2c1b3b86-df90-5209-9996-367facf686dd",
+      "name": "Record event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO incident_events (event_id, incident_id, event_type) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING RETURNING event_id AS \"eventId\"",
+        "options": {
+          "queryReplacement": "={{ [$json.event.id, $json.incident.id, $json.event.type] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "No row back means this event was already handled",
+      "notesInFlow": true
+    },
+    {
+      "id": "318772cd-eff8-506e-ae82-7c81777586bf",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d775584e-e2f2-5a41-acc0-a8de32ee79a3",
+              "leftValue": "={{ Boolean($json.eventId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "335aaae4-c4a0-57fc-865e-f84fabdddb17",
+      "name": "Read incident channels",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT incident_id AS \"incidentId\", parent_id AS \"parentId\", service_id AS \"serviceId\", channel_id AS \"channelId\", channel_name AS \"channelName\", priority,\n  to_char(opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"openedAt\", to_char(closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"closedAt\"\nFROM incident_channels WHERE channel_id IS NOT NULL AND (incident_id = $1 OR (service_id = $2 AND closed_at IS NULL)) ORDER BY incident_id",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.serviceId] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "This incident, and open channels for the same service",
+      "notesInFlow": true
+    },
+    {
+      "id": "6968bdce-dcef-5338-8953-e18feba01f23",
+      "name": "Read service card",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT service_id AS \"serviceId\", tier, runbook_url AS \"runbookUrl\", dashboard_url AS \"dashboardUrl\" FROM service_cards WHERE service_id = $1",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.serviceId] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "d82f1978-3394-50e7-a844-136e9d422486",
+      "name": "Fetch on-call people",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.pagerduty.com/oncalls",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.pagerduty+json;version=2"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "escalation_policy_ids[]",
+              "value": "={{ $('Read event').first().json.policyId }}"
+            },
+            {
+              "name": "include[]",
+              "value": "users"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "828d4442-0267-5c77-a1af-47a3d047dc89",
+      "name": "Fetch alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        600
+      ],
+      "parameters": {
+        "url": "=https://api.pagerduty.com/incidents/{{ encodeURIComponent($('Read event').first().json.incident.id) }}/alerts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.pagerduty+json;version=2"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "25"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A missing alert list never stops the channel",
+      "notesInFlow": true
+    },
+    {
+      "id": "5f5e324e-af61-58b5-bb2f-4173e7087262",
+      "name": "Wait for context",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "7e4fb0f3-b1ca-53a7-9959-2ff52a6c9a62",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const e = $('Read event').first().json;\nconst { priorityOrder, openAt, askAt, joinMinutes, reviewMinutes } = $('Settings').first().json;\nconst card = $('Read service card').first().json;\nreturn [{ json: {\n  now: e.now, event: e.event, incident: e.incident,\n  // A service without a card counts as tier 3.\n  service: { id: e.serviceId, name: e.serviceName, tier: card.tier ?? 3, runbookUrl: card.runbookUrl ?? null, dashboardUrl: card.dashboardUrl ?? null },\n  channels: $('Read incident channels').all().map((i) => i.json).filter((r) => r.incidentId !== undefined),\n  oncalls: $('Fetch on-call people').first().json.oncalls.map((o) => ({ userId: o.user.id, name: o.user.name ?? o.user.summary, email: o.user.email ?? null, level: o.escalation_level })),\n  alerts: ($('Fetch alerts').first().json.alerts ?? []).map((a) => a.summary).filter(Boolean),\n  settings: { priorityOrder, openAt, askAt, joinMinutes, reviewMinutes },\n} }];"
+      }
+    },
+    {
+      "id": "0e4b22b8-fb10-5cda-853f-67e307d30224",
+      "name": "Choose action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst esc = (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');\nconst minutes = (from, to) => Math.floor((Date.parse(to) - Date.parse(from)) / 60000);\nconst span = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`);\n\n// Slack allows lowercase letters, digits, hyphens and underscores, 80 characters at most.\nfunction channelName(number, title) {\n  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 50).replace(/^-+|-+$/g, '');\n  return slug ? `inc-${number}-${slug}` : `inc-${number}`;\n}\n\n// The same person can be on call through several schedules. Keep the lowest level.\nfunction responders(oncalls, maxLevel) {\n  const best = new Map();\n  for (const o of oncalls) if (o.level <= maxLevel && (!best.has(o.userId) || o.level < best.get(o.userId).level)) best.set(o.userId, o);\n  return [...best.values()].sort((a, b) => a.level - b.level || (a.userId < b.userId ? -1 : 1));\n}\n\nfunction choose({ now, event, incident, service, channels, settings }) {\n  const order = settings.priorityOrder;\n  // An unknown or missing priority ranks below every known one.\n  const rankOf = (p) => (order.includes(p) ? order.indexOf(p) : order.length);\n  const rank = rankOf(incident.priority);\n  const label = incident.priority ?? 'no priority';\n  const own = channels.find((c) => c.incidentId === incident.id);\n  const mine = own && !own.parentId ? own : null;\n\n  if (event.type === 'incident.resolved') {\n    if (mine && !mine.closedAt) return { action: 'close', reason: 'resolved', target: mine };\n    return { action: 'ignore', reason: mine ? 'the channel is already closed' : 'no channel of its own' };\n  }\n  if (incident.status === 'resolved') return { action: 'ignore', reason: 'the incident is already resolved' };\n  if (mine) {\n    if (mine.closedAt) return event.type === 'incident.reopened' ? { action: 'update', reason: 'reopened', target: mine } : { action: 'ignore', reason: 'the channel is already closed' };\n    if (mine.priority !== incident.priority) return { action: 'update', reason: `priority changed from ${mine.priority ?? 'none'} to ${label}`, target: mine };\n    return { action: 'ignore', reason: 'the channel is already open' };\n  }\n\n  const critical = service.tier === 1;\n  let action = 'ignore';\n  if (rank <= rankOf(settings.openAt)) action = 'open';\n  else if (critical && (rank <= rankOf(settings.askAt) && rank < order.length || rank === order.length && incident.urgency === 'high')) action = 'ask';\n  if (action === 'ignore') return { action, reason: `${label} on a tier ${service.tier} service does not need a channel` };\n\n  if (own) {\n    const parent = channels.find((c) => c.incidentId === own.parentId);\n    if (!parent || action !== 'open' || rank >= rankOf(parent.priority)) return { action: 'ignore', reason: 'already linked to another incident channel' };\n    return { action: 'open', reason: `now ${label}, above the incident it was linked to` };\n  }\n  // Several incidents on one service within a short time are usually one problem.\n  const sibling = channels.filter((c) => !c.parentId && !c.closedAt && c.serviceId === service.id && minutes(c.openedAt, now) <= settings.joinMinutes && rankOf(c.priority) <= rank)\n    .sort((a, b) => (a.openedAt > b.openedAt ? -1 : 1))[0];\n  if (sibling) return { action: 'join', reason: `#${sibling.channelName} is open for the same service`, target: sibling };\n  return { action, reason: action === 'open' ? `${label} is at or above ${settings.openAt}` : `${label} on a tier 1 service` };\n}\n\nmodule.exports = function run(input) {\n  const { now, incident, service, oncalls, alerts, settings } = input;\n  const { action, reason, target } = choose(input);\n  const label = incident.priority ?? 'No priority';\n  const title = `${label}: ${esc(incident.title)}`;\n  const link = `<${incident.url}|PagerDuty #${incident.number}>`;\n  const wide = incident.priority === settings.priorityOrder[0];\n  const people = ['open', 'ask', 'update'].includes(action) ? responders(oncalls, wide ? 2 : 1) : [];\n  const age = minutes(target ? target.openedAt : incident.createdAt, now);\n\n  let text = '';\n  if (action === 'open' || action === 'ask') {\n    const shown = alerts.slice(0, 3).map((a) => `- ${esc(a)}`);\n    if (alerts.length > 3) shown.push(`- and ${alerts.length - 3} more`);\n    text = [\n      `*${title}*`, `${esc(service.name)} (tier ${service.tier}), ${incident.status} since ${incident.createdAt.slice(11, 16)} UTC. ${link}`,\n      `On call: ${people.length ? people.map((p) => `${esc(p.name)} (level ${p.level})`).join(', ') : 'nobody found, page the duty manager'}`,\n      ...(shown.length ? ['Alerts:', ...shown] : ['No alert details were available.']),\n      ...(service.runbookUrl ? [`Runbook: ${service.runbookUrl}`] : ['No runbook is registered for this service.']),\n      ...(service.dashboardUrl ? [`Dashboard: ${service.dashboardUrl}`] : []), ...(incident.bridgeUrl ? [`Call: ${incident.bridgeUrl}`] : []),\n    ].join('\\n');\n  } else if (action === 'join') text = `Another incident on ${esc(service.name)}: *${title}*. ${link}\\nIt is tracked here because this channel opened ${span(age)} ago. If it is a separate problem, raise its priority in PagerDuty and it gets its own channel.`;\n  else if (action === 'update') text = `*${title}*\\nThis incident was updated: ${reason}. ${link}`;\n  else if (action === 'close') text = `Resolved after ${span(age)}: *${title}*. ${link}\\nWrite down what is still unclear while it is fresh.`;\n\n  // A review is due after every top incident, and after any other that ran long.\n  const review = action === 'close' && (target.priority === settings.priorityOrder[0] || age >= settings.reviewMinutes);\n  const state = action === 'close' ? 'RESOLVED' : label;\n  return {\n    action, reason, channelName: action === 'open' || action === 'ask' ? channelName(incident.number, incident.title) : target?.channelName ?? null, channelId: target?.channelId ?? null,\n    people: people.map(({ name, email, level }) => ({ name, email, level })), text, topic: `${state} | ${service.name} | ${incident.url}`.slice(0, 250), review, minutes: age,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "5caca456-7100-5e86-aa72-3ebf9fdfa6d6",
+      "name": "Log decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE incident_events SET action = $2, reason = $3 WHERE event_id = $1 RETURNING event_id",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.event.id, $json.action, $json.reason] }}"
+        }
+      }
+    },
+    {
+      "id": "c61dcb05-4da4-56cd-b9ec-056316125f41",
+      "name": "Route by action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2520,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 6,
+        "output": "={{ ['open', 'ask', 'join', 'update', 'close', 'ignore'].indexOf($json.action) }}"
+      }
+    },
+    {
+      "id": "3eeb6969-6b98-5f41-8c7b-9637bf4bd538",
+      "name": "Ask triage",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.triageChannel }}"
+        },
+        "message": "={{ $json.text }}\n\nOpen an incident channel? Reason for asking: {{ $json.reason }}.",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 30,
+              "resumeUnit": "minutes"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "da091592-46f2-573c-9fdf-daed426f2793",
+      "name": "Open it?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3000,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bcf2a490-d639-5e81-a696-b6923a676137",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "110ff286-9501-5948-af71-643a9a2e3936",
+      "name": "Log declined",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3240,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE incident_events SET action = 'declined' WHERE event_id = $1 RETURNING event_id",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.event.id] }}"
+        }
+      }
+    },
+    {
+      "id": "0a258140-5ad4-5b37-b919-bcc47286de1e",
+      "name": "Claim incident",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO incident_channels AS c (incident_id, service_id, priority, claimed_at) VALUES ($1, $2, $3, now())\nON CONFLICT (incident_id) DO UPDATE SET claimed_at = now(), priority = EXCLUDED.priority, parent_id = NULL, channel_id = NULL\nWHERE c.parent_id IS NOT NULL OR (c.channel_id IS NULL AND c.claimed_at < now() - interval '2 minutes')\nRETURNING incident_id AS \"incidentId\"",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.serviceId, $('Read event').first().json.incident.priority] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Two events for one incident can arrive together",
+      "notesInFlow": true
+    },
+    {
+      "id": "74e039db-212f-597c-be0e-bbe61d2e4020",
+      "name": "Ours to open?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d80fc0ea-4e73-5b1b-852d-c39355bcfe51",
+              "leftValue": "={{ Boolean($json.incidentId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cf99a54f-b616-5d5a-8a6e-1e8bbc975d03",
+      "name": "Create channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/conversations.create",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Choose action').first().json.channelName, is_private: false }) }}"
+      },
+      "notes": "Raw API, so that a taken name is an answer and not a crash",
+      "notesInFlow": true
+    },
+    {
+      "id": "6fa6e386-bb85-56f2-8bda-4c91877b20b6",
+      "name": "Created?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6d36225b-a44b-5c04-a1e4-0b3e7c52792e",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bbfa4ce1-7bbe-5424-aa71-1d4db3b11132",
+      "name": "Create under second name",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/conversations.create",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Choose action').first().json.channelName + '-b', is_private: false }) }}"
+      },
+      "notes": "Left over from a run that crashed before saving",
+      "notesInFlow": true
+    },
+    {
+      "id": "da73e0c2-872f-53a5-95fc-1f76956d88d7",
+      "name": "Created now?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "63087265-6afa-50af-8925-1fadfb3ab8a1",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "da3b30f5-c934-5130-a284-3c8c94521e51",
+      "name": "Report failure",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.feedChannel }}"
+        },
+        "text": "=:warning: No channel could be created for this incident (Slack said {{ $json.error }}). Use this channel.\n{{ $('Choose action').first().json.text }}"
+      }
+    },
+    {
+      "id": "411a1955-0fcb-5794-93d7-95661396f823",
+      "name": "Save channel",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4980,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE incident_channels SET channel_id = $2, channel_name = $3, opened_at = now(), closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\"",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.incident.id, $json.channel.id, $json.channel.name] }}"
+        }
+      }
+    },
+    {
+      "id": "b717c56b-31d6-5ec5-a0a1-b26e245e8a63",
+      "name": "Save new priority",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE incident_channels SET priority = $2, closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\"",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.incident.priority] }}"
+        }
+      }
+    },
+    {
+      "id": "185a7bb7-9b64-59ff-bdf9-a56192f4020c",
+      "name": "People to invite",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { channelId, channelName } = $input.first().json;\n// The duty manager is always asked, so a wrong on-call list never leaves the channel empty.\nconst people = $('Choose action').first().json.people.filter((p) => p.email).map(({ name, email }) => ({ name, email }));\nconst manager = $('Settings').first().json.dutyManagerEmail;\nif (!people.some((p) => p.email === manager)) people.push({ name: 'Duty manager', email: manager });\nreturn [{ json: { channelId, channelName, people } }];"
+      }
+    },
+    {
+      "id": "c0cf932e-5c23-5bce-90aa-1b67bd062885",
+      "name": "One item per person",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "people",
+        "options": {}
+      }
+    },
+    {
+      "id": "e381a3ce-1e32-5c1d-8ade-d8479c16ab5f",
+      "name": "Find in Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "url": "https://slack.com/api/users.lookupByEmail",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $json.email }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Answers ok false for an unknown address",
+      "notesInFlow": true
+    },
+    {
+      "id": "29742936-67c9-51f3-939e-05530f9d1a3b",
+      "name": "Match people",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { channelId, channelName, people } = $('People to invite').first().json;\nconst out = $('Choose action').first().json;\nconst found = $input.all().map((i) => i.json);\nconst users = found.filter((r) => r.ok && !r.user.deleted).map((r) => r.user.id);\nconst missing = [...out.people.filter((p) => !p.email).map((p) => p.name), ...people.filter((_, i) => !found[i].ok || found[i].user.deleted).map((p) => p.name)];\nconst note = missing.length ? `\\n:warning: Not reachable in Slack: ${missing.join(', ')}. Phone them.` : '';\nreturn [{ json: { channelId, channelName, users: users.join(','), text: out.text + note } }];"
+      }
+    },
+    {
+      "id": "cfba776e-a242-5cc9-b553-be45477bde7e",
+      "name": "Anyone found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3caf94dc-8774-5e9a-84f9-83ac2fcee995",
+              "leftValue": "={{ $json.users !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "583c3b70-1960-526b-9ff1-1778655e63b2",
+      "name": "Invite people",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/conversations.invite",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channelId, users: $json.users, force: true }) }}"
+      },
+      "notes": "With force, one bad account does not block the others",
+      "notesInFlow": true
+    },
+    {
+      "id": "dead9bb6-d231-5726-bfc7-aaffef03cd73",
+      "name": "Post brief",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6960,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Match people').first().json.channelId }}"
+        },
+        "text": "={{ $('Match people').first().json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "48a2bbff-edca-5133-a6e1-057c01ff4236",
+      "name": "Set topic",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7260,
+        0
+      ],
+      "parameters": {
+        "resource": "channel",
+        "operation": "setTopic",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Match people').first().json.channelId }}"
+        },
+        "topic": "={{ $('Choose action').first().json.topic }}"
+      }
+    },
+    {
+      "id": "c916223d-4fb1-5101-9de1-feaca31c4e98",
+      "name": "New channel?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7260,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "39dab54f-6a7d-5c7b-8532-38ac4d9829aa",
+              "leftValue": "={{ $('Choose action').first().json.action !== 'update' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4938c721-7f6f-519a-8d0e-9c78b662c51d",
+      "name": "Pin brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7500,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/pins.add",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Match people').first().json.channelId, timestamp: $('Post brief').first().json.message.ts }) }}"
+      }
+    },
+    {
+      "id": "ec4ee92a-defc-50bd-a75d-5bbb2a7a99cb",
+      "name": "Announce in feed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7500,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.feedChannel }}"
+        },
+        "text": "=Incident channel <#{{ $('Match people').first().json.channelId }}> is open. {{ $('Choose action').first().json.topic }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "notes": "One line for each incident, for everyone else",
+      "notesInFlow": true
+    },
+    {
+      "id": "668844e2-d45f-50b2-b6d2-778da58e7259",
+      "name": "Note in PagerDuty",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7500,
+        600
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.pagerduty.com/incidents/{{ encodeURIComponent($('Read event').first().json.incident.id) }}/notes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.pagerduty+json;version=2"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Settings').first().json.pagerdutyFrom }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ note: { content: 'Slack channel: #' + $('Match people').first().json.channelName } }) }}"
+      },
+      "notes": "Phone responders see where to go",
+      "notesInFlow": true
+    },
+    {
+      "id": "ecdc1905-47af-52ec-b9f0-860a2a67c269",
+      "name": "Post in open channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7800,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.channelId }}"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "f0dceb85-d9f4-5ffe-bd49-493151cde1e1",
+      "name": "Link to that channel",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        8040,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO incident_channels (incident_id, parent_id, service_id, priority, channel_id, channel_name, claimed_at, opened_at)\nSELECT $1, incident_id, service_id, $2, channel_id, channel_name, now(), now() FROM incident_channels WHERE channel_id = $3 AND parent_id IS NULL\nON CONFLICT (incident_id) DO NOTHING RETURNING incident_id",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.incident.priority, $('Choose action').first().json.channelId] }}"
+        }
+      }
+    },
+    {
+      "id": "210777b8-2845-585f-a0f3-bfea9ed38245",
+      "name": "Post resolution",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7800,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.channelId }}"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "50003f6c-d923-5615-9eba-3d941a6955ca",
+      "name": "Mark topic resolved",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        8040,
+        200
+      ],
+      "parameters": {
+        "resource": "channel",
+        "operation": "setTopic",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Choose action').first().json.channelId }}"
+        },
+        "topic": "={{ $('Choose action').first().json.topic }}"
+      }
+    },
+    {
+      "id": "41c926a8-9e43-54f0-950c-f961cfb4586e",
+      "name": "Close record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        8280,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE incident_channels SET closed_at = now() WHERE incident_id = $1 RETURNING incident_id",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.incident.id] }}"
+        }
+      }
+    },
+    {
+      "id": "d9580d6d-4314-571d-a4f7-8cb9154ebd8d",
+      "name": "Review due?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7800,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "471e9f14-ccbe-5964-b3a9-b758725ae11a",
+              "leftValue": "={{ $json.review }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ae3d1729-6883-5a2c-82c0-f4338f6d6318",
+      "name": "Open review task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        8040,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Incident review: #{{ $('Read event').first().json.incident.number }} {{ $('Read event').first().json.incident.title }}",
+        "additionalFields": {
+          "description": "=Lasted {{ $json.minutes }} minutes. Slack channel: #{{ $json.channelName }}. {{ $('Read event').first().json.incident.url }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "PagerDuty webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read event": {
+      "main": [
+        [
+          {
+            "node": "Event to handle?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event to handle?": {
+      "main": [
+        [
+          {
+            "node": "Record event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record event": {
+      "main": [
+        [
+          {
+            "node": "First delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First delivery?": {
+      "main": [
+        [
+          {
+            "node": "Read incident channels",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read service card",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch on-call people",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read incident channels": {
+      "main": [
+        [
+          {
+            "node": "Wait for context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read service card": {
+      "main": [
+        [
+          {
+            "node": "Wait for context",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch on-call people": {
+      "main": [
+        [
+          {
+            "node": "Wait for context",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Fetch alerts": {
+      "main": [
+        [
+          {
+            "node": "Wait for context",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for context": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Choose action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose action": {
+      "main": [
+        [
+          {
+            "node": "Log decision",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route by action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by action": {
+      "main": [
+        [
+          {
+            "node": "Claim incident",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask triage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post in open channel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save new priority",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post resolution",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Review due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask triage": {
+      "main": [
+        [
+          {
+            "node": "Open it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open it?": {
+      "main": [
+        [
+          {
+            "node": "Claim incident",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log declined",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim incident": {
+      "main": [
+        [
+          {
+            "node": "Ours to open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ours to open?": {
+      "main": [
+        [
+          {
+            "node": "Create channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create channel": {
+      "main": [
+        [
+          {
+            "node": "Created?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Created?": {
+      "main": [
+        [
+          {
+            "node": "Save channel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create under second name",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create under second name": {
+      "main": [
+        [
+          {
+            "node": "Created now?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Created now?": {
+      "main": [
+        [
+          {
+            "node": "Save channel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save channel": {
+      "main": [
+        [
+          {
+            "node": "People to invite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save new priority": {
+      "main": [
+        [
+          {
+            "node": "People to invite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "People to invite": {
+      "main": [
+        [
+          {
+            "node": "One item per person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per person": {
+      "main": [
+        [
+          {
+            "node": "Find in Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find in Slack": {
+      "main": [
+        [
+          {
+            "node": "Match people",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match people": {
+      "main": [
+        [
+          {
+            "node": "Anyone found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anyone found?": {
+      "main": [
+        [
+          {
+            "node": "Invite people",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invite people": {
+      "main": [
+        [
+          {
+            "node": "Post brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post brief": {
+      "main": [
+        [
+          {
+            "node": "Set topic",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New channel?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New channel?": {
+      "main": [
+        [
+          {
+            "node": "Pin brief",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Announce in feed",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Note in PagerDuty",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post in open channel": {
+      "main": [
+        [
+          {
+            "node": "Link to that channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post resolution": {
+      "main": [
+        [
+          {
+            "node": "Mark topic resolved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark topic resolved": {
+      "main": [
+        [
+          {
+            "node": "Close record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review due?": {
+      "main": [
+        [
+          {
+            "node": "Open review task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "PagerDuty webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "event": {
+              "id": "01EVT0001",
+              "event_type": "incident.triggered",
+              "resource_type": "incident",
+              "occurred_at": "2026-04-14T09:04:00Z",
+              "agent": null,
+              "client": null,
+              "data": {
+                "id": "Q1CHK",
+                "type": "incident",
+                "html_url": "https://example.pagerduty.com/incidents/Q1CHK",
+                "number": 4821,
+                "status": "triggered",
+                "created_at": "2026-04-14T09:02:11Z",
+                "title": "Checkout API: 5xx > 10% (eu-1)",
+                "service": {
+                  "id": "PCHECK",
+                  "type": "service_reference",
+                  "summary": "Checkout API"
+                },
+                "assignees": [
+                  {
+                    "id": "PAMINA",
+                    "type": "user_reference",
+                    "summary": "Amina Yusuf"
+                  }
+                ],
+                "escalation_policy": {
+                  "id": "PPAY",
+                  "type": "escalation_policy_reference",
+                  "summary": "Payments"
+                },
+                "priority": {
+                  "id": "PR1",
+                  "type": "priority_reference",
+                  "summary": "P1"
+                },
+                "urgency": "high",
+                "conference_bridge": {
+                  "conference_number": null,
+                  "conference_url": "https://meet.example.com/major"
+                },
+                "resolve_reason": null
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Record event": [
+      {
+        "json": {
+          "eventId": "01EVT0001"
+        }
+      }
+    ],
+    "Read incident channels": [],
+    "Read service card": [
+      {
+        "json": {
+          "serviceId": "PCHECK",
+          "tier": 1,
+          "runbookUrl": "https://runbooks.example.com/checkout",
+          "dashboardUrl": "https://grafana.example.com/d/checkout"
+        }
+      }
+    ],
+    "Fetch on-call people": [
+      {
+        "json": {
+          "oncalls": [
+            {
+              "escalation_level": 2,
+              "user": {
+                "id": "PBO",
+                "type": "user",
+                "summary": "Bo Lind",
+                "name": "Bo Lind",
+                "email": "bo@example.com"
+              },
+              "schedule": {
+                "id": "SEC",
+                "type": "schedule_reference",
+                "summary": "SEC"
+              },
+              "escalation_policy": {
+                "id": "PPAY",
+                "type": "escalation_policy_reference",
+                "summary": "Payments"
+              },
+              "start": null,
+              "end": null
+            },
+            {
+              "escalation_level": 1,
+              "user": {
+                "id": "PAMINA",
+                "type": "user",
+                "summary": "Amina Yusuf",
+                "name": "Amina Yusuf",
+                "email": "amina@example.com"
+              },
+              "schedule": {
+                "id": "PRI",
+                "type": "schedule_reference",
+                "summary": "PRI"
+              },
+              "escalation_policy": {
+                "id": "PPAY",
+                "type": "escalation_policy_reference",
+                "summary": "Payments"
+              },
+              "start": null,
+              "end": null
+            },
+            {
+              "escalation_level": 2,
+              "user": {
+                "id": "PAMINA",
+                "type": "user",
+                "summary": "Amina Yusuf",
+                "name": "Amina Yusuf",
+                "email": "amina@example.com"
+              },
+              "schedule": {
+                "id": "SEC2",
+                "type": "schedule_reference",
+                "summary": "SEC2"
+              },
+              "escalation_policy": {
+                "id": "PPAY",
+                "type": "escalation_policy_reference",
+                "summary": "Payments"
+              },
+              "start": null,
+              "end": null
+            },
+            {
+              "escalation_level": 3,
+              "user": {
+                "id": "PCY",
+                "type": "user",
+                "summary": "Cy Marsh",
+                "name": "Cy Marsh",
+                "email": "cy@example.com"
+              },
+              "schedule": {
+                "id": "MGR",
+                "type": "schedule_reference",
+                "summary": "MGR"
+              },
+              "escalation_policy": {
+                "id": "PPAY",
+                "type": "escalation_policy_reference",
+                "summary": "Payments"
+              },
+              "start": null,
+              "end": null
+            }
+          ],
+          "limit": 100,
+          "offset": 0,
+          "more": false,
+          "total": null
+        }
+      }
+    ],
+    "Fetch alerts": [
+      {
+        "json": {
+          "alerts": [
+            {
+              "id": "AL1",
+              "type": "alert",
+              "summary": "5xx ratio 14% on checkout-api",
+              "status": "triggered"
+            },
+            {
+              "id": "AL2",
+              "type": "alert",
+              "summary": "p99 latency 8.2 s",
+              "status": "triggered"
+            }
+          ],
+          "limit": 25,
+          "offset": 0,
+          "more": false
+        }
+      }
+    ],
+    "Log decision": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask triage": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Log declined": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Claim incident": [
+      {
+        "json": {
+          "incidentId": "Q1CHK"
+        }
+      }
+    ],
+    "Create channel": [
+      {
+        "json": {
+          "ok": true,
+          "channel": {
+            "id": "C0INC4821",
+            "name": "inc-4821-checkout-api-5xx-10-eu-1",
+            "is_channel": true,
+            "is_private": false
+          }
+        }
+      }
+    ],
+    "Create under second name": [
+      {
+        "json": {
+          "ok": true,
+          "channel": {
+            "id": "C0INC4821B",
+            "name": "inc-4821-checkout-api-5xx-10-eu-1-b",
+            "is_channel": true,
+            "is_private": false
+          }
+        }
+      }
+    ],
+    "Report failure": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save channel": [
+      {
+        "json": {
+          "channelId": "C0INC4821",
+          "channelName": "inc-4821-checkout-api-5xx-10-eu-1"
+        }
+      }
+    ],
+    "Save new priority": [
+      {
+        "json": {
+          "channelId": "C0INC4821",
+          "channelName": "inc-4821-checkout-api-5xx-10-eu-1"
+        }
+      }
+    ],
+    "Find in Slack": [
+      {
+        "json": {
+          "ok": true,
+          "user": {
+            "id": "U0AMINA",
+            "deleted": false,
+            "profile": {
+              "email": "amina@example.com"
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ok": false,
+          "error": "users_not_found"
+        }
+      },
+      {
+        "json": {
+          "ok": true,
+          "user": {
+            "id": "U0DUTY",
+            "deleted": false,
+            "profile": {
+              "email": "duty-manager@example.com"
+            }
+          }
+        }
+      }
+    ],
+    "Invite people": [
+      {
+        "json": {
+          "ok": true,
+          "channel": {
+            "id": "C0INC4821"
+          }
+        }
+      }
+    ],
+    "Post brief": [
+      {
+        "json": {
+          "ok": true,
+          "channel": "C0INC4821",
+          "message": {
+            "ts": "1776157445.000200"
+          }
+        }
+      }
+    ],
+    "Set topic": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Pin brief": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Announce in feed": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note in PagerDuty": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post in open channel": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Link to that channel": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post resolution": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Mark topic resolved": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Close record": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open review task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

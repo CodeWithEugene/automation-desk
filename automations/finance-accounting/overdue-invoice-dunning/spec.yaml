@@ -1,0 +1,73 @@
+title: Overdue invoice reminders that check the ledger first
+summary: Reads overdue Xero invoices every weekday, sends each customer one message for everything they owe, and hands disputes, unallocated credit, key accounts and final notices to people.
+effort: M
+tags: [accounts-receivable, xero, collections, dunning]
+problem: >
+  Most reminder flows look at one thing, the due date. So a customer with six late invoices gets six emails, a customer who already paid gets a
+  threat, and a customer who agreed a date last week is asked again today. The reasons not to write sit in other places. A credit note was never
+  allocated. An invoice is in dispute. A key account is in renewal talks. Staff who know this stop trusting the reminders and turn them off, and
+  the debts get older.
+who: [Accounts receivable teams, Finance managers in small and mid-sized firms, Bookkeepers who collect for clients]
+bottlenecks:
+  - {before: Someone checks each late invoice for credits and disputes before writing, after: "Credit notes, overpayments, prepayments, disputes and promised dates are checked for every account on every run"}
+  - {before: Six late invoices produce six emails, after: One message lists every open invoice with one total}
+  - {before: The tone depends on who writes and when they remember, after: "Four steps at 3, 14, 30 and 45 days. No customer meets a step before the one that comes before it"}
+  - {before: Final notices go out although the customer paid that morning, after: A controller approves them and the balances are read again before sending}
+trigger: {type: schedule, detail: "Weekdays at 08:30, after overnight bank feeds have been matched."}
+inputs:
+  - {name: invoices, type: "array of {id, number, contactId, contact, currency, due, amountDue, expected}", source: Xero Invoices, required: true, notes: "Sales invoices past their due date with money still owed. expected is Xero's Expected Payment Date"}
+  - {name: credits, type: "array of {contactId, currency, amount}", source: "Xero CreditNotes, Overpayments and Prepayments", required: true, notes: Credit that nobody has allocated}
+  - {name: contacts, type: "array of {id, email}", source: Xero Contacts, required: true}
+  - {name: rules, type: "array of {contactId, segment, ownerEmail, payMethod, hold, holdUntil}", source: Customers tab, required: true, notes: Only customers that need special treatment}
+  - {name: disputes, type: "array of {number, reason, openedOn}", source: Disputes tab, required: true}
+  - {name: log, type: "array of {contactId, currency, stage, status, sentOn}", source: Contact log tab, required: true, notes: What earlier runs did}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Step days, spacing, limits and the Bank of England base rate"}
+outputs:
+  - {name: actions, type: array, destination: "Gmail, Slack and Xero history", notes: "One per account. Route is email, call, owner or ledger"}
+  - {name: finals, type: array, destination: Slack approval, notes: Final notices with the late-payment charges that UK law would allow}
+  - {name: waiting, type: array, destination: Slack summary, notes: Accounts left alone and the reason}
+  - {name: staleDisputes, type: array, destination: Slack summary, notes: Disputes open for more than 14 days}
+  - {name: approvalText and summary, type: text, destination: Slack}
+steps:
+  - {name: Every weekday, kind: trigger, detail: Runs once in the morning., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read the ledger, kind: fetch, detail: "Overdue sales invoices, and every credit note, overpayment and prepayment with credit left on it.", make: Xero, zapier: Xero}
+  - {name: Read rules and history, kind: store, detail: "Holds, key accounts, cheque payers, open disputes and the log of earlier contacts.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Judge each account, kind: logic, detail: "Groups invoices by customer and currency, sets aside disputed and promised ones, then picks the step.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route by next step, kind: decision, detail: "Email the customer, call them, ask the account owner, or fix the ledger first.", make: Router, zapier: Paths}
+  - {name: Send reminder, kind: action, detail: "Emails the statement with a link to pay, and notes it in the invoice history in Xero.", make: "Gmail, Xero", zapier: "Gmail, Webhooks by Zapier"}
+  - {name: Ask the controller, kind: human, detail: Shows all final notices in one message with amounts and claimable charges., make: Slack, zapier: Slack}
+  - {name: Read balances again, kind: decision, detail: Drops any account whose balance changed while the question was open., make: Xero and Filter, zapier: Xero and Filter}
+  - {name: Log contact, kind: store, detail: "Records who was contacted, at which step and why. The next run reads it.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "An account is one customer in one currency. The oldest invoice that can be chased sets the step."
+  - "Set aside an invoice that is in the Disputes tab, or whose Expected Payment Date is after the due date and passed no more than 2 days ago."
+  - "Steps start 3, 14, 30 and 45 days after the due date: reminder, second reminder, call, final notice. Cheque payers get 5 more days."
+  - "A step is never skipped. The highest step possible is one above the last step sent since the oldest invoice fell due."
+  - "A broken promise moves the account up one step."
+  - "At least 7 days pass between two contacts, whatever the step. A refused final notice counts as a contact."
+  - "Unallocated credit of 10% or more of the debt goes to receivables, not to the customer. Smaller credit is mentioned in the email."
+  - "From the second step on, key accounts go to their account owner."
+  - "A final notice in sterling states the statutory claim: 8 points over base rate for each day late, plus 40, 70 or 100 pounds for each invoice by size."
+  - "The days and percentages are starting points. The interest rule and the fixed sums come from UK law."
+failure_modes:
+  - {what: A payment reached the bank but is not in Xero yet, handling: "The first reminder asks the customer to ignore it if payment is on its way. Match the bank feed before 08:30"}
+  - {what: The controller does not answer, handling: "After 20 hours it counts as no. The refusal is logged and the question returns after 7 days"}
+  - {what: 1000 or more overdue invoices, handling: The run stops. A cut-off list would give customers a wrong total}
+  - {what: A reminder bounces, handling: "This flow does not see bounces. They arrive in the mailbox that sent it. Correct the address in Xero"}
+  - {what: Xero fails after the email went out, handling: The log row is missing and that customer gets the same reminder on the next run}
+idempotency: The contact log is read first and written last. A second run on the same day finds today's contacts and leaves those accounts alone.
+security: "The Xero connection needs read access to contacts and transactions, and write access for history notes. It cannot move money. Customer names and balances are posted to one Slack channel, so keep that channel private."
+limits: "The statutory figures apply to debts between businesses under UK law, and not where the contract sets its own interest rate. Consumers need other wording and other rules. The flow writes in English, does not read replies, and does not add interest to any invoice."
+metrics: [Days sales outstanding, "Share of accounts paid after each step", Final notices stopped because the balance changed, Age of open disputes]
+setup:
+  - "Create a Google Sheet with three tabs. Customers: contactId, name, segment, ownerEmail, payMethod, hold, holdUntil. Disputes: number, reason, openedOn. Contact log: contactId, name, currency, stage, status, route, overdue, sentOn, reason. Format all dates as plain text, YYYY-MM-DD."
+  - "Add a row in Customers for each key account (segment: key), cheque payer (payMethod: cheque) and customer on hold."
+  - "Connect Xero, Google Sheets, Slack and Gmail. Put the Xero tenant ID, sheet ID and channel in Settings."
+  - "Set baseRatePct to the current Bank of England base rate, and update it when the rate changes."
+  - "When a customer promises a date, enter it as the Expected Payment Date on the invoice in Xero."
+  - Run it for a week with Gmail replaced by drafts and compare its choices with your own.
+sources:
+  - {title: "Ordway: mistakes with dunning emails", url: "https://ordwaylabs.com/blog/mistakes-with-dunning-emails.md", note: "One sequence per account, about five extra days for cheques, and no reminders during disputes or after a promise"}
+  - {title: "GOV.UK: charging interest on late commercial payments", url: "https://www.gov.uk/late-commercial-payments-interest-debt-recovery/charging-interest-commercial-debt", note: Statutory rate and the daily calculation}
+  - {title: "GOV.UK: claiming debt recovery costs", url: "https://www.gov.uk/late-commercial-payments-interest-debt-recovery/claim-debt-recovery-costs", note: "Fixed sums of 40, 70 and 100 pounds by size of debt"}
+  - {title: "Xero Accounting API, OpenAPI description", url: "https://raw.githubusercontent.com/XeroAPI/Xero-OpenAPI/master/xero_accounting.yaml", note: "Filters, field names, OnlineInvoice and history records"}

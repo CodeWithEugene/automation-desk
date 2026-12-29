@@ -1,0 +1,229 @@
+nodes:
+  - name: Every 10 minutes
+    section: 1. Find running clocks
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: minutes, minutesInterval: 10}]}}
+  - name: Settings
+    type: set
+    json:
+      zendeskUrl: https://example.zendesk.com
+      sheetId: YOUR_SHEET_ID
+      leadChannel: "#support-leads"
+      teamChannel: "#support"
+      horizonMinutes: 240
+      overdueHours: 24
+      maxPages: 5
+      maxTickets: 60
+      tightMinutes: 15
+      unownedMinutes: 60
+      escalateMinutes: 20
+      maxMoves: 5
+      handleMinutes: {first_reply_time: 15, next_reply_time: 10, periodic_update_time: 5, pausable_update_time: 5, total_resolution_time: 45, other: 30}
+    note: Replace handleMinutes with your own medians
+  - name: Read shift roster
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Roster}
+  - name: Read open warnings
+    type: postgres
+    after: Settings
+    always: true
+    note: What was said already, so nobody hears it twice
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT ticket_id AS "ticketId", metric, level,
+          to_char(breach_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS".000Z"') AS "breachAt",
+          to_char(warned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS".000Z"') AS "warnedAt"
+        FROM sla_warnings WHERE outcome IS NULL ORDER BY ticket_id, metric
+  - name: Count open tickets
+    type: httpRequest
+    after: Settings
+    params: &zendesk
+      url: "={{ $json.zendeskUrl }}/api/v2/search/count?query={{ encodeURIComponent('type:ticket status<pending') }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: zendeskApi
+  - name: List pages
+    type: code
+    code: |
+      const pages = Math.min(Math.max(Math.ceil($input.first().json.count / 100), 1), $('Settings').first().json.maxPages);
+      return Array.from({ length: pages }, (_, i) => ({ json: { page: i + 1 } }));
+  - name: Fetch tickets with clocks
+    type: httpRequest
+    note: 100 tickets a page
+    params:
+      <<: *zendesk
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/search?query={{ encodeURIComponent('type:ticket status<pending') }}&include={{ encodeURIComponent('tickets(slas)') }}&sort_by=created_at&sort_order=asc&per_page=100&page={{ $json.page }}"
+
+  - name: Gather
+    section: 2. Look again before judging
+    type: merge
+    after: [Read shift roster, Read open warnings, Fetch tickets with clocks]
+    params: {}
+  - name: Pick close deadlines
+    type: code
+    note: The soonest 60 within 4 hours
+    code: |
+      const now = new Date().toISOString();
+      const s = $('Settings').first().json;
+      const [from, to] = [Date.parse(now) - s.overdueHours * 3600000, Date.parse(now) + s.horizonMinutes * 60000];
+      const clocksOf = (t) => (t.slas?.policy_metrics ?? []).filter((m) => m.stage === 'active' && m.breach_at && Date.parse(m.breach_at) >= from && Date.parse(m.breach_at) <= to)
+        .map((m) => ({ metric: m.metric, breachAt: new Date(m.breach_at).toISOString() }));
+      const total = $('Count open tickets').first().json.count;
+      const seen = new Map($('Fetch tickets with clocks').all().flatMap((i) => i.json.results).map((t) => [t.id, t]));
+      const soonest = (t) => t.clocks.map((c) => c.breachAt).sort()[0];
+      const close = [...seen.values()].map((t) => ({ id: t.id, subject: t.subject, status: t.status, assigneeId: t.assignee_id, groupId: t.group_id, clocks: clocksOf(t) })).filter((t) => t.clocks.length)
+        .sort((a, b) => (soonest(a) < soonest(b) ? -1 : soonest(a) > soonest(b) ? 1 : a.id - b.id));
+      return [{ json: { now, from, to, complete: total <= s.maxPages * 100 && close.length <= s.maxTickets, close: close.slice(0, s.maxTickets) } }];
+  - {name: "Any close?", type: if, when: "$json.close.length > 0"}
+  - name: One item per ticket
+    type: splitOut
+    after: "Any close?:true"
+    params: {fieldToSplitOut: close, options: {}}
+  - name: Read ticket now
+    type: httpRequest
+    onError: continue
+    note: Search lags by minutes. The ticket itself does not
+    params: {<<: *zendesk, url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.id }}?include=slas"}
+
+  - name: Build input
+    section: 3. Forecast every queue
+    type: code
+    after: ["Any close?:false", Read ticket now]
+    code: |
+      const { now, from, to, complete, close } = $('Pick close deadlines').first().json;
+      const { zendeskUrl, handleMinutes, tightMinutes, unownedMinutes, escalateMinutes, maxMoves } = $('Settings').first().json;
+      const live = close.length ? $input.all().map((i) => i.json) : [];
+      const clocksOf = (t) => (t.slas?.policy_metrics ?? []).filter((m) => m.stage === 'active' && m.breach_at && Date.parse(m.breach_at) >= from && Date.parse(m.breach_at) <= to)
+        .map((m) => ({ metric: m.metric, breachAt: new Date(m.breach_at).toISOString() }));
+      // If the second look failed, keep what the search said and mark it.
+      const tickets = close.map((c, i) => {
+        const t = live[i].ticket;
+        return t ? { id: t.id, subject: t.subject, status: t.status, assigneeId: t.assignee_id, groupId: t.group_id, clocks: clocksOf(t), stale: false } : { ...c, stale: true };
+      }).filter((t) => ['new', 'open'].includes(t.status) && t.clocks.length).map(({ status, ...t }) => t);
+      return [{ json: {
+        now, complete, tickets,
+        roster: $('Read shift roster').all().map((i) => i.json).filter((a) => a.agentId).map(({ agentId, name, slackId, groupId, startUtc, endUtc }) => ({ agentId, name, slackId, groupId, startUtc, endUtc })),
+        open: $('Read open warnings').all().map((i) => i.json).filter((w) => w.ticketId).map((w) => ({ ticketId: Number(w.ticketId), metric: w.metric, breachAt: w.breachAt, level: w.level, warnedAt: w.warnedAt })),
+        settings: { zendeskUrl, handleMinutes, tightMinutes, unownedMinutes, escalateMinutes, maxMoves },
+      } }];
+  - {name: Forecast queues, type: logic, note: Earliest deadline first within each shift}
+  - {name: "Warnings over?", type: if, when: "$json.ended.length > 0"}
+  - {name: "Something new?", type: if, after: Forecast queues, when: "$json.warnings.length > 0"}
+
+  - name: Save warnings
+    section: 4. Warn the right person
+    type: postgres
+    after: "Something new?:true"
+    note: First, so a slow approval cannot cause repeats
+    params:
+      operation: executeQuery
+      query: |-
+        WITH saved AS (INSERT INTO sla_warnings (ticket_id, metric, breach_at, level, owner, warned_at)
+        SELECT "ticketId", metric, "breachAt", level, owner, now() FROM jsonb_to_recordset($1::jsonb) AS w("ticketId" bigint, metric text, "breachAt" timestamptz, level text, owner text)
+        ON CONFLICT (ticket_id, metric, breach_at) DO UPDATE SET level = EXCLUDED.level, owner = EXCLUDED.owner, warned_at = EXCLUDED.warned_at, outcome = NULL, ended_at = NULL
+        RETURNING ticket_id) SELECT count(*)::int AS saved FROM saved
+      options: {queryReplacement: "={{ [JSON.stringify($json.warnings)] }}"}
+  - name: One item per agent
+    type: code
+    code: |
+      return $('Forecast queues').first().json.nudges.map((n) => ({ json: n }));
+  - name: Message agent
+    type: slack
+    note: One list per agent, in working order
+    params: {select: user, user: {__rl: true, mode: id, value: "={{ $json.slackId }}"}, text: "={{ $json.text }}"}
+  - {name: "Lead needed?", type: if, after: Save warnings, when: "$('Forecast queues').first().json.leadMessage !== null"}
+  - name: Tell leads
+    type: slack
+    after: "Lead needed?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "={{ $('Forecast queues').first().json.leadMessage }}"}
+
+  - {name: "Moves to suggest?", section: 5. Move work with consent, type: if, after: ["Lead needed?:false", Tell leads], note: "Last, because it waits", when: "$('Forecast queues').first().json.moves.length > 0"}
+  - name: Ask lead to move
+    type: slack
+    after: "Moves to suggest?:true"
+    note: No answer in 10 minutes counts as no
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}
+      message: "={{ $('Forecast queues').first().json.moveMessage }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Move them, disapproveLabel: Leave them}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 10, resumeUnit: minutes}}}
+  - {name: "Move them?", type: if, when: "$json.data?.approved === true"}
+  - name: Ask for volunteers
+    type: slack
+    after: "Move them?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}, text: "=Can somebody help with these before they breach?\n{{ $('Forecast queues').first().json.moves.map((m) => '- ' + m.line).join('\\n') }}"}
+  - name: One item per move
+    type: code
+    after: "Move them?:true"
+    code: |
+      return $('Forecast queues').first().json.moves.map((m) => ({ json: m }));
+  - name: Recheck owner
+    type: httpRequest
+    note: Somebody may have acted during the wait
+    params: {<<: *zendesk, url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.ticketId }}"}
+  - name: Settle moves
+    type: code
+    code: |
+      const moves = $('Forecast queues').first().json.moves;
+      return $input.all().map((i, n) => {
+        const t = i.json.ticket;
+        return { json: { ...moves[n], stamp: t.updated_at, valid: ['new', 'open'].includes(t.status) && t.assignee_id === moves[n].fromId } };
+      });
+  - {name: "Unchanged?", type: if, when: "$json.valid"}
+  - name: Reassign ticket
+    type: httpRequest
+    after: "Unchanged?:true"
+    note: Zendesk refuses if the ticket changed since the recheck
+    params:
+      <<: *zendesk
+      method: PUT
+      url: "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.ticketId }}"
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ticket: { assignee_id: $json.toId, comment: { body: `Moved to ${$json.toName} because the deadline would be missed. Approved by a support lead.`, public: false }, safe_update: true, updated_stamp: $json.stamp } }) }}"
+  - name: List done moves
+    type: code
+    code: |
+      const done = $('Settle moves').all().map((i) => i.json).filter((m) => m.valid);
+      return done.map((m) => ({ json: { slackId: m.toSlackId, text: `This ticket is yours now, because it would be late where it was:\n- ${m.line}` } }));
+  - name: Tell new owner
+    type: slack
+    params: {select: user, user: {__rl: true, mode: id, value: "={{ $json.slackId }}"}, text: "={{ $json.text }}"}
+  - name: Report skipped move
+    type: slack
+    after: "Unchanged?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadChannel }}"}, text: "=Ticket #{{ $json.ticketId }} was not moved. Its owner or status changed while you decided."}
+
+  - name: Save outcomes
+    section: 6. Learn which warnings worked
+    type: postgres
+    after: "Warnings over?:true"
+    note: met, missed or unclear
+    params:
+      operation: executeQuery
+      query: |-
+        WITH saved AS (UPDATE sla_warnings w SET outcome = e.outcome, ended_at = now()
+        FROM jsonb_to_recordset($1::jsonb) AS e("ticketId" bigint, metric text, "breachAt" timestamptz, outcome text)
+        WHERE w.ticket_id = e."ticketId" AND w.metric = e.metric AND w.breach_at = e."breachAt"
+        RETURNING w.ticket_id) SELECT count(*)::int AS saved FROM saved
+      options: {queryReplacement: "={{ [JSON.stringify($json.ended)] }}"}
+  - {name: "Any missed?", type: if, when: "$('Forecast queues').first().json.ended.some((e) => e.outcome === 'missed')"}
+  - name: List misses
+    type: code
+    after: "Any missed?:true"
+    code: |
+      const now = $('Build input').first().json.now;
+      return $('Forecast queues').first().json.ended.filter((e) => e.outcome === 'missed').map((e) => ({ json: { loggedAt: now, ticketId: e.ticketId, metric: e.metric, breachAt: e.breachAt, cause: 'to be filled in' } }));
+  - name: Add to review list
+    type: googleSheets
+    note: The lead writes the cause for the weekly review
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Missed}
+      columns: {mappingMode: autoMapInputData, value: {}}

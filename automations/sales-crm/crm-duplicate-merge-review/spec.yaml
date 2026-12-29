@@ -1,0 +1,69 @@
+title: CRM duplicate review and merge
+summary: Finds likely duplicate HubSpot contacts, puts each pair in a review list with the evidence, and merges only the pairs that a person approved and that have not changed since.
+effort: M
+tags: [hubspot, deduplication, data-quality, google-sheets]
+problem: >
+  HubSpot stops two contacts from sharing an email address. It does not notice that bob@ and robert.mwangi@ are the same buyer.
+  Two reps then work the same person, and the history is split between two records. Merging is risky because it cannot be undone:
+  one wrong click joins a father and son, or two billing customers, for good. So the clean-up is put off or done in a hurry.
+who: [Revenue operations, CRM administrators, Sales teams that share accounts]
+bottlenecks:
+  - {before: Somebody scrolls through contact lists looking for double entries, after: "Every weekday new contacts are compared by name, phone and email, and pairs arrive with a score"}
+  - {before: "The reviewer opens both records and compares them field by field", after: "Each row says why the pair matches, which record should stay and which values would be lost"}
+  - {before: The same false match comes back every month, after: A pair marked keep both is never listed again}
+  - {before: A wrong merge destroys data, after: "Records are read again before the merge, conflicts block it, and the old values are saved first"}
+trigger: {type: schedule, detail: "Weekdays at 05:00. Each run first carries out yesterday's decisions, then looks at contacts created in the last 7 days."}
+inputs:
+  - {name: queue, type: "array of {addedAt, pairKey, keepId, mergeId, fingerprint, decision, decidedBy}", source: Review tab, required: true, notes: Pairs without a final result}
+  - {name: results, type: "array of {loggedAt, pairKey, outcome}", source: Results tab, required: true, notes: What happened to earlier pairs}
+  - {name: records, type: "array of {askedId, contact}", source: HubSpot, required: true, notes: "Approved pairs as they are now. contact is null when the record is gone"}
+  - {name: candidates, type: "array of {contact, lookalikes}", source: HubSpot, required: true, notes: New contacts and similar existing ones}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Score limits, batch limits, free mail domains and nicknames"}
+outputs:
+  - {name: merges, type: "array of {pairKey, keepId, mergeId, decidedBy, backup}", destination: "HubSpot, Backup tab and Results tab", notes: Approved and still safe}
+  - {name: proposals, type: array, destination: Review tab, notes: "New pairs with score, evidence, warnings and values that would be lost"}
+  - {name: outcomes, type: array, destination: Results tab, notes: "Pairs that are kept separate, changed or blocked"}
+  - {name: waiting and notListed, type: number, destination: Digest and run history, notes: Work left for a later run}
+  - {name: problems, type: array, destination: Slack, notes: Decisions that cannot be read}
+  - {name: digest, type: text or null, destination: Slack, notes: Null on a quiet day}
+steps:
+  - {name: Read decisions, kind: trigger, detail: "Reads the review list. A person has typed merge, swap or keep both, and their name.", make: Scheduler and Google Sheets, zapier: Schedule by Zapier and Google Sheets}
+  - {name: Read the records again, kind: fetch, detail: "Fetches both records of each approved pair, because they may have been edited, merged or deleted since.", make: HubSpot CRM, zapier: HubSpot}
+  - {name: Look for lookalikes, kind: fetch, detail: "Searches HubSpot for the same name, the same last name at the same company, or the same phone number.", make: HubSpot CRM, zapier: Webhooks by Zapier}
+  - {name: Score pairs, kind: logic, detail: "Adds points for matching mailbox, phone, name and domain, and takes points away for signs of two people.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Check approved merges, kind: decision, detail: "Stops a merge if anything changed, if both are billing customers, or if a record is already part of another merge today.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Save a copy, kind: store, detail: Writes the values of the record that will disappear to the Backup tab., make: Google Sheets, zapier: Google Sheets}
+  - {name: Merge, kind: action, detail: "Merges one pair at a time and logs the new record ID, or the reason HubSpot refused.", make: HubSpot CRM, zapier: Webhooks by Zapier}
+  - {name: Review new pairs, kind: human, detail: "Adds up to 25 pairs a day to the list, highest score first. A person decides each one.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Report, kind: action, detail: "Posts one digest with new pairs, merges, blocked pairs and pairs that have waited more than a week.", make: Slack, zapier: Slack}
+decision_rules:
+  - "Points: same mailbox 60, same last nine phone digits 35, same name 30, same last name with a nickname or initial 20, same company domain 20."
+  - "Against: different last names -40, different first names -30, different company domains -10. A family or a shared office phone therefore stays below the line."
+  - "The same mailbox means equal addresses after removing a +tag, and also the dots at Gmail."
+  - "65 points or more is likely, which takes two strong signs. 45 to 64 is possible. Lower pairs are dropped."
+  - "The record that stays is the one with a billing number, then the later stage, then more deals, then the older one. The reviewer can type swap."
+  - Two different billing numbers block a merge even if a person approved it.
+  - "HubSpot refuses a record with more than 250 merges in total, so such pairs are blocked before the call."
+  - A record takes part in one merge per run. The next approved pair waits.
+  - "If any compared field changed after the review, the pair is not merged. It is listed again with fresh evidence."
+failure_modes:
+  - {what: HubSpot refuses a merge, handling: "The pair is logged as failed with HubSpot's message, Slack is told, and the pair can be listed again if it is found again"}
+  - {what: The run stops between a merge and its log entry, handling: "The next run reads both IDs, finds one surviving record and closes the pair as changed"}
+  - {what: A reviewer types something else, handling: The digest names the row. Nothing is merged}
+  - {what: More than 100 contacts are created in 7 days, handling: "Only the newest 100 are compared in each run. Raise the limit to 200, or run more often after a large import"}
+  - {what: Two people share a name and a company, handling: The pair is listed as possible with 50 points. The reviewer types keep both and it stays away}
+idempotency: "Each pair has a key made of both record IDs. It is listed once and acted on once, because every result is logged against the key. HubSpot gives the merged record a new ID in most accounts, so later pairs with it count as new."
+security: "The sheet holds names, email addresses and phone numbers, so share it only with reviewers. Clear the Backup tab on your normal retention schedule, and when a person asks to be deleted."
+limits: "Compares new contacts with the whole database, but not old contacts with each other. Start with HubSpot's own duplicate tool for the backlog. Names are compared as written, so accents and different scripts do not match. The nickname list is short and English. Phone matching assumes at least nine digits."
+metrics: [Pairs decided per week, Share of likely pairs that reviewers merge, Days from listing to decision, Merges blocked or changed]
+setup:
+  - "Create a Google Sheet with three tabs. Review: addedAt, pairKey, confidence, score, keepId, mergeId, keep, merge, evidence, warnings, lost, keepLink, mergeLink, fingerprint, decision, decidedBy. Results: loggedAt, pairKey, outcome, keepId, mergeId, decidedBy, detail. Backup: loggedAt, pairKey, mergeId, values."
+  - "Add a dropdown with merge, swap and keep both to the decision column, and protect the other columns."
+  - "In HubSpot create a contact text property customer_number, or put the name of your billing ID property in its place."
+  - "Create a private app that can read and write contacts, and connect HubSpot, Google Sheets and Slack."
+  - "Fill in the sheet ID, portal ID and channel. For the first week set maxMerges to 1 and check each result in HubSpot."
+sources:
+  - {title: "HubSpot: deduplicate records", url: "https://knowledge.hubspot.com/records/deduplication-of-records", note: "How it is done today. Only an equal email address is caught on its own, the rest is reviewed by hand"}
+  - {title: "HubSpot: merge records", url: "https://knowledge.hubspot.com/records/merge-records", note: "A merge cannot be undone, the limit of 250 merges, and which values survive"}
+  - {title: "HubSpot API: contacts", url: "https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/contacts/guide", note: "The merge request, the new record ID and how a merged ID resolves to the surviving record"}
+  - {title: "HubSpot API: search", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm", note: "Filter groups, wildcards and phone numbers without the country code"}

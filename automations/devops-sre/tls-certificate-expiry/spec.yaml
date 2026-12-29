@@ -1,0 +1,74 @@
+title: TLS certificate expiry with the reason
+summary: Checks every morning which certificates your servers really serve, compares them with the public issuance logs, and tells the owner what to do before one expires.
+effort: L
+tags: [tls, certificates, prometheus, certificate-transparency]
+problem: >
+  Certificates still expire on teams that renew automatically. Often the renewal worked and nobody reloaded the server, so a check of the file on disk looks fine while visitors get an error.
+  Expiry checks with a fixed limit make this worse. Thirty days is too late to buy a yearly certificate through a purchasing process, and constant noise for certificates that live 47 days.
+  An alert that only says "expires soon" leaves the owner to find out which of these problems they have.
+who: [Platform and SRE teams, IT administrators, Agencies that run sites for clients]
+bottlenecks:
+  - {before: An alert says how many days are left and somebody investigates, after: "The alert says whether the renewal failed, was never deployed, is waiting for a purchase or reached only some servers"}
+  - {before: The same warning arrives every day until people mute it, after: "A warning is sent once, repeated after 7 days with the team leads, and becomes a page only when time is short"}
+  - {before: Certificates that nobody put on the list expire unseen, after: "Every name with a public certificate that is missing from the list is reported once"}
+trigger: {type: schedule, detail: "Every day at 06:00. Prometheus keeps probing during the day, and this run reads its latest result."}
+inputs:
+  - {name: endpoints, type: "array of {id, host, domain, owner, ownerEmail, channel, renewal}", source: Google Sheet, required: true, notes: "Renewal is automatic or manual. Leave domain blank for names with an internal issuer"}
+  - {name: problems, type: array of text, source: Google Sheet, required: true, notes: Rows that could not be used}
+  - {name: probes, type: "array of {endpoint, region, up, serial, names, expires}", source: Prometheus blackbox exporter, required: true, notes: One entry for each region}
+  - {name: logs, type: "array of {domain, ok, certs}", source: crt.sh, required: true, notes: Valid certificates issued for each domain. ok is false if the log could not be read}
+  - {name: history, type: array, source: Alerts tab, required: true, notes: "Earlier alerts. The last row for an endpoint counts"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Hours allowed for a rollout, days between reminders, channels"}
+outputs:
+  - {name: status, type: "changes, quiet or blocked", destination: Routing}
+  - {name: pages, type: array, destination: PagerDuty, notes: Opens and closes one incident for each critical certificate}
+  - {name: tickets and comments, type: array, destination: Jira}
+  - {name: posts, type: array, destination: Slack, notes: "One message for each channel, worst first"}
+  - {name: emails, type: array, destination: Gmail, notes: Only for certificates renewed by hand}
+  - {name: rows, type: array, destination: Alerts tab, notes: The state for tomorrow}
+  - {name: counts and message, type: object and text, destination: Runs tab}
+steps:
+  - {name: Every morning, kind: trigger, detail: Starts before working hours., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read and check the list, kind: fetch, detail: "Reads endpoints and earlier alerts, and rejects rows without a usable host and port.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Read served certificates, kind: fetch, detail: "Asks Prometheus for expiry, serial number and names as seen by the blackbox exporter in every region.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Fetch issued certificates, kind: fetch, detail: "Asks crt.sh once for each domain which certificates exist. A failure is noted and the run continues.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge certificates, kind: decision, detail: "Sets limits from the lifetime, finds the cause, and compares with the last alert so that nothing is said twice.", make: HTTP to serve.py and Router, zapier: Webhooks to serve.py and Paths}
+  - {name: Tell people, kind: action, detail: "Pages for critical certificates, posts to each owner's channel, and emails the buyer of a certificate that is renewed by hand.", make: "HTTP, Slack and Gmail", zapier: "Webhooks, Slack and Gmail"}
+  - {name: Track until fixed, kind: action, detail: "Opens one Jira ticket for each problem and comments on it when the situation changes, including recovery.", make: Jira, zapier: Jira}
+  - {name: Remember, kind: store, detail: "Saves the stage, cause and ticket after people were told, and logs every run.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Automatic renewal: warning below a quarter of the lifetime (at most 30 days), critical below a tenth (at most 10 days). Let's Encrypt advises renewing with a third left, so a quarter means that at least one attempt was missed."
+  - "Renewal by hand: warning below a third of the lifetime (at most 45 days), critical below a sixth (at most 14 days)."
+  - "Lifetime unknown, because the certificate is not in the public logs or they are down: warning at 30 days, critical at 7."
+  - "The region with the earliest expiry counts. An intermediate certificate that ends first counts too."
+  - A certificate for the wrong name is critical, however long it is valid.
+  - "A newer certificate that was issued 24 hours ago or more and is not served gets the cause not deployed. While the old one has time left it is only watched."
+  - "Only a certificate that repeats a name of the served one counts as its renewal. A wildcard that also matches does not."
+  - "Different certificates in different regions are a warning, unless one of them is less than 24 hours old."
+  - "An alert is sent when the stage or cause changes. Critical alerts repeat daily and warnings every 7 days, and both repeats also go to the escalation channel."
+  - If no probe succeeded the run reports a monitoring fault and does not judge any certificate.
+failure_modes:
+  - {what: crt.sh is slow or returns an error page, handling: "The request is retried. After that the run uses fixed limits, and says that the cause is unconfirmed"}
+  - {what: Prometheus is unreachable, handling: The run fails after three attempts. Set an error workflow. If it answers without data the platform channel is told}
+  - {what: An endpoint disappears while its certificate is critical, handling: It stays critical and the page stays open}
+  - {what: The run stops between telling people and saving the state, handling: "The next run repeats the messages. PagerDuty joins them by key, but a second Jira ticket can appear"}
+  - {what: A renewed certificate comes from a CDN and is not meant for your server, handling: "It is reported as not deployed. Put the CDN host in the list, or leave the domain blank"}
+idempotency: "The Alerts tab holds the last stage, cause and ticket for each endpoint. A second run on the same day finds no change and sends nothing. PagerDuty events use the endpoint as dedup key."
+security: "It reads public certificate data and sends your domain names to crt.sh, which already has them. It never touches private keys. Internal host names stay inside if their domain is left blank."
+limits: "It sees only endpoints that a probe can reach. crt.sh is a free service without a service promise. Certificates from an internal issuer have no public record, so for them only expiry, name and differences between regions are checked. It does not renew or reload anything."
+metrics: [Certificates that expired in production, Days left when a new certificate goes live, Share of alerts caused by a missing reload, Names found that were not on the list]
+setup:
+  - "Create a Google Sheet with three tabs and format all cells as plain text. Endpoints: host, port, domain, owner, ownerEmail, channel, renewal. Alerts: key, stage, cause, ticket, since, notifiedOn. Runs: ranAt, status, summary."
+  - "Add a blackbox exporter module of type tcp with tls: true and insecure_skip_verify: true, so that an expired certificate is still reported. Scrape all endpoints with it as job tls. If you probe from several places, add a region label to each."
+  - "Use a blackbox exporter version whose probe_ssl_last_chain_info metric has the serialnumber label. Without it every lifetime counts as unknown."
+  - "Fill domain with the registered domain, for example example.com. It is what crt.sh is asked for."
+  - "Set the Prometheus address, sheet ID, channels and Jira project in Settings, and connect Google Sheets, Slack, Gmail, Jira and a PagerDuty Events API v2 key."
+  - "Run it once by hand. The first run reports every unlisted name, so read that message before you activate the schedule."
+sources:
+  - {title: "Let's Encrypt community: Certificate is renewed but connection shows as not secure till you restart nginx", url: "https://community.letsencrypt.org/t/certificate-is-renewed-but-connection-shows-as-not-secure-till-you-restart-nginx/165695", note: "The missing reload after a renewal, and the deploy hook that fixes it"}
+  - {title: "Let's Encrypt integration guide", url: "https://letsencrypt.org/docs/integration-guide/", note: Renew when a third of the lifetime is left}
+  - {title: "CA/Browser Forum ballot SC-081v3", url: "https://cabforum.org/2025/04/11/ballot-sc081v3-introduce-schedule-of-reducing-validity-and-data-reuse-periods/", note: "Maximum lifetime falls from 398 to 47 days between March 2026 and March 2029"}
+  - {title: "Prometheus blackbox exporter source, TLS probe metrics", url: "https://github.com/prometheus/blackbox_exporter/blob/master/prober/tcp.go", note: "Metric names and labels"}
+  - {title: "Prometheus HTTP API", url: "https://prometheus.io/docs/prometheus/latest/querying/api/", note: Instant queries}
+  - {title: "crt.sh certificate search", url: "https://crt.sh/", note: "Certificate transparency search with JSON output. Its fields were checked with a live request, and another request returned a 502 error"}
+  - {title: "n8n template 2694: SSL Expiry Alert", url: "https://n8n.io/workflows/2694", note: "A popular simple version with one fixed limit and one message"}

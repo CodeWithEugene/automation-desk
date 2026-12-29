@@ -40,7 +40,7 @@ class Kit:
         self.live, self._approved, self._rejected, self._event = live, set(approved), set(rejected), event
         self.cases = json.loads((folder / "cases.json").read_text(encoding="utf-8"))
         self.fixtures = json.loads((folder / "fixtures.json").read_text(encoding="utf-8"))
-        self.fetched, self.sent, self.calls, self.dump = [], [], [], False
+        self.fetched, self.sent, self.calls, self.settings, self.dump = [], [], [], set(), False
 
     def now(self):
         """ISO time. The recorded sample time when not live."""
@@ -49,6 +49,7 @@ class Kit:
 
     def setting(self, name, default):
         """Configuration from an environment variable when live, converted to the default's type."""
+        self.settings.add(name)
         raw = os.environ.get(name) if self.live else None
         if raw is None: return default
         return raw if isinstance(default, str) else json.loads(raw)
@@ -216,7 +217,7 @@ def main(build_input, run, act):
     data = build_input(k)
     out = run(data)
     act(k, data, out)
-    if a.dump: return print(json.dumps({"cases": [run(c["input"]) for c in k.cases], "input": data, "fetched": k.fetched, "sent": k.sent, "calls": k.calls}))
+    if a.dump: return print(json.dumps({"cases": [run(c["input"]) for c in k.cases], "input": data, "fetched": k.fetched, "sent": k.sent, "calls": k.calls, "settings": sorted(k.settings)}))
     show(out)
     print(f"\n{'Sent' if a.live else 'Would send'} {len(k.sent)} request(s):", file=sys.stderr)
     for s in k.sent: print(f"  {s['step']}: {s['method']} {s['url']}", file=sys.stderr)

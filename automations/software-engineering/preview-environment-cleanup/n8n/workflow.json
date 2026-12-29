@@ -1,0 +1,1414 @@
+{
+  "name": "Preview environment cleanup",
+  "nodes": [
+    {
+      "id": "5fdfb559-1e3c-51f7-a456-07c5017eca7d",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Preview environment cleanup\nEach morning, finds preview environments whose pull request is finished or idle, warns the author, scales idle ones to zero and deletes finished ones, with their database branches, after a person approves.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Label preview namespaces and deployments preview=true, name them preview-pr-<number>, and have the deploy job set the preview/last-deployed annotation.\n2. Name database branches preview/pr-<number>, or change the branch prefix.\n3. Create a Google Sheet with an Events tab: at, kind, namespace, prNumber, detail.\n4. Add header credentials for the cluster, GitHub and Neon, and connect Slack and Google Sheets.\n5. Run once and read the report before approving any deletion.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 552
+      }
+    },
+    {
+      "id": "2bc705c4-87ec-5d7e-9021-90f6614e0b37",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 460,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "a5f6f558-6e4a-5d8f-b1b6-4f84c2247778",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Inventory",
+        "width": 1180,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "dc4efd6b-bae3-50bf-b790-294a71619aac",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Check each preview",
+        "width": 460,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "cfe57598-002e-5967-a967-9a2c9ab7c816",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 700,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "27e37e7b-2ec7-58d8-a107-3b5f2ca688b5",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3050,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Warn and sleep idle previews",
+        "width": 460,
+        "height": 890,
+        "color": 6
+      }
+    },
+    {
+      "id": "53072872-818b-5ccd-b758-ca91bac392e1",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3590,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Approve deletion",
+        "width": 940,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "b4dca01e-295a-5b45-91f1-15d410f5bb58",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4610,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Delete and confirm",
+        "width": 940,
+        "height": 890,
+        "color": 2
+      }
+    },
+    {
+      "id": "f8c73ab1-9a59-5eb3-b63b-0c542d409e76",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1aa96b4d-5115-557a-bf9f-82fb5e8a0435",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"repo\": \"acme/shop\",\n  \"clusterUrl\": \"https://k8s.example.com\",\n  \"neonProjectId\": \"prj-example\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#dev-platform\",\n  \"namespacePrefix\": \"preview-pr-\",\n  \"branchPrefix\": \"preview/pr-\",\n  \"graceHours\": 4,\n  \"idleDays\": 5,\n  \"noticeHours\": 24,\n  \"maxDeletes\": 20\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "2adc22fd-1e13-58f7-a88b-24ca5d22a1d9",
+      "name": "List preview namespaces",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.clusterUrl }}/api/v1/namespaces",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "labelSelector",
+              "value": "preview=true"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "4b40f9fc-c474-5510-8fa8-1266471636b3",
+      "name": "List preview deployments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.clusterUrl }}/apis/apps/v1/deployments",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "labelSelector",
+              "value": "preview=true"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "79a9f641-efc7-51ec-916f-87b730cd5974",
+      "name": "List database branches",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "url": "=https://console.neon.tech/api/v2/projects/{{ $('Settings').first().json.neonProjectId }}/branches",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "893283ec-ad06-5383-86f7-3e99f04fd61b",
+      "name": "Read event log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "9316c33e-fd35-582b-b30a-75382554ffe6",
+      "name": "One item per preview",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const prefix = $('Settings').first().json.namespacePrefix;\nconst list = $('List preview namespaces').first().json.items ?? [];\nreturn list.map((ns) => {\n  const notes = ns.metadata.annotations ?? {};\n  const text = String(notes['preview/pr'] ?? ns.metadata.name.slice(prefix.length));\n  return { json: {\n    namespace: ns.metadata.name, phase: ns.status.phase, prNumber: /^[0-9]+$/.test(text) ? Number(text) : null,\n    protected: (ns.metadata.labels ?? {})['preview/protected'] === 'true', keepUntil: notes['preview/keep-until'] ?? null,\n    deployedAt: notes['preview/last-deployed'] ?? ns.metadata.creationTimestamp,\n  } };\n});"
+      }
+    },
+    {
+      "id": "4704d478-56af-5515-a0f0-de9859cede20",
+      "name": "Fetch pull request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/pulls/{{ $json.prNumber ?? 0 }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A failed read never leads to deletion",
+      "notesInFlow": true
+    },
+    {
+      "id": "6fc3d829-f0b2-5cac-b811-98e3730b5733",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const settings = $('Settings').first().json;\nconst prs = $('Fetch pull request').all().map((i) => i.json);\nconst deployments = $('List preview deployments').first().json.items ?? [];\nconst log = $('Read event log').all().map((i) => i.json);\nconst environments = $('One item per preview').all().map((item, i) => {\n  const env = item.json, pr = prs[i];\n  const warned = log.filter((r) => r.kind === 'warned' && r.namespace === env.namespace).map((r) => r.at).sort();\n  return {\n    ...env,\n    pr: env.prNumber !== null && pr && !pr.error && pr.state ? { state: pr.state, merged: pr.merged === true, closedAt: pr.closed_at } : null,\n    warnedAt: warned.at(-1) ?? null,\n    deployments: deployments.filter((d) => d.metadata.namespace === env.namespace).map((d) => ({ name: d.metadata.name, replicas: d.spec.replicas ?? 0 })),\n  };\n});\nconst branches = ($('List database branches').first().json.branches ?? []).map((b) => ({ id: b.id, name: b.name, default: b.default === true, protected: b.protected === true }));\nconst { graceHours, idleDays, noticeHours, maxDeletes, namespacePrefix, branchPrefix } = settings;\nreturn [{ json: { now: new Date().toISOString(), settings: { graceHours, idleDays, noticeHours, maxDeletes, namespacePrefix, branchPrefix }, environments, branches } }];"
+      }
+    },
+    {
+      "id": "0710c097-ed76-5f55-a99b-72128e22cc7a",
+      "name": "Judge each preview",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst HOUR = 3600000;\nconst hoursSince = (now, then) => (Date.parse(now) - Date.parse(then)) / HOUR;\n\n// One verdict per namespace. Anything that cannot be proved goes to a person, never to deletion.\nfunction judge(env, settings, now) {\n  if (env.protected || !env.namespace.startsWith(settings.namespacePrefix)) return { verdict: 'keep', reason: 'protected' };\n  if (env.phase === 'Terminating') return { verdict: 'review', reason: 'stuck in Terminating, check its finalizers' };\n  if (env.prNumber === null) return { verdict: 'review', reason: 'no pull request number' };\n  if (!env.pr) return { verdict: 'review', reason: `pull request #${env.prNumber} could not be read` };\n  if (env.keepUntil !== null && !/^\\d{4}-\\d{2}-\\d{2}$/.test(env.keepUntil)) return { verdict: 'review', reason: `keep-until \"${env.keepUntil}\" is not a date (YYYY-MM-DD)` };\n  if (env.keepUntil !== null && env.keepUntil >= now.slice(0, 10)) return { verdict: 'keep', reason: `kept until ${env.keepUntil}` };\n  if (env.pr.state === 'closed') {\n    const hours = Math.floor(hoursSince(now, env.pr.closedAt));\n    if (hours < settings.graceHours) return { verdict: 'keep', reason: 'closed too recently' };\n    return { verdict: 'delete', reason: `#${env.prNumber} ${env.pr.merged ? 'merged' : 'closed'} ${hours} hours ago` };\n  }\n  const idleDays = Math.floor(hoursSince(now, env.deployedAt) / 24);\n  if (idleDays < settings.idleDays) return { verdict: 'keep', reason: 'recently deployed' };\n  const running = env.deployments.filter((d) => d.replicas > 0);\n  if (!running.length) return { verdict: 'keep', reason: 'already asleep' };\n  // A warning only counts if it was sent after the latest deployment.\n  if (env.warnedAt === null || Date.parse(env.warnedAt) < Date.parse(env.deployedAt)) return { verdict: 'warn', idleDays };\n  if (hoursSince(now, env.warnedAt) < settings.noticeHours) return { verdict: 'keep', reason: 'warned, waiting out the notice' };\n  return { verdict: 'sleep', idleDays, running };\n}\n\nmodule.exports = function run({ now, settings, environments, branches }) {\n  const deletions = [], warnings = [], sleeps = [], review = [];\n  let kept = 0;\n  const ours = branches.filter((b) => b.name.startsWith(settings.branchPrefix) && !b.default && !b.protected);\n  for (const env of environments) {\n    const v = judge(env, settings, now);\n    const base = { namespace: env.namespace, prNumber: env.prNumber };\n    if (v.verdict === 'keep') kept += 1;\n    if (v.verdict === 'review') review.push({ name: env.namespace, reason: v.reason });\n    if (v.verdict === 'delete') {\n      const branch = ours.find((b) => b.name === `${settings.branchPrefix}${env.prNumber}`);\n      deletions.push({ ...base, reason: v.reason, closedAt: env.pr.closedAt, branchId: branch ? branch.id : null, branchName: branch ? branch.name : null });\n    }\n    if (v.verdict === 'warn') {\n      warnings.push({ ...base, idleDays: v.idleDays,\n        comment: `The preview environment \\`${env.namespace}\\` has not been deployed for ${v.idleDays} days. It will be scaled to zero in ${settings.noticeHours} hours. Push a commit, or set the namespace annotation preview/keep-until to a date, to keep it running.` });\n    }\n    if (v.verdict === 'sleep') for (const d of v.running) sleeps.push({ ...base, deployment: d.name, replicas: d.replicas, idleDays: v.idleDays });\n  }\n  for (const b of ours) {\n    const number = b.name.slice(settings.branchPrefix.length);\n    if (!environments.some((e) => String(e.prNumber) === number)) review.push({ name: b.name, reason: 'database branch has no namespace' });\n  }\n  deletions.sort((a, b) => (a.closedAt < b.closedAt ? -1 : a.closedAt > b.closedAt ? 1 : a.namespace < b.namespace ? -1 : 1));\n  const deferred = Math.max(0, deletions.length - settings.maxDeletes);\n  const chosen = deletions.slice(0, settings.maxDeletes);\n  const lines = chosen.map((d) => `- ${d.namespace}: ${d.reason}${d.branchName ? `, with database branch ${d.branchName}` : ''}`);\n  return {\n    deletions: chosen, deferred, warnings, sleeps, review, kept,\n    approvalMessage: chosen.length ? `Delete ${chosen.length} preview environment(s)? This cannot be undone.\\n${lines.join('\\n')}` : '',\n    reviewMessage: review.length ? `Preview environments that need a person:\\n${review.map((r) => `- ${r.name}: ${r.reason}`).join('\\n')}` : '',\n    summary: `${environments.length} preview(s): ${chosen.length} to delete, ${warnings.length} to warn, ${sleeps.length} deployment(s) to scale down, ${review.length} to check, ${kept} kept, ${deferred} deferred.`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "47ba311f-bb19-53a2-baa2-5846429418ea",
+      "name": "Log run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "kind": "run",
+            "detail": "={{ $json.summary }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "da79fbe9-b46a-58ea-85aa-9bd9fb364596",
+      "name": "Anything to check?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2580,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5f0dc1b1-04dd-5454-9a63-6bffbe7aa931",
+              "leftValue": "={{ $json.review.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "613c44e5-c6bd-5491-9aaf-7b7e6a391dfa",
+      "name": "Report for a person",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2820,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.reviewMessage }}"
+      }
+    },
+    {
+      "id": "5db177cc-070f-57aa-ac5a-82952ea2d385",
+      "name": "One item per warning",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "warnings",
+        "options": {}
+      }
+    },
+    {
+      "id": "ceff07c5-6f1c-5977-88e8-87ab677dacd1",
+      "name": "Warn on the pull request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.prNumber }}/comments",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $json.comment }) }}"
+      }
+    },
+    {
+      "id": "f9018705-3af2-58f4-8119-a143f64e648a",
+      "name": "Record warning",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3360,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "kind": "warned",
+            "namespace": "={{ $json.namespace }}",
+            "prNumber": "={{ $json.prNumber }}",
+            "detail": "=Idle {{ $json.idleDays }} days"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "5d1eb1e7-e9b5-5bf1-884e-1df2bf3b1121",
+      "name": "One item per idle deployment",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "sleeps",
+        "options": {}
+      }
+    },
+    {
+      "id": "ecb6a2cf-644c-5f24-b1df-d764e7701a66",
+      "name": "Scale to zero",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3360,
+        400
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Settings').first().json.clusterUrl }}/apis/apps/v1/namespaces/{{ $json.namespace }}/deployments/{{ $json.deployment }}/scale",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/merge-patch+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ spec: { replicas: 0 } }) }}"
+      }
+    },
+    {
+      "id": "b1d7bb03-ce3f-5eb7-a52c-86f85c6ae580",
+      "name": "Record scale down",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3360,
+        600
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "kind": "slept",
+            "namespace": "={{ $json.namespace }}",
+            "prNumber": "={{ $json.prNumber }}",
+            "detail": "={{ $json.deployment }} had {{ $json.replicas }} replica(s)"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Keeps the old replica count",
+      "notesInFlow": true
+    },
+    {
+      "id": "d43a8044-96e1-5aef-9f98-e8e2318799ba",
+      "name": "Anything to delete?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "52c46b03-d470-550d-84df-6708cfeb6f27",
+              "leftValue": "={{ $json.deletions.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9088fac1-f584-51f1-bdfe-f8cb60f053b8",
+      "name": "Approve deletion",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.approvalMessage }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "b3ade5dc-d121-57dc-8489-5281e5128c7b",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "969ed13e-2f5d-5b41-9d59-dc139a189216",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "042d58ba-0f8c-5675-9d3e-46f6d65185d8",
+      "name": "Log declined deletion",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "kind": "declined",
+            "detail": "={{ $('Judge each preview').first().json.deletions.map((d) => d.namespace).join(', ') }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "c4bdc1fc-43de-5301-be81-d41da5f4e902",
+      "name": "One item per deletion",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4380,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge each preview').first().json.deletions.map((d) => ({ json: d }));"
+      }
+    },
+    {
+      "id": "f2e7272d-970f-5bf2-9168-c307aafa6ce4",
+      "name": "Recheck pull request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4680,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/pulls/{{ $json.prNumber }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "It may have been reopened while waiting",
+      "notesInFlow": true
+    },
+    {
+      "id": "3176ef43-659e-5169-8b2e-7bb36941a4f7",
+      "name": "Keep only still closed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4920,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const fresh = $input.all().map((i) => i.json);\nreturn $('One item per deletion').all().filter((d, i) => fresh[i]?.state === 'closed').map((d) => ({ json: d.json }));"
+      }
+    },
+    {
+      "id": "e4f23e06-9293-5b87-9b75-ce792697c48c",
+      "name": "Delete namespace",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5160,
+        0
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $('Settings').first().json.clusterUrl }}/api/v1/namespaces/{{ $json.namespace }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      }
+    },
+    {
+      "id": "d7250af5-e28c-5f6e-85eb-56cbdf279f1e",
+      "name": "With a database branch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5160,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().filter((i) => i.json.branchId !== null).map((i) => ({ json: i.json }));"
+      }
+    },
+    {
+      "id": "9e3905e2-c142-5b43-8707-1eca05f655dc",
+      "name": "Delete database branch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5400,
+        200
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://console.neon.tech/api/v2/projects/{{ $('Settings').first().json.neonProjectId }}/branches/{{ $json.branchId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      }
+    },
+    {
+      "id": "8030aade-6520-5342-9755-5908a0b41710",
+      "name": "Tell the pull request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5160,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Settings').first().json.repo }}/issues/{{ $json.prNumber }}/comments",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: 'The preview environment `' + $json.namespace + '` was removed: ' + $json.reason + '.' }) }}"
+      }
+    },
+    {
+      "id": "4b3feabe-cbff-54d5-a749-e635674caf5b",
+      "name": "Log deletion",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5160,
+        600
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Events"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "at": "={{ $('Build input').first().json.now }}",
+            "kind": "deleted",
+            "namespace": "={{ $json.namespace }}",
+            "prNumber": "={{ $json.prNumber }}",
+            "detail": "={{ $json.reason }}"
+          },
+          "schema": []
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "List preview namespaces",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List preview namespaces": {
+      "main": [
+        [
+          {
+            "node": "List preview deployments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List preview deployments": {
+      "main": [
+        [
+          {
+            "node": "List database branches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List database branches": {
+      "main": [
+        [
+          {
+            "node": "Read event log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read event log": {
+      "main": [
+        [
+          {
+            "node": "One item per preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per preview": {
+      "main": [
+        [
+          {
+            "node": "Fetch pull request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch pull request": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge each preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge each preview": {
+      "main": [
+        [
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to check?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per warning",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per idle deployment",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to delete?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to check?": {
+      "main": [
+        [
+          {
+            "node": "Report for a person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per warning": {
+      "main": [
+        [
+          {
+            "node": "Warn on the pull request",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Record warning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per idle deployment": {
+      "main": [
+        [
+          {
+            "node": "Scale to zero",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Record scale down",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to delete?": {
+      "main": [
+        [
+          {
+            "node": "Approve deletion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve deletion": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "One item per deletion",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log declined deletion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per deletion": {
+      "main": [
+        [
+          {
+            "node": "Recheck pull request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck pull request": {
+      "main": [
+        [
+          {
+            "node": "Keep only still closed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep only still closed": {
+      "main": [
+        [
+          {
+            "node": "Delete namespace",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "With a database branch",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell the pull request",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log deletion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "With a database branch": {
+      "main": [
+        [
+          {
+            "node": "Delete database branch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "List preview namespaces": [
+      {
+        "json": {
+          "items": [
+            {
+              "metadata": {
+                "name": "preview-pr-101",
+                "creationTimestamp": "2026-12-01T09:00:00Z",
+                "labels": {
+                  "preview": "true"
+                },
+                "annotations": {
+                  "preview/pr": "101",
+                  "preview/last-deployed": "2026-12-26T10:00:00Z"
+                }
+              },
+              "status": {
+                "phase": "Active"
+              }
+            },
+            {
+              "metadata": {
+                "name": "preview-pr-102",
+                "creationTimestamp": "2026-12-01T09:00:00Z",
+                "labels": {
+                  "preview": "true"
+                },
+                "annotations": {
+                  "preview/pr": "102",
+                  "preview/last-deployed": "2026-12-21T06:00:00Z"
+                }
+              },
+              "status": {
+                "phase": "Active"
+              }
+            },
+            {
+              "metadata": {
+                "name": "preview-pr-103",
+                "creationTimestamp": "2026-12-01T09:00:00Z",
+                "labels": {
+                  "preview": "true"
+                },
+                "annotations": {
+                  "preview/pr": "103",
+                  "preview/last-deployed": "2026-12-19T12:00:00Z"
+                }
+              },
+              "status": {
+                "phase": "Active"
+              }
+            },
+            {
+              "metadata": {
+                "name": "preview-pr-104",
+                "creationTimestamp": "2026-12-01T09:00:00Z",
+                "labels": {
+                  "preview": "true"
+                },
+                "annotations": {
+                  "preview/pr": "104"
+                }
+              },
+              "status": {
+                "phase": "Active"
+              }
+            },
+            {
+              "metadata": {
+                "name": "preview-pr-105",
+                "creationTimestamp": "2026-12-01T09:00:00Z",
+                "labels": {
+                  "preview": "true",
+                  "preview/protected": "true"
+                },
+                "annotations": {
+                  "preview/pr": "105"
+                }
+              },
+              "status": {
+                "phase": "Active"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "List preview deployments": [
+      {
+        "json": {
+          "items": [
+            {
+              "metadata": {
+                "namespace": "preview-pr-101",
+                "name": "web"
+              },
+              "spec": {
+                "replicas": 2
+              }
+            },
+            {
+              "metadata": {
+                "namespace": "preview-pr-102",
+                "name": "web"
+              },
+              "spec": {
+                "replicas": 1
+              }
+            },
+            {
+              "metadata": {
+                "namespace": "preview-pr-103",
+                "name": "web"
+              },
+              "spec": {
+                "replicas": 2
+              }
+            },
+            {
+              "metadata": {
+                "namespace": "preview-pr-103",
+                "name": "worker"
+              },
+              "spec": {
+                "replicas": 0
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "List database branches": [
+      {
+        "json": {
+          "branches": [
+            {
+              "id": "br-main",
+              "name": "main",
+              "default": true,
+              "protected": true
+            },
+            {
+              "id": "br-101",
+              "name": "preview/pr-101",
+              "default": false,
+              "protected": false
+            },
+            {
+              "id": "br-102",
+              "name": "preview/pr-102",
+              "default": false,
+              "protected": false
+            },
+            {
+              "id": "br-090",
+              "name": "preview/pr-90",
+              "default": false,
+              "protected": false
+            }
+          ]
+        }
+      }
+    ],
+    "Read event log": [
+      {
+        "json": {
+          "at": "2026-12-28T00:00:00.000Z",
+          "kind": "warned",
+          "namespace": "preview-pr-103",
+          "prNumber": 103,
+          "detail": "Idle 8 days"
+        }
+      }
+    ],
+    "Fetch pull request": [
+      {
+        "json": {
+          "state": "closed",
+          "merged": true,
+          "closed_at": "2026-12-28T00:00:00Z"
+        }
+      },
+      {
+        "json": {
+          "state": "open",
+          "merged": false,
+          "closed_at": null
+        }
+      },
+      {
+        "json": {
+          "state": "open",
+          "merged": false,
+          "closed_at": null
+        }
+      },
+      {
+        "json": {
+          "error": "Not Found"
+        }
+      },
+      {
+        "json": {
+          "state": "open",
+          "merged": false,
+          "closed_at": null
+        }
+      }
+    ],
+    "Log run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report for a person": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Warn on the pull request": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record warning": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Scale to zero": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record scale down": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Approve deletion": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Log declined deletion": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Recheck pull request": [
+      {
+        "json": {
+          "state": "closed",
+          "merged": true,
+          "closed_at": "2026-12-28T00:00:00Z"
+        }
+      }
+    ],
+    "Delete namespace": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Delete database branch": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell the pull request": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log deletion": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

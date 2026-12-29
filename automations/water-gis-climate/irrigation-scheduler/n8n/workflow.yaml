@@ -1,0 +1,236 @@
+nodes:
+  - name: Every morning
+    section: 1. Once a day
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 5 * * *"}]}}
+    note: Set the workflow time zone to the farm's
+  - name: Settings
+    type: set
+    json: {latitude: -0.75, longitude: 36.4, timezone: Africa/Nairobi, utcOffsetHours: 3, homeAssistantUrl: "https://farm.example.com", slackChannel: "#irrigation", technicianPhone: "+15005550021", smsFrom: "+15005550006", jiraProjectId: "10000", jiraIssueTypeId: "10001", pumpHours: 8, monthlyPermitM3: 6000, autoM3: 500, minRunMinutes: 30, leakM3: 5}
+  - name: Farm date
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      return [{ json: { now, today: new Date(Date.parse(now) + $input.first().json.utcOffsetHours * 3600000).toISOString().slice(0, 10) } }];
+  - name: Read today's run
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT day::text AS day FROM irrigation_runs WHERE day = $1::date"
+      options: {queryReplacement: "={{ [$json.today] }}"}
+  - {name: "Still to plan?", type: if, when: "!$json.day"}
+
+  - name: Read blocks
+    section: 2. Collect soil, water and weather
+    type: postgres
+    after: "Still to plan?:true"
+    always: true
+    note: Each block with its last balance and the order that followed it
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT b.id, b.name, b.crop, b.area_ha::float8 AS "areaHa", b.field_capacity::float8 AS "fieldCapacity", b.wilting_point::float8 AS "wiltingPoint", b.root_depth_m::float8 AS "rootDepthM", b.depletion_fraction::float8 AS "depletionFraction",
+          b.sown_on::text AS "sownOn", b.kc_ini::float8 AS "kcIni", b.kc_mid::float8 AS "kcMid", b.kc_end::float8 AS "kcEnd", b.days_ini AS "daysIni", b.days_dev AS "daysDev", b.days_mid AS "daysMid", b.days_late AS "daysLate",
+          b.rate_mm_h::float8 AS "rateMmPerHour", b.efficiency::float8 AS "efficiency", b.critical, b.script, b.meter_entity AS "meterEntity", b.moisture_entity AS "moistureEntity",
+          l.day::text AS "ledgerDay", l.depletion_mm::float8 AS "depletionMm", l.meter_m3::float8 AS "lastMeterM3", coalesce(o.volume_m3, 0)::float8 AS "orderedM3"
+        FROM irrigation_blocks b
+        LEFT JOIN LATERAL (SELECT * FROM irrigation_ledger WHERE block_id = b.id ORDER BY day DESC LIMIT 1) l ON true
+        LEFT JOIN LATERAL (SELECT sum(volume_m3) AS volume_m3 FROM irrigation_orders WHERE block_id = b.id AND day > l.day AND day < $1::date) o ON true
+        WHERE b.active ORDER BY b.id
+      options: {queryReplacement: "={{ [$('Farm date').first().json.today] }}"}
+  - name: Read rain gauge
+    type: postgres
+    after: "Still to plan?:true"
+    always: true
+    note: A reading on the farm beats the weather model
+    params:
+      operation: executeQuery
+      query: SELECT day::text AS day, avg(rain_mm)::float8 AS "rainMm" FROM rain_gauge WHERE day > $1::date - 9 GROUP BY day ORDER BY day
+      options: {queryReplacement: "={{ [$('Farm date').first().json.today] }}"}
+  - name: Read water used
+    type: postgres
+    after: "Still to plan?:true"
+    params:
+      operation: executeQuery
+      query: SELECT coalesce(sum(delivered_m3), 0)::float8 AS "usedM3" FROM irrigation_ledger WHERE day >= date_trunc('month', $1::date)
+      options: {queryReplacement: "={{ [$('Farm date').first().json.today] }}"}
+  - name: Read meters and sensors
+    type: httpRequest
+    after: "Still to plan?:true"
+    onError: continue
+    note: If this fails, ordered water is assumed and flagged
+    params:
+      url: "={{ $('Settings').first().json.homeAssistantUrl }}/api/states"
+      authentication: genericCredentialType
+      genericAuthType: httpBearerAuth
+  - name: Fetch weather
+    type: httpRequest
+    after: "Still to plan?:true"
+    params:
+      url: https://api.open-meteo.com/v1/forecast
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: latitude, value: "={{ $('Settings').first().json.latitude }}"}
+          - {name: longitude, value: "={{ $('Settings').first().json.longitude }}"}
+          - {name: daily, value: "et0_fao_evapotranspiration,precipitation_sum,precipitation_probability_max"}
+          - {name: past_days, value: "7"}
+          - {name: forecast_days, value: "4"}
+          - {name: timezone, value: "={{ $('Settings').first().json.timezone }}"}
+  - name: Wait for all readings
+    type: merge
+    after: [Read blocks, Read rain gauge, Read water used, Read meters and sensors, Fetch weather]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const { now, today } = $('Farm date').first().json, s = $('Settings').first().json;
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined);
+      const states = new Map(rows('Read meters and sensors', 'entity_id').map((e) => [e.entity_id, e.state]));
+      // A missing or unavailable entity has no number.
+      const reading = (id) => { const v = states.get(id); return v === undefined || !/^-?\d+(\.\d+)?$/.test(v) ? null : Number(v); };
+      const daily = $('Fetch weather').first().json.daily;
+      return [{ json: {
+        now, today,
+        blocks: rows('Read blocks', 'id').map((b) => ({ ...b, meterM3: reading(b.meterEntity), moisturePct: reading(b.moistureEntity) })),
+        weather: daily.time.map((day, i) => ({ day, et0Mm: daily.et0_fao_evapotranspiration[i], rainMm: daily.precipitation_sum[i], rainChancePct: daily.precipitation_probability_max[i] })),
+        gauge: rows('Read rain gauge', 'day'), usedM3: $('Read water used').first().json.usedM3,
+        settings: { pumpHours: s.pumpHours, monthlyPermitM3: s.monthlyPermitM3, autoM3: s.autoM3, minRunMinutes: s.minRunMinutes, leakM3: s.leakM3 },
+      } }];
+
+  - {name: Balance and plan, section: 3. Balance and plan, type: logic}
+  - {name: "Weather complete?", type: if, when: "$json.problem === ''"}
+  - name: Report missing weather
+    type: slack
+    after: "Weather complete?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: {{ $json.problem }}"}
+  - name: One item per fault
+    section: 4. Faults and soil checks
+    type: splitOut
+    after: "Weather complete?:true"
+    params: {fieldToSplitOut: faults, options: {}}
+  - name: Open repair ticket
+    type: jira
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.title }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - {name: "Can water be running?", type: if, after: One item per fault, when: "$json.urgent"}
+  - name: Text technician now
+    type: twilio
+    after: "Can water be running?:true"
+    params: {resource: sms, operation: send, from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $('Settings').first().json.technicianPhone }}", message: "={{ $json.text }}"}
+  - {name: "Soil checks needed?", type: if, after: "Weather complete?:true", when: "$json.soilCheckText !== ''"}
+  - name: Ask for soil checks
+    type: slack
+    after: "Soil checks needed?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.soilCheckText }}"}
+
+  - {name: How to start, section: 5. Agree on the plan, type: switch, after: "Weather complete?:true", route: "['none', 'auto', 'ask'].indexOf($json.mode)", outputs: 3}
+  - name: Ask the grower
+    type: slack
+    after: "How to start:2"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.question }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 3, resumeUnit: hours}}}
+  - {name: "Plan accepted?", type: if, when: "$json.data?.approved === true"}
+
+  - name: Save orders
+    section: 6. Start and check the flow
+    type: postgres
+    after: ["How to start:1", "Plan accepted?:true"]
+    always: true
+    note: Only a new order comes back, so nothing is started twice
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO irrigation_orders (block_id, day, minutes, volume_m3)
+        SELECT "blockId", day, minutes, "volumeM3" FROM jsonb_to_recordset($1::jsonb) AS r("blockId" text, day date, minutes int, "volumeM3" numeric)
+        ON CONFLICT (block_id, day) DO NOTHING RETURNING block_id AS "blockId"
+      options: {queryReplacement: "={{ [JSON.stringify($('Balance and plan').first().json.orders)] }}"}
+  - {name: "New orders?", type: if, when: "Boolean($json.blockId)"}
+  - name: New orders only
+    type: code
+    after: "New orders?:true"
+    code: |
+      const saved = $input.all().map((i) => i.json.blockId);
+      return $('Balance and plan').first().json.orders.filter((o) => saved.includes(o.blockId)).map((json) => ({ json }));
+  - name: Start valves
+    type: httpRequest
+    always: true
+    note: The script on the farm closes the valve by itself
+    params:
+      method: POST
+      url: "={{ $('Settings').first().json.homeAssistantUrl }}/api/services/script/turn_on"
+      authentication: genericCredentialType
+      genericAuthType: httpBearerAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ entity_id: $json.script, variables: { minutes: $json.minutes, start_after: $json.startAfter } }) }}"
+      options: {}
+  - name: First order only
+    type: code
+    code: "return [{ json: $('New orders only').first().json }];"
+  - name: Wait 15 minutes
+    type: wait
+    params: {resume: timeInterval, amount: 15, unit: minutes}
+  - name: Read first meter
+    type: httpRequest
+    onError: continue
+    params:
+      url: "={{ $('Settings').first().json.homeAssistantUrl }}/api/states/{{ $('First order only').first().json.meterEntity }}"
+      authentication: genericCredentialType
+      genericAuthType: httpBearerAuth
+  - name: Check the flow
+    type: code
+    code: |
+      const o = $('First order only').first().json, state = $input.first().json.state;
+      const read = state !== undefined && /^-?\d+(\.\d+)?$/.test(state) && o.meterM3 !== null;
+      const flowed = read ? Math.round((Number(state) - o.meterM3 + Number.EPSILON) * 10) / 10 : null;
+      const flowing = read && flowed >= o.expectedM3 / 2;
+      const line = flowing ? `Water is flowing in ${o.name}: ${flowed} m3 in the first 15 minutes.`
+        : read ? `${o.name} was started, but only ${flowed} m3 passed in 15 minutes instead of about ${o.expectedM3} m3. Check the pump, filter and valve.`
+          : `${o.name} was started, but its water meter cannot be read. Check on site that water is flowing.`;
+      return [{ json: { flowing, line } }];
+  - {name: "Water flowing?", type: if, when: "$json.flowing"}
+  - name: Text about no flow
+    type: twilio
+    after: "Water flowing?:false"
+    params: {resource: sms, operation: send, from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $('Settings').first().json.technicianPhone }}", message: "={{ $json.line }}"}
+
+  - name: Write report
+    section: 7. Report and close the day
+    type: code
+    after: ["How to start:0", "Plan accepted?:false", "New orders?:false", "Water flowing?:true", Text about no flow]
+    code: |
+      const out = $('Balance and plan').first().json;
+      const answer = out.mode === 'none' ? 'nothing to water' : out.mode === 'auto' ? 'started without asking' : $('Ask the grower').first().json.data?.approved === true ? 'approved' : 'not approved';
+      const line = answer === 'nothing to water' ? 'Nothing is watered today.' : answer === 'not approved' ? 'Nobody approved the plan, so nothing was started.'
+        : !$('Save orders').first().json.blockId ? 'These orders were already sent by an earlier run today, so nothing was started again.' : $('Check the flow').first().json.line;
+      return [{ json: { answer, text: `${out.report}\n${line}` } }];
+  - name: Post daily report
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.text }}"}
+  - name: Save soil balance
+    type: postgres
+    always: true
+    note: Saved near the end, so a run that fails is repeated with the same figures
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO irrigation_ledger (block_id, day, depletion_mm, delivered_m3, meter_m3)
+        SELECT "blockId", day, "depletionMm", "deliveredM3", "meterM3" FROM jsonb_to_recordset($1::jsonb) AS r("blockId" text, day date, "depletionMm" numeric, "deliveredM3" numeric, "meterM3" numeric)
+        ON CONFLICT (block_id, day) DO NOTHING RETURNING block_id
+      options: {queryReplacement: "={{ [JSON.stringify($('Balance and plan').first().json.ledger)] }}"}
+  - name: Close the day
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO irrigation_runs (day, answer, report) VALUES ($1::date, $2, $3) ON CONFLICT (day) DO NOTHING RETURNING day"
+      options: {queryReplacement: "={{ [$('Build input').first().json.today, $('Write report').first().json.answer, $('Write report').first().json.text] }}"}

@@ -1,0 +1,324 @@
+nodes:
+  - name: PagerDuty webhook
+    section: 1. Receive the event
+    type: webhook
+    params: {httpMethod: POST, path: pagerduty-incidents, authentication: headerAuth, options: {}}
+    note: Answers at once, because PagerDuty gives up after 5 seconds
+  - name: Settings
+    type: set
+    json:
+      priorityOrder: [P1, P2, P3, P4, P5]
+      openAt: P2
+      askAt: P3
+      joinMinutes: 60
+      reviewMinutes: 60
+      feedChannel: "#incidents"
+      triageChannel: "#incident-triage"
+      dutyManagerEmail: duty-manager@example.com
+      pagerdutyFrom: incident-bot@example.com
+      jiraProjectId: "10000"
+      jiraIssueTypeId: "10001"
+  - name: Read event
+    type: code
+    code: |
+      const e = $('PagerDuty webhook').first().json.body?.event ?? {};
+      const d = e.data ?? {};
+      const handled = ['incident.triggered', 'incident.priority_updated', 'incident.acknowledged', 'incident.escalated', 'incident.reopened', 'incident.resolved'].includes(e.event_type)
+        && Boolean(e.id && d.id && d.number && d.service?.id && d.escalation_policy?.id && d.created_at);
+      if (!handled) return [{ json: { handled } }];
+      return [{ json: {
+        handled, now: new Date().toISOString(), event: { id: e.id, type: e.event_type },
+        incident: { id: d.id, number: d.number, title: d.title || 'Untitled incident', status: d.status, urgency: d.urgency ?? 'high', priority: d.priority?.summary ?? null,
+          createdAt: new Date(d.created_at).toISOString(), url: d.html_url, bridgeUrl: d.conference_bridge?.conference_url ?? null },
+        serviceId: d.service.id, serviceName: d.service.summary, policyId: d.escalation_policy.id,
+      } }];
+  - {name: "Event to handle?", type: if, when: "$json.handled"}
+  - name: Record event
+    type: postgres
+    always: true
+    note: No row back means this event was already handled
+    params:
+      operation: executeQuery
+      query: "INSERT INTO incident_events (event_id, incident_id, event_type) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING RETURNING event_id AS \"eventId\""
+      options: {queryReplacement: "={{ [$json.event.id, $json.incident.id, $json.event.type] }}"}
+  - {name: "First delivery?", type: if, when: "Boolean($json.eventId)"}
+
+  - name: Read incident channels
+    section: 2. Load what is known
+    type: postgres
+    after: "First delivery?:true"
+    always: true
+    note: This incident, and open channels for the same service
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT incident_id AS "incidentId", parent_id AS "parentId", service_id AS "serviceId", channel_id AS "channelId", channel_name AS "channelName", priority,
+          to_char(opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "openedAt", to_char(closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "closedAt"
+        FROM incident_channels WHERE channel_id IS NOT NULL AND (incident_id = $1 OR (service_id = $2 AND closed_at IS NULL)) ORDER BY incident_id
+      options: {queryReplacement: "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.serviceId] }}"}
+  - name: Read service card
+    type: postgres
+    after: "First delivery?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT service_id AS \"serviceId\", tier, runbook_url AS \"runbookUrl\", dashboard_url AS \"dashboardUrl\" FROM service_cards WHERE service_id = $1"
+      options: {queryReplacement: "={{ [$('Read event').first().json.serviceId] }}"}
+  - name: Fetch on-call people
+    type: httpRequest
+    after: "First delivery?:true"
+    params:
+      url: https://api.pagerduty.com/oncalls
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendHeaders: true
+      headerParameters: {parameters: [{name: Accept, value: application/vnd.pagerduty+json;version=2}]}
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: "escalation_policy_ids[]", value: "={{ $('Read event').first().json.policyId }}"}
+          - {name: "include[]", value: users}
+          - {name: limit, value: "100"}
+  - name: Fetch alerts
+    type: httpRequest
+    after: "First delivery?:true"
+    onError: continue
+    note: A missing alert list never stops the channel
+    params:
+      url: "=https://api.pagerduty.com/incidents/{{ encodeURIComponent($('Read event').first().json.incident.id) }}/alerts"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendHeaders: true
+      headerParameters: {parameters: [{name: Accept, value: application/vnd.pagerduty+json;version=2}]}
+      sendQuery: true
+      queryParameters: {parameters: [{name: limit, value: "25"}]}
+  - name: Wait for context
+    type: merge
+    after: [Read incident channels, Read service card, Fetch on-call people, Fetch alerts]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const e = $('Read event').first().json;
+      const { priorityOrder, openAt, askAt, joinMinutes, reviewMinutes } = $('Settings').first().json;
+      const card = $('Read service card').first().json;
+      return [{ json: {
+        now: e.now, event: e.event, incident: e.incident,
+        // A service without a card counts as tier 3.
+        service: { id: e.serviceId, name: e.serviceName, tier: card.tier ?? 3, runbookUrl: card.runbookUrl ?? null, dashboardUrl: card.dashboardUrl ?? null },
+        channels: $('Read incident channels').all().map((i) => i.json).filter((r) => r.incidentId !== undefined),
+        oncalls: $('Fetch on-call people').first().json.oncalls.map((o) => ({ userId: o.user.id, name: o.user.name ?? o.user.summary, email: o.user.email ?? null, level: o.escalation_level })),
+        alerts: ($('Fetch alerts').first().json.alerts ?? []).map((a) => a.summary).filter(Boolean),
+        settings: { priorityOrder, openAt, askAt, joinMinutes, reviewMinutes },
+      } }];
+
+  - {name: Choose action, section: 3. Decide, type: logic}
+  - name: Log decision
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "UPDATE incident_events SET action = $2, reason = $3 WHERE event_id = $1 RETURNING event_id"
+      options: {queryReplacement: "={{ [$('Read event').first().json.event.id, $json.action, $json.reason] }}"}
+  - {name: Route by action, type: switch, after: Choose action, route: "['open', 'ask', 'join', 'update', 'close', 'ignore'].indexOf($json.action)", outputs: 6}
+  - name: Ask triage
+    type: slack
+    after: "Route by action:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.triageChannel }}"}
+      message: "={{ $json.text }}\n\nOpen an incident channel? Reason for asking: {{ $json.reason }}."
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 30, resumeUnit: minutes}}}
+  - {name: "Open it?", type: if, when: "$json.data?.approved === true"}
+  - name: Log declined
+    type: postgres
+    after: "Open it?:false"
+    params:
+      operation: executeQuery
+      query: "UPDATE incident_events SET action = 'declined' WHERE event_id = $1 RETURNING event_id"
+      options: {queryReplacement: "={{ [$('Read event').first().json.event.id] }}"}
+
+  - name: Claim incident
+    section: 4. Open the channel once
+    type: postgres
+    after: ["Route by action:0", "Open it?:true"]
+    always: true
+    note: Two events for one incident can arrive together
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO incident_channels AS c (incident_id, service_id, priority, claimed_at) VALUES ($1, $2, $3, now())
+        ON CONFLICT (incident_id) DO UPDATE SET claimed_at = now(), priority = EXCLUDED.priority, parent_id = NULL, channel_id = NULL
+        WHERE c.parent_id IS NOT NULL OR (c.channel_id IS NULL AND c.claimed_at < now() - interval '2 minutes')
+        RETURNING incident_id AS "incidentId"
+      options: {queryReplacement: "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.serviceId, $('Read event').first().json.incident.priority] }}"}
+  - {name: "Ours to open?", type: if, when: "Boolean($json.incidentId)"}
+  - name: Create channel
+    type: httpRequest
+    after: "Ours to open?:true"
+    note: Raw API, so that a taken name is an answer and not a crash
+    params:
+      method: POST
+      url: https://slack.com/api/conversations.create
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ name: $('Choose action').first().json.channelName, is_private: false }) }}"
+  - {name: "Created?", type: if, when: "$json.ok === true"}
+  - name: Create under second name
+    type: httpRequest
+    after: "Created?:false"
+    note: Left over from a run that crashed before saving
+    params:
+      method: POST
+      url: https://slack.com/api/conversations.create
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ name: $('Choose action').first().json.channelName + '-b', is_private: false }) }}"
+  - {name: "Created now?", type: if, when: "$json.ok === true"}
+  - name: Report failure
+    type: slack
+    after: "Created now?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.feedChannel }}"}, text: "=:warning: No channel could be created for this incident (Slack said {{ $json.error }}). Use this channel.\n{{ $('Choose action').first().json.text }}"}
+  - name: Save channel
+    type: postgres
+    after: ["Created?:true", "Created now?:true"]
+    params:
+      operation: executeQuery
+      query: "UPDATE incident_channels SET channel_id = $2, channel_name = $3, opened_at = now(), closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\""
+      options: {queryReplacement: "={{ [$('Read event').first().json.incident.id, $json.channel.id, $json.channel.name] }}"}
+
+  - name: Save new priority
+    section: 5. Bring people in
+    type: postgres
+    after: "Route by action:3"
+    params:
+      operation: executeQuery
+      query: "UPDATE incident_channels SET priority = $2, closed_at = NULL WHERE incident_id = $1 RETURNING channel_id AS \"channelId\", channel_name AS \"channelName\""
+      options: {queryReplacement: "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.incident.priority] }}"}
+  - name: People to invite
+    type: code
+    after: [Save channel, Save new priority]
+    code: |
+      const { channelId, channelName } = $input.first().json;
+      // The duty manager is always asked, so a wrong on-call list never leaves the channel empty.
+      const people = $('Choose action').first().json.people.filter((p) => p.email).map(({ name, email }) => ({ name, email }));
+      const manager = $('Settings').first().json.dutyManagerEmail;
+      if (!people.some((p) => p.email === manager)) people.push({ name: 'Duty manager', email: manager });
+      return [{ json: { channelId, channelName, people } }];
+  - name: One item per person
+    type: splitOut
+    params: {fieldToSplitOut: people, options: {}}
+  - name: Find in Slack
+    type: httpRequest
+    note: Answers ok false for an unknown address
+    params:
+      url: https://slack.com/api/users.lookupByEmail
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: email, value: "={{ $json.email }}"}]}
+  - name: Match people
+    type: code
+    code: |
+      const { channelId, channelName, people } = $('People to invite').first().json;
+      const out = $('Choose action').first().json;
+      const found = $input.all().map((i) => i.json);
+      const users = found.filter((r) => r.ok && !r.user.deleted).map((r) => r.user.id);
+      const missing = [...out.people.filter((p) => !p.email).map((p) => p.name), ...people.filter((_, i) => !found[i].ok || found[i].user.deleted).map((p) => p.name)];
+      const note = missing.length ? `\n:warning: Not reachable in Slack: ${missing.join(', ')}. Phone them.` : '';
+      return [{ json: { channelId, channelName, users: users.join(','), text: out.text + note } }];
+  - {name: "Anyone found?", type: if, when: "$json.users !== ''"}
+  - name: Invite people
+    type: httpRequest
+    after: "Anyone found?:true"
+    note: With force, one bad account does not block the others
+    params:
+      method: POST
+      url: https://slack.com/api/conversations.invite
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ channel: $json.channelId, users: $json.users, force: true }) }}"
+  - name: Post brief
+    type: slack
+    after: ["Anyone found?:false", Invite people]
+    params: {select: channel, channelId: {__rl: true, mode: id, value: "={{ $('Match people').first().json.channelId }}"}, text: "={{ $('Match people').first().json.text }}", otherOptions: {includeLinkToWorkflow: false}}
+
+  - name: Set topic
+    section: 6. Make it easy to find
+    type: slack
+    params: {resource: channel, operation: setTopic, channelId: {__rl: true, mode: id, value: "={{ $('Match people').first().json.channelId }}"}, topic: "={{ $('Choose action').first().json.topic }}"}
+  - {name: "New channel?", type: if, after: Post brief, when: "$('Choose action').first().json.action !== 'update'"}
+  - name: Pin brief
+    type: httpRequest
+    after: "New channel?:true"
+    params:
+      method: POST
+      url: https://slack.com/api/pins.add
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ channel: $('Match people').first().json.channelId, timestamp: $('Post brief').first().json.message.ts }) }}"
+  - name: Announce in feed
+    type: slack
+    after: "New channel?:true"
+    note: One line for each incident, for everyone else
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.feedChannel }}"}, text: "=Incident channel <#{{ $('Match people').first().json.channelId }}> is open. {{ $('Choose action').first().json.topic }}", otherOptions: {includeLinkToWorkflow: false}}
+  - name: Note in PagerDuty
+    type: httpRequest
+    after: "New channel?:true"
+    note: Phone responders see where to go
+    params:
+      method: POST
+      url: "=https://api.pagerduty.com/incidents/{{ encodeURIComponent($('Read event').first().json.incident.id) }}/notes"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendHeaders: true
+      headerParameters: {parameters: [{name: Accept, value: application/vnd.pagerduty+json;version=2}, {name: From, value: "={{ $('Settings').first().json.pagerdutyFrom }}"}]}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ note: { content: 'Slack channel: #' + $('Match people').first().json.channelName } }) }}"
+
+  - name: Post in open channel
+    section: 7. Related and resolved incidents
+    type: slack
+    after: "Route by action:2"
+    params: {select: channel, channelId: {__rl: true, mode: id, value: "={{ $json.channelId }}"}, text: "={{ $json.text }}", otherOptions: {includeLinkToWorkflow: false}}
+  - name: Link to that channel
+    type: postgres
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO incident_channels (incident_id, parent_id, service_id, priority, channel_id, channel_name, claimed_at, opened_at)
+        SELECT $1, incident_id, service_id, $2, channel_id, channel_name, now(), now() FROM incident_channels WHERE channel_id = $3 AND parent_id IS NULL
+        ON CONFLICT (incident_id) DO NOTHING RETURNING incident_id
+      options: {queryReplacement: "={{ [$('Read event').first().json.incident.id, $('Read event').first().json.incident.priority, $('Choose action').first().json.channelId] }}"}
+  - name: Post resolution
+    type: slack
+    after: "Route by action:4"
+    params: {select: channel, channelId: {__rl: true, mode: id, value: "={{ $json.channelId }}"}, text: "={{ $json.text }}", otherOptions: {includeLinkToWorkflow: false}}
+  - name: Mark topic resolved
+    type: slack
+    params: {resource: channel, operation: setTopic, channelId: {__rl: true, mode: id, value: "={{ $('Choose action').first().json.channelId }}"}, topic: "={{ $('Choose action').first().json.topic }}"}
+  - name: Close record
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "UPDATE incident_channels SET closed_at = now() WHERE incident_id = $1 RETURNING incident_id"
+      options: {queryReplacement: "={{ [$('Read event').first().json.incident.id] }}"}
+  - {name: "Review due?", type: if, after: "Route by action:4", when: "$json.review"}
+  - name: Open review task
+    type: jira
+    after: "Review due?:true"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Incident review: #{{ $('Read event').first().json.incident.number }} {{ $('Read event').first().json.incident.title }}"
+      additionalFields: {description: "=Lasted {{ $json.minutes }} minutes. Slack channel: #{{ $json.channelName }}. {{ $('Read event').first().json.incident.url }}"}

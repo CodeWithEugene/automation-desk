@@ -1,0 +1,241 @@
+nodes:
+  - name: Every morning
+    section: 1. Find open payouts
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 7}]}}
+  - name: Settings
+    type: set
+    json: {companyId: YOUR_COMPANY_ID, homeCurrency: usd, channel: "#finance", jiraProjectId: "10000", jiraIssueTypeId: "10001", lookbackDays: 21, bankWindowDays: 5, waitDays: 3, accounts: {bank: "35", clearing: "92", fees: "93", refunds: "94", disputes: "95"}}
+  - name: List recent payouts
+    type: httpRequest
+    note: Three weeks, so a payout that fails after it was paid is seen too
+    params:
+      url: https://api.stripe.com/v1/payouts
+      authentication: predefinedCredentialType
+      nodeCredentialType: stripeApi
+      sendQuery: true
+      queryParameters: {parameters: [{name: "arrival_date[gte]", value: "={{ Math.floor(Date.parse(new Date().toISOString()) / 86400000 - $json.lookbackDays) * 86400 }}"}, {name: limit, value: "100"}]}
+  - name: Read earlier results
+    type: postgres
+    after: Settings
+    always: true
+    params:
+      operation: executeQuery
+      query: SELECT payout_id, state, detail, journal_id FROM payout_checks
+      options: {}
+  - name: Wait for both lists
+    type: merge
+    after: [List recent payouts, Read earlier results]
+    params: {}
+  - name: Choose payouts
+    type: code
+    code: |
+      // Open means: not booked yet, not refused, or booked and failed afterwards.
+      const now = new Date().toISOString();
+      const list = $('List recent payouts').first().json;
+      const records = $('Read earlier results').all().map((i) => i.json);
+      const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
+      const failed = (p) => ['failed', 'canceled'].includes(p.status);
+      const payouts = list.data.map((p) => {
+        const r = records.find((x) => x.payout_id === p.id);
+        return { id: p.id, amount: p.amount, currency: p.currency, status: p.status, arrivalDate: day(p.arrival_date), reconciliation: p.reconciliation_status, failureCode: p.failure_code ?? null,
+          traceId: p.trace_id?.value ?? null, record: r ? { state: r.state, detail: r.detail ?? null, journalId: r.journal_id ?? null } : null };
+      }).filter((p) => (p.record?.state === 'posted' ? failed(p) : !['rejected', 'reversed'].includes(p.record?.state)))
+        .sort((a, b) => (a.arrivalDate + a.id < b.arrivalDate + b.id ? -1 : 1));
+      return [{ json: { now, payouts, listed: payouts.filter((p) => p.status === 'paid' && p.reconciliation === 'completed'), since: day(Date.parse(now) / 1000 - ($('Settings').first().json.lookbackDays + 1) * 86400) } }];
+  - {name: "Anything open?", type: if, when: "$json.payouts.length > 0"}
+  - name: Log quiet day
+    type: postgres
+    after: "Anything open?:false"
+    params:
+      operation: executeQuery
+      query: "INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, 0, 0, 0, 0) RETURNING id"
+      options: {queryReplacement: "={{ [$json.now] }}"}
+
+  - name: One item per payout
+    section: 2. Collect the evidence
+    type: splitOut
+    after: "Anything open?:true"
+    params: {fieldToSplitOut: listed, options: {}}
+  - name: Fetch payout contents
+    type: httpRequest
+    note: Follows has_more, one page after another
+    params:
+      url: https://api.stripe.com/v1/balance_transactions
+      authentication: predefinedCredentialType
+      nodeCredentialType: stripeApi
+      sendQuery: true
+      queryParameters: {parameters: [{name: payout, value: "={{ $json.id }}"}, {name: limit, value: "100"}]}
+      options: {pagination: {pagination: {paginationMode: responseContainsNextURL, nextURL: "={{ typeof $response === 'undefined' ? '' : 'https://api.stripe.com/v1/balance_transactions?starting_after=' + $response.body.data.at(-1)?.id }}", paginationCompleteWhen: other, completeExpression: "={{ typeof $response === 'undefined' || !$response.body.has_more }}"}}}
+  - name: Join the pages
+    type: code
+    code: |
+      // Pages arrive in payout order. A page without has_more closes its payout.
+      const { listed } = $('Choose payouts').first().json;
+      const contents = {};
+      let n = 0;
+      for (const item of $input.all()) {
+        const page = item.json, id = listed[n].id;
+        contents[id] = [...(contents[id] ?? []), ...page.data.filter((t) => t.type !== 'payout')
+          .map((t) => ({ category: t.reporting_category, amount: t.amount, fee: t.fee, net: t.net, currency: t.currency, source: t.source ?? null }))];
+        if (!page.has_more) n += 1;
+      }
+      return [{ json: { contents, charges: Object.values(contents).flat().filter((l) => l.category === 'charge').map((l) => l.source) } }];
+  - name: Read sales ledger
+    type: postgres
+    always: true
+    note: Are these payments in the books, with the same amount?
+    params:
+      operation: executeQuery
+      query: "SELECT charge_id, amount_minor::int AS amount FROM sales_ledger WHERE charge_id IN (SELECT jsonb_array_elements_text($1::jsonb))"
+      options: {queryReplacement: "={{ [JSON.stringify($json.charges)] }}"}
+  - name: Read bank lines
+    type: postgres
+    after: "Anything open?:true"
+    always: true
+    note: Only lines that no payout has used
+    params:
+      operation: executeQuery
+      query: "SELECT id, booked_on::text AS date, amount::float8 AS amount, lower(currency) AS currency, description FROM bank_lines WHERE booked_on >= $1::date AND id NOT IN (SELECT bank_line_id FROM payout_checks WHERE bank_line_id IS NOT NULL)"
+      options: {queryReplacement: "={{ [$json.since] }}"}
+  - name: Wait for ledger and bank
+    type: merge
+    after: [Read sales ledger, Read bank lines]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const { now, payouts, listed } = $('Choose payouts').first().json;
+      const { homeCurrency, bankWindowDays, waitDays, accounts } = $('Settings').first().json;
+      const contents = listed.length ? $('Join the pages').first().json.contents : {};
+      const ledger = listed.length ? $('Read sales ledger').all().map((i) => i.json).filter((s) => s.charge_id) : [];
+      return [{ json: {
+        now, today: now.slice(0, 10), homeCurrency,
+        payouts: payouts.map((p) => ({ ...p, lines: contents[p.id] ?? [] })),
+        bankLines: $('Read bank lines').all().map((i) => i.json).filter((b) => b.id),
+        ledger: ledger.map((s) => ({ chargeId: s.charge_id, amount: s.amount })),
+        settings: { bankWindowDays, waitDays, accounts },
+      } }];
+
+  - {name: Reconcile payouts, section: 3. Decide, type: logic}
+  - name: Log this run
+    type: postgres
+    params:
+      operation: executeQuery
+      query: "INSERT INTO payout_runs (ran_at, posted, asked, stopped, waiting) VALUES ($1::timestamptz, $2, $3, $4, $5) RETURNING id"
+      options: {queryReplacement: "={{ [$('Build input').first().json.now, $json.post.length, $json.ask.length, $json.stop.length, $json.wait.length] }}"}
+  - {name: "Ready to book?", type: if, after: Reconcile payouts, when: "$json.post.length > 0"}
+  - {name: "Books disagree?", type: if, after: Reconcile payouts, when: "$json.ask.length > 0"}
+  - {name: "Needs a person?", type: if, after: Reconcile payouts, when: "$json.stop.length > 0"}
+
+  - name: One item per journal
+    section: 4. Book in QuickBooks
+    type: splitOut
+    after: "Ready to book?:true"
+    params: {fieldToSplitOut: post, options: {}}
+  - name: Look for the journal
+    type: httpRequest
+    note: A crash after booking must not book twice
+    params:
+      url: "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/query"
+      authentication: predefinedCredentialType
+      nodeCredentialType: quickBooksOAuth2Api
+      sendQuery: true
+      queryParameters: {parameters: [{name: query, value: "=select Id, DocNumber from JournalEntry where DocNumber = '{{ $json.journal.DocNumber }}'"}]}
+  - name: Compare with QuickBooks
+    type: code
+    code: |
+      const post = $('Reconcile payouts').first().json.post;
+      return $input.all().map((item, i) => ({ json: { ...post[i], existing: item.json.QueryResponse?.JournalEntry?.[0]?.Id ?? null } }));
+  - {name: "Already booked?", type: if, when: "$json.existing !== null"}
+  - name: Create journal
+    type: httpRequest
+    after: "Already booked?:false"
+    params:
+      method: POST
+      url: "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/journalentry"
+      authentication: predefinedCredentialType
+      nodeCredentialType: quickBooksOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.journal) }}"
+  - name: Wait for all journals
+    type: merge
+    after: ["Already booked?:true", Create journal]
+    params: {}
+  - name: Pair payouts and journals
+    type: code
+    code: |
+      // New journals are found by the document number QuickBooks returns.
+      const created = $input.all().map((i) => i.json.JournalEntry).filter(Boolean);
+      const rows = $('Compare with QuickBooks').all().map((i) => i.json).map((p) => ({ payoutId: p.payoutId, bankLineId: p.bankLineId, journalId: p.existing ?? created.find((j) => j.DocNumber === p.journal.DocNumber)?.Id ?? null }));
+      return [{ json: { rows: JSON.stringify(rows) } }];
+  - name: Remember booked payouts
+    type: postgres
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO payout_checks (payout_id, state, bank_line_id, journal_id, updated_at)
+        SELECT "payoutId", 'posted', "bankLineId", "journalId", now() FROM jsonb_to_recordset($1::jsonb) AS r("payoutId" text, "bankLineId" text, "journalId" text)
+        ON CONFLICT (payout_id) DO UPDATE SET state = 'posted', bank_line_id = EXCLUDED.bank_line_id, journal_id = EXCLUDED.journal_id, updated_at = now() RETURNING payout_id
+      options: {queryReplacement: "={{ [$json.rows] }}"}
+  - name: Tell finance
+    type: slack
+    after: Pair payouts and journals
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $('Reconcile payouts').first().json.postText }}"}
+
+  - name: Record questions
+    section: 5. Ask when the books disagree
+    type: postgres
+    after: "Books disagree?:true"
+    note: Tomorrow's run then does not ask again
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO payout_checks (payout_id, state, detail, updated_at)
+        SELECT "payoutId", 'asked', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r("payoutId" text, detail text)
+        ON CONFLICT (payout_id) DO UPDATE SET state = 'asked', detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.ask)] }}"}
+  - name: One question for all
+    type: code
+    code: "return [{ json: { text: $('Reconcile payouts').first().json.askText } }];"
+  - name: Ask the accountant
+    type: slack
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      message: "={{ $json.text }}"
+      approvalOptions: {values: {approvalType: double}}
+  - name: Save the answer
+    type: postgres
+    note: Tomorrow's run books approved payouts
+    params:
+      operation: executeQuery
+      query: "UPDATE payout_checks SET state = $2, updated_at = now() WHERE state = 'asked' AND payout_id IN (SELECT jsonb_array_elements($1::jsonb) ->> 'payoutId') RETURNING payout_id"
+      options: {queryReplacement: "={{ [JSON.stringify($('Reconcile payouts').first().json.ask), $json.data?.approved === true ? 'approved' : 'rejected'] }}"}
+
+  - name: Record findings
+    section: 6. Hand over what cannot be booked
+    type: postgres
+    after: "Needs a person?:true"
+    note: The same finding is reported once
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO payout_checks (payout_id, state, detail, updated_at)
+        SELECT "payoutId", 'flagged', detail, now() FROM jsonb_to_recordset($1::jsonb) AS r("payoutId" text, detail text)
+        ON CONFLICT (payout_id) DO UPDATE SET state = CASE WHEN payout_checks.state = 'posted' THEN 'reversed' ELSE 'flagged' END, detail = EXCLUDED.detail, updated_at = now() RETURNING payout_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.stop)] }}"}
+  - name: Warn finance
+    type: slack
+    after: "Needs a person?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "=:warning: {{ $json.stopText }}"}
+  - name: Open payout issue
+    type: jira
+    after: "Needs a person?:true"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Stripe payout to check: {{ $json.stop.map((s) => s.payoutId).join(', ') }}"
+      additionalFields: {description: "={{ $json.stopText }}"}

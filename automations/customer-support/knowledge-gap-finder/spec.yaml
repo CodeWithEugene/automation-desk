@@ -1,0 +1,71 @@
+title: Knowledge gap finder
+summary: Groups last week's solved Zendesk tickets into questions, compares what agents answered with what the help centre says, and proposes the few articles worth writing, correcting or renaming.
+effort: M
+tags: [zendesk, linear, help-centre, documentation, claude]
+problem: >
+  Agents answer the same questions every week and nobody writes the article. When somebody does look, they read hundreds of tickets by hand once a year.
+  The result is a list of missing articles, although many gaps are something else: an article that is wrong, one that customers cannot find,
+  or a question that no article can answer because it depends on the account. Afterwards nobody checks whether the new article reduced the questions.
+who: [Support operations, Technical writers and docs leads, Customer education teams]
+bottlenecks:
+  - {before: Somebody reads and tags tickets by hand to find frequent questions, after: "Solved tickets are grouped every Monday, counted by customer and matched to earlier topics"}
+  - {before: Every gap becomes a request for a new article, after: "Each topic is sorted into write, extend, correct, rename, or solve in the product"}
+  - {before: Writers have to ask support for the right answer, after: "The task quotes an agent's answer and links the tickets"}
+  - {before: Nobody knows if an article helped, after: "Four weeks after a task is finished, questions per week are compared with the count from before"}
+trigger: {type: schedule, detail: "Every Monday at 06:00, for tickets solved in the 7 days before."}
+inputs:
+  - {name: topics, type: "list of {topicId, title, question, search, fixedAnswer, ticketIds, customers, articles, answers, reading}", source: Zendesk and Claude, required: true, notes: "Up to 8 questions from at least 3 customers. reading compares answers and articles, with quotes"}
+  - {name: history, type: "list of {loggedAt, topicId, title, customers, action}", source: Topics tab, required: true, notes: One row per topic and week}
+  - {name: tasks, type: "list of {topicId, identifier, createdAt, completedAt, canceledAt}", source: Linear, required: true, notes: Tasks with the label knowledge-gap}
+  - {name: solved, type: number, source: Zendesk, required: true, notes: Solved tickets read}
+  - {name: error, type: text or null, source: Claude, required: false, notes: Set when the grouping failed}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Tasks per week (5), days to settle (28), days a no lasts (56)"}
+outputs:
+  - {name: tasks, type: "list of {topicId, title, priority, description}", destination: Linear, notes: Only after approval}
+  - {name: question, type: text, destination: Docs lead in Slack}
+  - {name: rows, type: "list of {topicId, title, customers, gap, action, reason}", destination: Topics tab, notes: The memory of the flow}
+  - {name: digest, type: text, destination: Slack}
+steps:
+  - {name: Every Monday, kind: trigger, detail: "Reads the tasks in Linear and the topic history.", make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read solved tickets, kind: fetch, detail: "Gets up to 100 tickets and drops spam, merged and automatically closed ones.", make: Zendesk, zapier: Zendesk}
+  - {name: Group into questions, kind: ai, detail: Claude groups tickets that need the same answer and reuses known topics., make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Keep frequent topics, kind: logic, detail: "Counts different customers, uses each ticket once, and drops ticket numbers that do not exist.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Collect both answers, kind: fetch, detail: "Searches the public help centre and reads the agents' replies in two tickets for each topic.", make: Zendesk, zapier: Zendesk}
+  - {name: Compare, kind: ai, detail: "Claude says whether the article covers, lacks or contradicts the answer, and quotes both.", make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Judge the gap, kind: decision, detail: "Checks the quotes, names the kind of gap, and looks at earlier work on the topic.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Agree on the work, kind: human, detail: "The docs lead sees at most 5 tasks. A no keeps the topics quiet for 8 weeks.", make: Slack, zapier: Slack}
+  - {name: Create tasks, kind: action, detail: "Each task has the question, the agents' answer, the article and ticket links.", make: Linear, zapier: Linear}
+  - {name: Remember, kind: store, detail: Writes one row for each topic and week., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "A topic needs 3 different customers in the week. One customer with five tickets counts once."
+  - "The answer depends on the account: no article. It is listed as work for the product or for a self-service action."
+  - "No article and an agent's answer that is quoted correctly: write. Article lacks part of it: extend. Article contradicts the agents: correct, with high priority."
+  - "The article answers the question and is 28 days old or more: rename it with the words customers use. Newer articles get time to work."
+  - "Two agents who contradict each other, or a claim whose quote of at least 15 characters is not in the text, go to a person."
+  - "A topic with an open task gets no second task."
+  - "A finished task is judged after 28 days. If customers per week are above 70% of the count from before, it is proposed again."
+  - "At most 5 tasks a week: corrections first, then repeats, then by number of customers. 10 customers or more give high priority."
+failure_modes:
+  - {what: Claude cannot group the tickets, handling: The digest says so and no task is proposed}
+  - {what: One comparison fails, handling: That topic is listed under Please look and the others go on}
+  - {what: "Claude gives a known question a new name", handling: "It gets a new topic and its history starts again. The approval message is the place to notice it"}
+  - {what: "Linear refuses to create a task", handling: "Linear can report an error with status 200, so check the first run. The topic has no task in Linear and is proposed again next week"}
+  - {what: The agents' answer is wrong, handling: "Two tickets are compared, and the task asks the writer to check with the product team"}
+idempotency: Linear is the record of started work. Each task ends with its topic number, so a second run finds it and does not create it again. A second run on the same Monday writes the topic rows twice, which raises the counts after a finished task.
+security: Up to 500 characters of each ticket, and the agents' replies in two tickets for each topic, go to Claude. Tasks contain a quote from an agent and ticket links, but no customer text. Check quotes for personal details before you approve. The help centre is searched without a login, so internal articles do not count as coverage.
+limits: It sees only customers who wrote to support. People who searched and gave up are in the search report of your help centre. Only the 100 newest solved tickets of the week are read. The change after a task is a comparison before and after, not proof that the article caused it.
+metrics: [Frequent questions without an article, Share of finished tasks that reduced questions, Days from proposal to published article, Customers per week on the top topics]
+setup:
+  - "Create a Google Sheet with a tab Topics: loggedAt, topicId, title, customers, gap, action, reason. Format topicId as plain text, so that it does not become a date."
+  - "In Linear, create the label knowledge-gap. Put its ID and the team ID in Settings."
+  - "Put your Zendesk address, help centre locale and Slack channel in Settings. Add tags of tickets that should not count to skipTags."
+  - "Connect Zendesk, Linear, Google Sheets, Slack and Anthropic."
+  - "Tell writers to keep the last line of the task and to close it when the article is live."
+ai:
+  role: "One call groups the tickets into questions. One call for each frequent question compares the agents' answers with the articles found."
+  guardrail: "Code counts the customers, checks that tickets and articles exist, and looks up every quote. A docs lead approves the tasks, and Claude writes no article."
+sources:
+  - {title: "HelpDocs: How we identified our knowledge base gaps", url: "https://blog.helpdocs.io/how-we-identified-our-knowledge-base-gaps/", note: "One team's manual review of a month of tickets. It took long, and many tickets needed automation instead of articles"}
+  - {title: "eesel AI: Support knowledge gap analysis", url: "https://www.eesel.ai/blog/en/support-knowledge-gap-analysis.md", note: "Kinds of gap, sorting by volume and by whether the answer is the same each time, and a recheck after 30 days"}
+  - {title: "Zendesk Support search reference", url: "https://support.zendesk.com/hc/en-us/articles/4408886879258-Zendesk-Support-search-reference", note: "Syntax for status and solved date"}
+  - {title: "Linear GraphQL API", url: "https://linear.app/developers/graphql", note: "Endpoint, API key header and issueCreate"}

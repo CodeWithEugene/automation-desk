@@ -1,0 +1,61 @@
+title: Pull request reviewer assignment by ownership and load
+summary: Picks reviewers for a new pull request from CODEOWNERS, open review load, holidays and risk, explains the choice, and tells a lead when nobody suitable is free.
+effort: M
+tags: [github, code-review, codeowners, engineering]
+problem: >
+  Pull requests wait because nobody knows who should look. CODEOWNERS requests a whole team, so each member assumes
+  another will answer. The usual fix is to tag the same two people, who become the queue. Round robin alone ignores
+  who owns the code, who is on leave and who already has five reviews open.
+who: [Engineering teams on GitHub, Tech leads, Open-source maintainers with a fixed reviewer group]
+bottlenecks:
+  - {before: A whole team is requested and everyone waits for someone else, after: Named people are requested with the reason written on the pull request}
+  - {before: The most helpful engineer collects every review, after: People at their open-request limit are skipped and ties go to whoever waited longest}
+  - {before: A migration is approved by whoever was free, after: Risk paths need two reviewers and one of them must be senior}
+trigger: {type: webhook, detail: "GitHub pull_request events. Only opened, reopened and ready_for_review on non-draft pull requests are handled."}
+inputs:
+  - {name: pr, type: "{repo, number, title, url, author, additions, deletions}", source: GitHub webhook, required: true}
+  - {name: files, type: array of paths, source: GitHub files API, required: true, notes: Renamed files count under both names}
+  - {name: codeowners, type: text or null, source: ".github/CODEOWNERS on the base branch", required: false}
+  - {name: openPrs, type: "array of {number, requested}", source: GitHub pulls API, required: true, notes: Open review load}
+  - {name: "reviews and requested", type: arrays, source: GitHub, required: true}
+  - {name: roster, type: "array of {login, slackId, teams, senior, maxOpen, awayUntil}", source: Google Sheet, required: true}
+  - {name: history, type: "array of {reviewers, assignedAt}", source: Google Sheet, required: false}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Large change at 400 lines, 4 open requests, risk path prefixes"}
+outputs:
+  - {name: status, type: "assign, no_reviewer or covered", destination: Routing}
+  - {name: reviewers, type: array of logins, destination: GitHub review request}
+  - {name: comment and message, type: text, destination: "Pull request and Slack", notes: The reason for each pick and who was skipped}
+  - {name: excluded, type: "array of {login, why}", destination: Comment}
+steps:
+  - {name: Pull request opened, kind: trigger, detail: Drafts and other actions are logged and ignored., make: GitHub webhook, zapier: GitHub trigger}
+  - {name: Read ownership, kind: fetch, detail: Changed files and CODEOWNERS from the base branch., make: GitHub API call, zapier: Webhooks by Zapier}
+  - {name: Read load and availability, kind: fetch, detail: "Open review requests, reviews already given, the roster and past assignments.", make: "GitHub and Google Sheets", zapier: "Webhooks and Google Sheets"}
+  - {name: Choose reviewers, kind: logic, detail: "Ranks free people by files owned, then load, then time since last asked.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Request the review, kind: action, detail: "Requests the reviewers, comments the reasons and pings them.", make: "GitHub and Slack", zapier: "GitHub and Slack"}
+  - {name: Escalate, kind: decision, detail: "No eligible person, no senior for a risky path, or a refusal from GitHub goes to the lead.", make: Router, zapier: Paths}
+  - {name: Keep the record, kind: store, detail: Every outcome is appended to the assignment log., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "One reviewer is needed. Two when more than 400 lines change or a file is under a risk path."
+  - "For each file the last matching CODEOWNERS line wins, as on GitHub. Team owners are expanded from the roster."
+  - "Never the author, never someone away today or at their open-request limit (default 4)."
+  - "Rank by files owned, then fewest open requests, then longest since last assigned."
+  - "A risky change needs a senior among the reviewers. If none is free, a lead decides."
+  - "Reviewers already requested or who approved or asked for changes count toward the number needed."
+failure_modes:
+  - {what: A roster login cannot be requested on the repository, handling: GitHub answers 422; the lead is told and the outcome is logged as refused}
+  - {what: No CODEOWNERS file, handling: Everyone free is ranked by load and the comment says no owner was found}
+  - {what: More than 100 changed files or open pull requests, handling: Only the first 100 are read. Add pagination for larger repositories}
+  - {what: Two pull requests arrive together, handling: Both may pick the same person before either request shows in the load}
+idempotency: Only opened, reopened and ready_for_review events act, and existing requests count, so a redelivered event finds the pull request covered and asks no one new.
+security: "Verify the webhook with a shared header. Use a fine-grained token with pull requests write on the chosen repositories only. CODEOWNERS is read from the base branch, so a pull request cannot change who reviews it."
+limits: "It reads CODEOWNERS only from .github/, not the root or docs/ folder, and does not support escaped spaces in paths. Branch protection still decides what may merge. Holidays come from the roster sheet, not a calendar."
+metrics: [Hours from opened to first review, Open review requests per person, Share of pull requests sent to a lead]
+setup:
+  - "Create a Google Sheet. Tab Team: login, slackId, teams, senior (yes or empty), maxOpen, awayUntil (YYYY-MM-DD). Tab Assignments: loggedAt, repo, prNumber, outcome, reviewers, detail."
+  - "Add a repository webhook for pull request events pointing at the webhook URL, with the secret header."
+  - "Connect GitHub, Slack and Google Sheets, then set the sheet ID, channels and risk paths in Settings."
+  - "Turn off automatic team review assignment in GitHub if it is on, so people are not asked twice."
+sources:
+  - {title: "GitHub Docs: About code owners", url: "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners", note: Pattern rules and file locations}
+  - {title: "GitHub Docs: Code review settings for your team", url: "https://docs.github.com/en/organizations/organizing-members-into-teams/managing-code-review-settings-for-your-team", note: The built-in round robin and load balance options that this extends}
+  - {title: "GitHub REST API: Review requests", url: "https://docs.github.com/en/rest/pulls/review-requests", note: Request body and the 422 answer for non-collaborators}

@@ -1,0 +1,186 @@
+nodes:
+  - name: Every morning
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 6}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, prometheusUrl: "https://prometheus.example.com", platformChannel: "#platform", escalationChannel: "#platform-leads", jiraProjectId: "10000", jiraIssueTypeId: "10001", deployHours: 24, remindDays: 7, maxNames: 20}
+  - name: Read endpoints
+    type: googleSheets
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Endpoints}
+  - name: Read earlier alerts
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Alerts}
+  - name: Check endpoint list
+    type: code
+    code: |
+      const text = (v) => String(v ?? '').trim();
+      const endpoints = [], problems = [];
+      $('Read endpoints').all().forEach((item, i) => {
+        const r = item.json, host = text(r.host).toLowerCase(), port = text(r.port) || '443', id = `${host}:${port}`;
+        if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || !/^\d+$/.test(port)) problems.push(`row ${i + 2} has no valid host and port`);
+        else if (endpoints.some((e) => e.id === id)) problems.push(`${id} is listed twice`);
+        else endpoints.push({ id, host, domain: text(r.domain).toLowerCase(), owner: text(r.owner) || 'nobody', ownerEmail: text(r.ownerEmail), channel: text(r.channel), renewal: text(r.renewal) === 'manual' ? 'manual' : 'automatic' });
+      });
+      const history = $input.all().map((i) => i.json).filter((r) => r.key).map((r) => ({ key: r.key, stage: text(r.stage), cause: text(r.cause), ticket: text(r.ticket), since: text(r.since), notifiedOn: text(r.notifiedOn) }));
+      const domains = [...new Set(endpoints.map((e) => e.domain).filter(Boolean))].map((domain) => ({ domain }));
+      return [{ json: { now: new Date().toISOString(), endpoints, problems, history, domains } }];
+
+  - name: Read served certificates
+    section: 2. Compare what is served with what was issued
+    type: httpRequest
+    note: Blackbox exporter results from every region
+    params:
+      url: "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: query, value: '{__name__=~"probe_success|probe_ssl_earliest_cert_expiry|probe_ssl_last_chain_info",job="tls"}'}]}
+  - name: One item per domain
+    type: splitOut
+    after: Check endpoint list
+    params: {fieldToSplitOut: domains, options: {}}
+  - name: Fetch issued certificates
+    type: httpRequest
+    onError: continue
+    note: crt.sh is often busy, so one call at a time
+    params:
+      url: https://crt.sh/
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: q, value: "={{ $json.domain }}"}
+          - {name: output, value: json}
+          - {name: exclude, value: expired}
+          - {name: deduplicate, value: "Y"}
+      options: {timeout: 60000, batching: {batch: {batchSize: 1, batchInterval: 5000}}, response: {response: {responseFormat: text, outputPropertyName: data}}}
+  - name: Wait for both
+    type: merge
+    after: [Read served certificates, Fetch issued certificates]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const plan = $('Check endpoint list').first().json;
+      const { deployHours, remindDays, maxNames, platformChannel, escalationChannel } = $('Settings').first().json;
+      const serial = (s) => String(s ?? '').toLowerCase().replace(/^0+/, '');
+      const names = (s, by) => String(s ?? '').toLowerCase().split(by).map((n) => n.trim()).filter(Boolean);
+
+      // One probe is one endpoint seen from one region. Its three metrics arrive as separate series.
+      const probes = [];
+      for (const { metric, value } of $('Read served certificates').first().json.data.result) {
+        const [, host, port] = metric.instance.match(/^(?:https?:\/\/)?([^/:]+)(?::(\d+))?/);
+        const endpoint = `${host.toLowerCase()}:${port ?? 443}`, region = metric.region ?? 'default';
+        let p = probes.find((x) => x.endpoint === endpoint && x.region === region);
+        if (!p) probes.push(p = { endpoint, region, up: false, serial: '', names: [], expires: null });
+        if (metric.__name__ === 'probe_success') p.up = Number(value[1]) === 1;
+        else if (metric.__name__ === 'probe_ssl_earliest_cert_expiry') p.expires = `${new Date(Number(value[1]) * 1000).toISOString().slice(0, 19)}Z`;
+        else { p.serial = serial(metric.serialnumber); p.names = names(metric.subjectalternative, ','); }
+      }
+      const replies = plan.domains.length ? $('Fetch issued certificates').all().map((i) => i.json) : [];
+      const logs = plan.domains.map(({ domain }, i) => {
+        let list = null;
+        try { list = JSON.parse(replies[i].data); } catch { /* an error page or a failed request */ }
+        if (!Array.isArray(list)) return { domain, ok: false, certs: [] };
+        return { domain, ok: true, certs: list.map((c) => ({ serial: serial(c.serial_number), names: names(c.name_value, '\n'), notBefore: `${c.not_before.slice(0, 19)}Z`, notAfter: `${c.not_after.slice(0, 19)}Z` })) };
+      });
+      return [{ json: { now: plan.now, endpoints: plan.endpoints, problems: plan.problems, probes, logs, history: plan.history, settings: { deployHours, remindDays, maxNames, platformChannel, escalationChannel } } }];
+
+  - {name: Judge certificates, section: 3. Decide, type: logic}
+  - {name: Route by status, type: switch, route: "['blocked', 'changes', 'quiet'].indexOf($json.status)", outputs: 3}
+  - name: Report blind spot
+    type: slack
+    after: "Route by status:0"
+    note: Silence must not look like good news
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.platformChannel }}"}, text: "=:warning: TLS check did not run. {{ $json.message }}"}
+
+  - name: One item per page
+    section: 4. Tell people
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: pages, options: {}}
+  - name: Page or resolve
+    type: httpRequest
+    note: The credential adds routing_key to the body
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json) }}"
+  - name: One item per channel
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: posts, options: {}}
+  - name: Post to owners
+    type: slack
+    note: One message for each channel, worst first
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}", otherOptions: {includeLinkToWorkflow: false, unfurl_links: false}}
+  - name: One item per email
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: emails, options: {}}
+  - name: Email buyer
+    type: gmail
+    note: Only for certificates renewed by hand
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+
+  - name: One item per ticket
+    section: 5. Track until fixed
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: tickets, options: {}}
+  - name: Open ticket
+    type: jira
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.summary }}"
+      additionalFields: {description: "={{ $json.description }}"}
+  - name: One item per comment
+    type: splitOut
+    after: "Route by status:1"
+    params: {fieldToSplitOut: comments, options: {}}
+  - name: Comment on ticket
+    type: jira
+    params: {resource: issueComment, operation: add, issueKey: "={{ $json.ticket }}", comment: "={{ $json.text }}"}
+
+  - name: Wait for tickets
+    section: 6. Remember
+    type: merge
+    after: ["Route by status:1", Open ticket, Post to owners]
+    note: Saved only after people were told
+    params: {}
+  - name: Rows to save
+    type: code
+    code: |
+      // Jira answers in the order the tickets were sent.
+      const created = $input.all().map((i) => i.json).filter((r) => r.key && r.self).map((r) => r.key);
+      const rows = $('Judge certificates').first().json.rows.map(({ newTicket, ...r }) => ({ ...r, ticket: newTicket ? created.shift() ?? '' : r.ticket }));
+      return [{ json: { rows } }];
+  - name: One item per row
+    type: splitOut
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Save alert state
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Alerts}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - name: Log run
+    type: googleSheets
+    after: Judge certificates
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {ranAt: "={{ $('Build input').first().json.now }}", status: "={{ $json.status }}", summary: "={{ $json.message }}"}, schema: []}

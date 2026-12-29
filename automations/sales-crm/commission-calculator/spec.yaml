@@ -1,0 +1,66 @@
+title: Sales commission calculator
+summary: Fixes the commission of each won deal, releases it as the customer pays, takes it back when an invoice is credited, and emails statements after finance agrees.
+effort: L
+tags: [commission, hubspot, stripe, finance, postgres]
+problem: >
+  Commission is worked out once a month in a spreadsheet that only one person understands. Deals that cross a quota tier get one rate for the whole amount, splits add up to 90%,
+  and people are paid for deals whose customers never paid. When an invoice is credited later, nobody remembers to take the commission back.
+  Reps cannot see how their number came about, so they keep a second spreadsheet and argue about the difference.
+who: [Finance teams, Revenue operations, Sales managers]
+bottlenecks:
+  - {before: One person spends days on a spreadsheet, after: "The whole month is ready for one decision on the second of the next month"}
+  - {before: The rate of a deal changes when somebody edits an old deal, after: "The commission is fixed once in a ledger. Later changes are reported, not applied"}
+  - {before: Commission is paid on deals that are never paid for, after: Each payment releases its share and each credit note takes its share back}
+  - {before: "Reps get a number without an explanation", after: "Each statement lists every invoice, every tier and the distance to the next one"}
+trigger: {type: schedule, detail: "The second of each month at 06:00, for the month before."}
+inputs:
+  - {name: plans, type: "array of {repId, name, email, quota, tiers}", source: Plans tab, required: true, notes: "Quarterly quota, and tiers such as 0:8, 100:10, 130:12"}
+  - {name: deals, type: "array of {id, name, amount, currency, closedOn, ownerId, split}", source: HubSpot, required: true, notes: "Won deals of the quarter. Amount without tax"}
+  - {name: events, type: "array of {id, kind, dealId, on, cash, currency, number}", source: Stripe, required: true, notes: "Paid invoices and credit notes of the last 90 days, in cents and without tax"}
+  - {name: ledger, type: "array of {entryId, kind, repId, dealId, amount, basis, on, details}", source: Postgres, required: true, notes: "Fixed commissions, earlier payments and balances"}
+  - {name: rules, type: object, source: Settings, required: true, notes: "Currency, clawback window and the limit for an unusual amount"}
+outputs:
+  - {name: statements, type: array, destination: Gmail and payroll sheet, notes: One for each person}
+  - {name: entries, type: array, destination: Postgres, notes: Every amount with the invoice or deal behind it}
+  - {name: approval, type: text, destination: Finance, notes: Total and one line for each person}
+  - {name: problems, type: "array of text", destination: Sales operations, notes: Deals and invoices that are left out}
+steps:
+  - {name: Choose the month, kind: trigger, detail: "Takes the last full month and its quarter. Stops when the month is already saved.", make: Scheduler and Postgres, zapier: Schedule and Postgres}
+  - {name: Collect plans and won deals, kind: fetch, detail: Reads the plans and all deals won in the quarter., make: Google Sheets and HubSpot, zapier: Google Sheets and HubSpot}
+  - {name: Collect cash, kind: fetch, detail: "Reads all pages of paid invoices and credit notes and removes tax.", make: Stripe, zapier: Webhooks to Stripe}
+  - {name: Read the ledger, kind: fetch, detail: "Reads fixed commissions, earlier payments and carried balances.", make: Postgres, zapier: Postgres}
+  - {name: Calculate commission, kind: logic, detail: "Fixes new deals tier by tier, then releases or takes back a share for each payment and credit.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report what does not add up, kind: action, detail: "Sends wrong splits, missing links and changed amounts to sales operations.", make: Slack, zapier: Slack}
+  - {name: Ask finance, kind: human, detail: "Shows each amount and marks unusual ones. No, or no answer in five days, saves nothing.", make: Slack, zapier: Slack}
+  - {name: Save the month, kind: store, detail: Writes all entries in one statement., make: Postgres, zapier: Postgres}
+  - {name: Send statements, kind: action, detail: "Emails each person and adds the payable amounts to the payroll sheet. Nobody is paid by this workflow.", make: Gmail and Google Sheets, zapier: Gmail and Google Sheets}
+decision_rules:
+  - "Tiers are marginal. A deal that crosses a tier earns the lower rate up to the border and the higher rate above it."
+  - "Attainment counts the deals of the quarter in the order in which they were won. The close date decides."
+  - "A split must add up to 100% and name people with a plan. Otherwise the deal earns nothing until it is corrected."
+  - "Commission is earned on cash without tax. A customer who paid half releases half, and paying more than the deal amount releases nothing more."
+  - "A credit note after payment takes back its share up to 365 days after the deal was won. A credit before payment changes nothing."
+  - "A negative month is carried over and never charged to the person."
+  - "An amount above 2.5 times the average of the last six statements is marked, if there are at least three."
+failure_modes:
+  - {what: An invoice has no deal_id in its metadata, handling: "It is reported with its number. After the correction the next run picks it up, for up to 90 days"}
+  - {what: Somebody changes the amount of a won deal, handling: "The fixed commission stays and the change is reported. Finance decides on a correction in the ledger"}
+  - {what: The run stops after the ledger is saved but before all emails are sent, handling: "The next run finds the month saved and does nothing. The statements are in the ledger and in the execution, so send the missing ones by hand"}
+  - {what: "There are more than 200 won deals in a quarter", handling: "The run stops with an error instead of calculating with half of the deals"}
+idempotency: "Every amount has an entry ID made of the invoice or deal and the person. The ledger refuses the same ID twice, a saved month is not calculated again, and only statements saved in this run are emailed."
+security: "Pay is personal data. Use a private finance channel, limit the sheet and the table to finance, and send each statement only to its owner. The Stripe key needs read access to invoices and credit notes only."
+limits: "One currency, quarterly quotas and one plan per person. It does not handle draws, bonuses, team overrides or people who leave. Refunds without a credit note are not seen. Check the rules against your signed plans and local employment law before you use the numbers."
+metrics: [Days from month end to statement, Questions per statement, Deals left out for wrong data, Commission taken back]
+setup:
+  - "Create the table commission_ledger (entry_id text PRIMARY KEY, kind text, period text, rep_id text, deal_id text, amount bigint, basis bigint, on_date date, details jsonb)."
+  - "Create a Google Sheet with two tabs. Plans: repId, name, email, quota, tiers. Payouts: period, repId, name, amount, currency. repId is the HubSpot owner ID. Format tiers as plain text."
+  - "Add a text property commission_split to deals in HubSpot, for example 101:75, 102:25. Leave it empty when one person owns the deal."
+  - "Write the HubSpot deal ID into the metadata of every Stripe invoice as deal_id."
+  - "Load the ledger once with a rate entry, and the payments so far, for each older deal that is not fully paid. Otherwise their payments are reported as unknown."
+  - "Connect HubSpot, Stripe, Postgres, Google Sheets, Slack and Gmail. Compare one month with your spreadsheet before you send anything."
+sources:
+  - {title: "Salesforce Trailhead: Understanding Marginal Commission Rates in Sales", url: "https://trailhead.salesforce.com/content/learn/modules/salesforce-spiff-marginal-payout-rules/explore-marginal-commission-rates", note: Each part of a deal earns the rate of its own tier}
+  - {title: "Lovable: How to Build a Commission Calculator That Matches Your Comp Plan", url: "https://lovable.dev/guides/how-to-build-a-commission-calculator-that-matches-your-comp-plan", note: "Splits that total 100%, clawback windows and the date that decides"}
+  - {title: "QuotaPath: How to calculate sales commissions", url: "https://www.quotapath.com/blog/how-to-calculate-sales-commissions/", note: How often commission leads to a dispute}
+  - {title: "Stripe: List invoices", url: "https://docs.stripe.com/api/invoices/list", note: Filters and paging}
+  - {title: "Stripe: List credit notes", url: "https://docs.stripe.com/api/credit_notes/list", note: Amounts credited before and after payment}

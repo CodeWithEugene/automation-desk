@@ -1,0 +1,74 @@
+title: Incident channel bootstrap for PagerDuty and Slack
+summary: Opens one Slack channel for each serious PagerDuty incident, invites the people who are on call, posts the facts they need, and sends related incidents to the channel that is already open.
+effort: L
+tags: [incident-response, pagerduty, slack, on-call]
+problem: >
+  The first minutes of an incident go into admin: creating a channel, finding out who is on call, inviting them and pasting links.
+  Simple automations open a channel for every incident, so one broken database produces nine channels and nobody knows which one counts.
+  They also break in ordinary ways. Two events for one incident arrive together and both create a channel, or one person without a Slack account makes the whole invitation fail.
+who: [On-call engineers, Incident managers, Platform and SRE teams]
+bottlenecks:
+  - {before: Someone creates a channel by hand and searches for the on-call engineer, after: "The channel opens with on-call people invited, and with alerts, runbook, dashboard and call link pinned"}
+  - {before: Several incidents with one cause are discussed in several channels, after: "A new incident on the same service within 60 minutes is posted in the open channel, unless it is more serious"}
+  - {before: A colleague without a Slack account is silently left out, after: The brief names everybody who could not be reached so that someone phones them}
+  - {before: The review after an incident is forgotten, after: Every P1 and every incident of an hour or more creates a review task when it is resolved}
+trigger: {type: webhook, detail: "PagerDuty V3 webhook for incidents that are triggered, acknowledged, escalated, reprioritised, reopened or resolved. The webhook is answered at once because PagerDuty waits only 5 seconds."}
+inputs:
+  - {name: incident, type: object, source: PagerDuty webhook, required: true, notes: "Number, title, status, urgency, priority, link and call link. Priority may be empty"}
+  - {name: event, type: "{id, type}", source: PagerDuty webhook, required: true, notes: The event id makes repeated deliveries harmless}
+  - {name: service, type: "{id, name, tier, runbookUrl, dashboardUrl}", source: Postgres service_cards, required: true, notes: A service without a card counts as tier 3}
+  - {name: channels, type: array, source: Postgres incident_channels, required: true, notes: "The channel of this incident, and open channels for the same service"}
+  - {name: oncalls, type: "array of {userId, name, email, level}", source: PagerDuty on-calls, required: true, notes: Everybody on the escalation policy at this moment}
+  - {name: alerts, type: array of text, source: PagerDuty alerts, required: false, notes: The channel opens without them if the request fails}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Priority order, limits for opening and asking, and the join and review times"}
+outputs:
+  - {name: action, type: "open, ask, join, update, close or ignore", destination: Routing}
+  - {name: reason, type: text, destination: Postgres incident_events, notes: Why this action was chosen}
+  - {name: channelName, type: text, destination: Slack, notes: "For example inc-4821-checkout-api"}
+  - {name: people, type: array, destination: Slack invitation, notes: "Level 1, and also level 2 for the top priority"}
+  - {name: text and topic, type: text, destination: Slack}
+  - {name: review, type: true or false, destination: Jira, notes: Whether a review task is due}
+steps:
+  - {name: Receive the event, kind: trigger, detail: Answers PagerDuty immediately and drops event types that do not matter., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Handle each event once, kind: store, detail: Stores the event id. A second delivery of the same event ends here., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Load context, kind: fetch, detail: "Reads open channels, the service card, the people on call and the alerts behind the incident.", make: "PostgreSQL, PagerDuty and HTTP", zapier: "PostgreSQL, Webhooks by Zapier"}
+  - {name: Choose what to do, kind: decision, detail: "Weighs priority, urgency, service tier and channels that are already open, and picks one of six actions.", make: HTTP to serve.py and Router, zapier: Webhooks to serve.py and Paths}
+  - {name: Ask when it is unclear, kind: human, detail: "A P3 or an unranked incident on a tier 1 service is put to the triage channel with the full brief. No answer in 30 minutes means no.", make: Slack, zapier: Slack}
+  - {name: Open the channel once, kind: action, detail: "Claims the incident in the database first, so two events that arrive together cannot open two channels.", make: PostgreSQL and Slack, zapier: PostgreSQL and Slack}
+  - {name: Bring people in, kind: action, detail: "Finds each person by email, invites those who exist and names the others in the brief.", make: Slack, zapier: Slack}
+  - {name: Make it easy to find, kind: action, detail: "Sets the topic, pins the brief, writes one line in the shared feed and adds the channel name to the PagerDuty incident.", make: Slack and PagerDuty, zapier: Slack and PagerDuty}
+  - {name: Follow the incident, kind: action, detail: "Posts related incidents, priority changes and the resolution in the right channel.", make: Slack, zapier: Slack}
+  - {name: Plan the review, kind: action, detail: Creates a Jira task for a resolved P1 or an incident that lasted an hour or more., make: Jira, zapier: Jira}
+decision_rules:
+  - P1 and P2 open a channel at once. These are settings.
+  - "P3 on a tier 1 service, or no priority with high urgency on a tier 1 service, asks the triage channel. Everything else is only recorded."
+  - "If a channel for the same service was opened in the last 60 minutes, the new incident is posted there. A new incident with a higher priority gets its own channel."
+  - A linked incident that later rises above the incident it was linked to also gets its own channel.
+  - "A priority change posts in the open channel and repeats the invitation. The top priority invites levels 1 and 2 of the escalation policy, others level 1 only."
+  - The duty manager is always invited.
+  - "A review is due if the channel was opened as the top priority or if it was open for 60 minutes or more."
+failure_modes:
+  - {what: PagerDuty delivers an event twice, handling: The event id is stored first. The second delivery stops}
+  - {what: Two events for one new incident arrive in the same second, handling: Both try to claim the incident and only one gets it. The other stops. A priority that changed in between is picked up at the next event}
+  - {what: A run crashes before the channel is saved, handling: "The claim expires after 2 minutes. The next event for the incident, such as an acknowledgement, opens the channel. If the name is taken it uses the name with -b"}
+  - {what: Slack refuses to create a channel, handling: The full brief goes to the shared incident feed with the reason}
+  - {what: Someone on call has no Slack account, handling: The brief names the person and asks for a phone call}
+  - {what: PagerDuty does not return the on-call list, handling: "The request is retried three times and then the run fails. Set an error workflow that posts to the incident feed"}
+idempotency: "Events are keyed by the PagerDuty event id and channels by the incident id. A run that fails after the event was stored is not repeated by PagerDuty, because it was already answered. The next event for the same incident repairs it."
+security: "The webhook needs a secret header, set as a custom header on the PagerDuty subscription. The Slack bot needs channels:manage, chat:write, chat:write.public, pins:write, users:read and users:read.email. Channels are public by default, so do not use this for security incidents without changing is_private."
+limits: "It does not page anybody. PagerDuty stays responsible for that. Grouping looks only at the service, so two unrelated faults on one service within an hour share a channel until someone raises the priority. It does not archive old channels."
+metrics: [Minutes from trigger to first message by a responder, Channels opened for each real incident, Share of triage questions answered yes, Reviews created and finished]
+setup:
+  - "Create the tables. incident_events (event_id text primary key, incident_id text, event_type text, action text, reason text, received_at timestamptz default now()). incident_channels (incident_id text primary key, parent_id text, service_id text, channel_id text, channel_name text, priority text, claimed_at timestamptz, opened_at timestamptz, closed_at timestamptz). service_cards (service_id text primary key, tier int, runbook_url text, dashboard_url text)."
+  - "Fill service_cards. Tier 1 means that customers notice an outage at once."
+  - Create a Slack app with the scopes listed under security and add it to the feed and triage channels.
+  - "Create one header credential for PagerDuty (Authorization: Token token=...) and one for Slack (Authorization: Bearer ...), and connect Slack, Postgres and Jira."
+  - "Add a V3 webhook subscription in PagerDuty for the six event types, with a custom header that matches the webhook credential."
+  - Trigger a test incident with a low priority first and check the row in incident_events.
+sources:
+  - {title: "PagerDuty Engineering: Channels are free, why we gave every incident its own", url: "https://www.pagerduty.com/eng/channels-are-free-why-we-gave-every-incident-its-own/", note: "How one team moved from a shared room to one channel for each incident, with one shared feed and one identifier used everywhere"}
+  - {title: "PagerDuty webhook behaviour", url: "https://docs.pagerduty.com/developer/webhook-behavior", note: "The 5-second limit, retries for up to 48 hours, and why a 4xx answer loses the event"}
+  - {title: "PagerDuty webhooks overview", url: "https://docs.pagerduty.com/developer/webhooks-overview", note: "Event types and payload"}
+  - {title: "PagerDuty REST API schema", url: "https://github.com/PagerDuty/api-schema/blob/main/reference/REST/openapiv3.json", note: "On-calls, incident alerts and incident notes"}
+  - {title: "Slack conversations.create", url: "https://docs.slack.dev/reference/methods/conversations.create", note: "Naming rules and the name_taken answer"}
+  - {title: "Slack conversations.invite", url: "https://docs.slack.dev/reference/methods/conversations.invite", note: "Without force, one bad account blocks the whole invitation"}

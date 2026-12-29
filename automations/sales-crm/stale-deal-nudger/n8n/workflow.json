@@ -1,0 +1,1684 @@
+{
+  "name": "Stale deal reminders",
+  "nodes": [
+    {
+      "id": "179efe32-0033-59cc-a6e2-42de6276f5d6",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Stale deal reminders\nFinds open Pipedrive deals without real customer contact, reminds the rep, then the manager, and closes a deal as lost only when the manager agrees.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with the tabs Reps (ownerId, name, slackId, managerSlackId, awayUntil), Reminders (loggedAt, dealId, kind, step, ownerId, outcome) and Snooze (dealId, until, reason). Format dates as plain text, for example 2027-01-15.\n2. In Pipedrive switch on rotting for each stage and set the days. Start from how long won deals stay there.\n3. Create a header credential with the name x-api-token and your Pipedrive API token as the value.\n4. Connect Slack. The app needs permission to write to people directly.\n5. Fill in the sheet ID, your Pipedrive address, the time difference to UTC in minutes and the exchange rates.\n6. For the first week put your own Slack ID in every row of Reps, and read what would have been sent.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 570
+      }
+    },
+    {
+      "id": "03580fdc-dcad-5d2a-b05d-68b04876c032",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Collect deals and history",
+        "width": 940,
+        "height": 1290,
+        "color": 2
+      }
+    },
+    {
+      "id": "e2556623-cc2b-5dbf-85a1-554af61349ef",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Check the last real contact",
+        "width": 1180,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "0e86e11c-df62-540b-9314-28f6c8a99a0e",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide and remind",
+        "width": 700,
+        "height": 890,
+        "color": 4
+      }
+    },
+    {
+      "id": "b707fff2-4f08-545a-997e-ed9acfa7e31d",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Ask the manager to close or keep",
+        "width": 1420,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "67c84583-19f5-5daa-8878-d76322919913",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4490,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Close it if nothing changed",
+        "width": 1180,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "6406998d-7cc2-57d6-9ec8-7c9714d25356",
+      "name": "Every weekday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0c605cfd-7e26-5fa6-aca6-351dec6ef3cd",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"opsChannel\": \"#sales-ops\",\n  \"api\": \"https://api.pipedrive.com/api/v2\",\n  \"contactTypes\": [\n    \"call\",\n    \"meeting\",\n    \"email\",\n    \"lunch\"\n  ],\n  \"maxChecks\": 100,\n  \"rules\": {\n    \"webUrl\": \"https://example.pipedrive.com\",\n    \"pageSize\": 500,\n    \"utcOffsetMinutes\": 180,\n    \"defaultLimitDays\": 14,\n    \"parkDays\": 30,\n    \"gapDays\": [\n      3,\n      4,\n      7,\n      7\n    ],\n    \"dateRepeatDays\": 7,\n    \"maxSnoozeDays\": 30,\n    \"keepDays\": 30,\n    \"maxPerRep\": 5,\n    \"minWon\": 10,\n    \"cycleFactor\": 2,\n    \"rates\": {\n      \"USD\": 1,\n      \"EUR\": 1.1,\n      \"KES\": 0.0077\n    }\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "250db7fe-b33b-5e01-a25f-ea19b2af9574",
+      "name": "Read reps",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reps"
+        }
+      }
+    },
+    {
+      "id": "662dc0f3-42b9-5fb8-ae79-1f6582fddbbf",
+      "name": "Read reminders",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "8a769e9a-e49a-5f1c-98c9-3d17cf766105",
+      "name": "Read snoozes",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Snooze"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "e829b02d-8c46-55ad-8326-05593ed8b297",
+      "name": "Get open deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        600
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.api }}/deals",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "open"
+            },
+            {
+              "name": "sort_by",
+              "value": "update_time"
+            },
+            {
+              "name": "sort_direction",
+              "value": "asc"
+            },
+            {
+              "name": "include_fields",
+              "value": "next_activity_date,last_incoming_mail_time,last_outgoing_mail_time"
+            },
+            {
+              "name": "limit",
+              "value": "={{ $('Settings').first().json.rules.pageSize }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Updated longest ago first",
+      "notesInFlow": true
+    },
+    {
+      "id": "b940c563-dd5c-5252-8892-1b93e54fbac6",
+      "name": "Get stages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        800
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.api }}/stages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "500"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Holds the rotting limit of each stage",
+      "notesInFlow": true
+    },
+    {
+      "id": "2d7b03ad-00bf-557e-bf53-cfc60dde147c",
+      "name": "Get won deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        1000
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.api }}/deals",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "won"
+            },
+            {
+              "name": "sort_by",
+              "value": "update_time"
+            },
+            {
+              "name": "sort_direction",
+              "value": "desc"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Shows how long a normal deal takes",
+      "notesInFlow": true
+    },
+    {
+      "id": "63f6d3ad-d2d4-52fc-a2e9-e6eda13771b1",
+      "name": "Wait for all reads",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 6
+      }
+    },
+    {
+      "id": "4b7a42cb-c641-55a5-bfcd-3ca4a6cee23d",
+      "name": "Shortlist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Field edits do not count as contact. Activities are read only for deals that look quiet or late.\nconst { rules, maxChecks } = $('Settings').first().json;\nconst now = new Date().toISOString();\nconst iso = (v) => (!v ? null : /[zZ]|[+-][0-9]{2}:[0-9]{2}$/.test(v) ? v : `${v.replace(' ', 'T')}Z`);\nconst stages = $('Get stages').first().json.data.map((x) => ({ id: x.id, name: x.name, limitDays: x.is_deal_rot_enabled ? x.days_to_rotten : null }));\nconst today = Date.parse(now.slice(0, 10));\nconst deals = $('Get open deals').first().json.data.map((d) => {\n  const mails = [iso(d.last_incoming_mail_time), iso(d.last_outgoing_mail_time)].filter(Boolean).sort((a, b) => Date.parse(b) - Date.parse(a));\n  return { id: d.id, title: d.title, value: d.value ?? 0, currency: d.currency, ownerId: d.owner_id, stageId: d.stage_id, addedAt: iso(d.add_time), stageChangedAt: iso(d.stage_change_time), lastMailAt: mails[0] ?? null, closeDate: d.expected_close_date || null, nextActivityDate: d.next_activity_date || null };\n}).filter((d) => {\n  const limit = stages.find((x) => x.id === d.stageId)?.limitDays || rules.defaultLimitDays;\n  const last = Math.max(...[d.addedAt, d.stageChangedAt, d.lastMailAt].filter(Boolean).map((x) => Date.parse(x)));\n  return Date.parse(now) - last > (limit - 1) * 86400000 || (d.closeDate !== null && Date.parse(d.closeDate) <= today);\n}).slice(0, maxChecks);\nreturn [{ json: { now, deals, stages } }];"
+      }
+    },
+    {
+      "id": "5d17c0a3-edc7-5411-ac6e-a8c10a7d3252",
+      "name": "Any quiet or late deals?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "98c259bd-0fef-556b-87f3-dcd9b307e503",
+              "leftValue": "={{ $json.deals.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0984f6ca-2802-57a9-8d19-50e90784dce0",
+      "name": "One item per deal",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "deals",
+        "options": {}
+      }
+    },
+    {
+      "id": "6db834b7-d787-5410-91e7-fd70a3ea6301",
+      "name": "Get finished activities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.api }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "deal_id",
+              "value": "={{ $json.id }}"
+            },
+            {
+              "name": "done",
+              "value": "true"
+            },
+            {
+              "name": "sort_by",
+              "value": "due_date"
+            },
+            {
+              "name": "sort_direction",
+              "value": "desc"
+            },
+            {
+              "name": "limit",
+              "value": "20"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "235da69d-4ad0-5a31-9117-016b060928eb",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, deals, stages } = $('Shortlist').first().json;\nconst { rules, contactTypes } = $('Settings').first().json;\nconst rows = (name, key) => $(name).all().map((i) => i.json).filter((r) => r[key]);\nconst lastContact = $input.all().map((i) => (i.json.data ?? []).filter((a) => contactTypes.includes(a.type) && a.marked_as_done_time).map((a) => a.marked_as_done_time).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null);\nconst open = $('Get open deals').first().json;\nreturn [{ json: {\n  now, stages, deals: deals.map((d, i) => ({ ...d, lastContactAt: lastContact[i] })),\n  reps: rows('Read reps', 'ownerId').map((r) => ({ ownerId: Number(r.ownerId), name: r.name, slackId: r.slackId, managerSlackId: r.managerSlackId, awayUntil: r.awayUntil || null })),\n  nudges: rows('Read reminders', 'dealId').map((r) => ({ loggedAt: r.loggedAt, dealId: Number(r.dealId), kind: r.kind, step: Number(r.step), outcome: r.outcome })),\n  snoozes: rows('Read snoozes', 'dealId').filter((r) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(r.until)).map((r) => ({ dealId: Number(r.dealId), until: r.until })),\n  wonDays: $('Get won deals').first().json.data.filter((d) => d.won_time).map((d) => Math.floor((Date.parse(d.won_time) - Date.parse(d.add_time)) / 86400000)),\n  listCut: Boolean(open.additional_data?.next_cursor), settings: rules,\n} }];"
+      }
+    },
+    {
+      "id": "52179233-a085-53be-84b5-349c1c62e483",
+      "name": "Decide reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst slackSafe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;\nconst grouped = (n) => String(Math.round(n)).replace(/\\B(?=(\\d{3})+$)/g, ',');\n\nmodule.exports = function run({ now, deals, stages, reps, nudges, snoozes, wonDays, listCut, settings: s }) {\n  const localDay = (iso) => new Date(Date.parse(iso) + s.utcOffsetMinutes * 60000).toISOString().slice(0, 10);\n  const today = localDay(now);\n  const since = (day) => (Date.parse(today) - Date.parse(day)) / DAY; // whole days; negative for a day ahead\n  const sorted = [...wonDays].sort((a, b) => a - b);\n  const mid = sorted.length >> 1;\n  const usualDays = sorted.length < s.minWon ? null : Math.floor(sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2);\n\n  const due = [], notes = [];\n  for (const d of deals) {\n    const stage = stages.find((x) => x.id === d.stageId);\n    const limit = stage?.limitDays || s.defaultLimitDays;\n    const touched = [d.addedAt, d.stageChangedAt, d.lastMailAt, d.lastContactAt].filter(Boolean).reduce((a, b) => (Date.parse(a) >= Date.parse(b) ? a : b));\n    const quietDays = since(localDay(touched));\n    const planIn = d.nextActivityDate ? -since(d.nextActivityDate) : null;\n    const planned = planIn !== null && planIn >= 0 && planIn <= s.parkDays;\n    const quiet = quietDays > limit && !planned;\n    const latePlan = d.closeDate !== null && since(d.closeDate) > 0;\n    if (!quiet && !latePlan) continue;\n\n    const snooze = snoozes.find((x) => x.dealId === d.id && since(x.until) <= 0);\n    if (snooze && -since(snooze.until) > s.maxSnoozeDays) notes.push(`Snooze for deal ${d.id} until ${snooze.until} is ignored. The limit is ${s.maxSnoozeDays} days`);\n    else if (snooze) continue;\n    const log = nudges.filter((n) => n.dealId === d.id);\n    if (log.some((n) => n.outcome === 'kept' && since(localDay(n.loggedAt)) < s.keepDays)) continue;\n\n    // Reminders start again from the first step after any contact.\n    let step;\n    if (quiet) {\n      const earlier = log.filter((n) => n.kind === 'quiet' && Date.parse(n.loggedAt) > Date.parse(touched));\n      const last = Math.max(0, ...earlier.map((n) => n.step));\n      const lastDays = Math.min(...earlier.filter((n) => n.step === last).map((n) => since(localDay(n.loggedAt))));\n      if (last > 0 && lastDays < s.gapDays[Math.min(last, s.gapDays.length) - 1]) continue;\n      step = Math.min(last + 1, 4);\n    } else {\n      if (log.some((n) => n.kind === 'date' && since(localDay(n.loggedAt)) < s.dateRepeatDays)) continue;\n      step = 1;\n    }\n    const age = since(localDay(d.addedAt));\n    const why = [\n      ...(quiet ? [`no customer contact for ${count(quietDays, 'day')} (limit ${limit} in ${stage?.name ?? 'this stage'})`,\n        planIn === null ? 'nothing is planned' : planIn < 0 ? `the planned activity of ${d.nextActivityDate} is overdue` : `the next activity is ${planIn} days away`] : []),\n      ...(latePlan ? [`the expected close date ${d.closeDate} has passed`] : []),\n      ...(usualDays !== null && age > usualDays * s.cycleFactor ? [`open for ${age} days, while won deals take ${usualDays}`] : []),\n    ];\n    const rate = s.rates[d.currency] ?? 0;\n    if (!rate) notes.push(`No exchange rate for ${d.currency}, so deal ${d.id} is ranked last`);\n    due.push({ deal: d, rep: reps.find((r) => r.ownerId === d.ownerId) ?? null, kind: quiet ? 'quiet' : 'date', step, quietDays, touched, why, weight: d.value * rate * Math.min(3, quietDays / limit),\n      line: `- <${s.webUrl}/deal/${d.id}|${slackSafe(d.title)}> (${d.currency} ${grouped(d.value)}): ${slackSafe(why.join('; '))}` });\n  }\n  due.sort((a, b) => b.weight - a.weight || a.deal.id - b.deal.id);\n\n  const messages = [], tasks = [], log = [];\n  const record = (x) => log.push({ loggedAt: now, dealId: x.deal.id, kind: x.kind, step: x.step, ownerId: x.deal.ownerId, outcome: 'sent' });\n  for (const rep of reps) {\n    const mine = due.filter((x) => x.rep === rep && x.step <= 2);\n    const now1 = mine.slice(0, s.maxPerRep);\n    if (!now1.length) continue;\n    now1.forEach(record);\n    const away = rep.awayUntil !== null && since(rep.awayUntil) <= 0;\n    const rest = mine.length - now1.length;\n    const part = (title, list) => (list.length ? [title, ...list.map((x) => x.line)] : []);\n    messages.push({ slackId: away ? rep.managerSlackId : rep.slackId, text: [\n      away ? `${slackSafe(rep.name)} is away until ${rep.awayUntil}. Please find cover for ${count(now1.length, 'deal')}:` : `Hello ${slackSafe(rep.name)}, ${count(now1.length, 'deal')} ${now1.length === 1 ? 'needs' : 'need'} a next step.`,\n      ...part('*First reminder*', now1.filter((x) => x.step === 1)), ...part('*Second reminder, your manager sees these next*', now1.filter((x) => x.step === 2)),\n      ...(rest ? [`${count(rest, 'more deal')} will follow another day.`] : []),\n      'Contact the customer, plan an activity, or add the deal to the Snooze tab with a reason.'].join('\\n') });\n    now1.filter((x) => x.kind === 'quiet' && x.step === 1).forEach((x) => tasks.push({ dealId: x.deal.id, ownerId: x.deal.ownerId, subject: `Plan the next step for ${x.deal.title}`, note: x.why.join('; '), dueDate: today }));\n  }\n  for (const manager of [...new Set(reps.map((r) => r.managerSlackId))]) {\n    const late = due.filter((x) => x.rep?.managerSlackId === manager && x.step === 3);\n    if (!late.length) continue;\n    late.forEach(record);\n    messages.push({ slackId: manager, text: [`${count(late.length, 'deal')} had two reminders and still no customer contact.`, ...late.map((x) => `${x.line} (${slackSafe(x.rep.name)})`), 'Without contact, you will be asked whether to close them.'].join('\\n') });\n  }\n\n  const orphans = due.filter((x) => !x.rep);\n  if (orphans.length) notes.push(`The owner is not on the Reps tab for deal ${orphans.map((x) => x.deal.id).join(', ')}`);\n  if (listCut) notes.push(`More than ${s.pageSize} open deals. Only the ones updated longest ago were checked`);\n  // One question at a time, for the deal that has been quiet longest.\n  const close = due.filter((x) => x.rep && x.step === 4).sort((a, b) => b.quietDays - a.quietDays || a.deal.id - b.deal.id)[0] ?? null;\n  return {\n    messages, tasks, log,\n    close: close ? { dealId: close.deal.id, ownerId: close.deal.ownerId, title: close.deal.title, stageChangedAt: close.deal.stageChangedAt, managerSlackId: close.rep.managerSlackId, repSlackId: close.rep.slackId,\n      question: `Close this deal as lost? ${slackSafe(close.rep.name)} and you were reminded, and nothing happened.\\n${close.line}` } : null,\n    opsMessage: notes.length ? `Deal reminders need attention\\n${notes.map((n) => `- ${slackSafe(n)}`).join('\\n')}` : null,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "4df9bc4b-4364-5043-a7c3-a99385bf1296",
+      "name": "Messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.first().json.messages.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "19d9ca77-646e-5baa-a4eb-ff820885fd53",
+      "name": "Send reminder",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.slackId }}"
+        },
+        "text": "={{ $json.text }}"
+      },
+      "notes": "One message per person",
+      "notesInFlow": true
+    },
+    {
+      "id": "f4580cbd-3563-5492-a0c0-a187ba8d30ea",
+      "name": "Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $input.first().json.tasks.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "4ac7ead4-9a28-5d03-9d2b-75b2d5ab12f5",
+      "name": "Create task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ subject: $json.subject, type: 'task', owner_id: $json.ownerId, deal_id: $json.dealId, due_date: $json.dueDate, note: $json.note }) }}"
+      },
+      "notes": "A task is not customer contact, so it does not reset the count",
+      "notesInFlow": true
+    },
+    {
+      "id": "d27af465-d3c1-51e7-a369-10979a0ba1a3",
+      "name": "Reminder rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        400
+      ],
+      "parameters": {
+        "jsCode": "return $input.first().json.log.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "23b21ccd-7b92-5a8c-b375-0f9efda941fc",
+      "name": "Log reminders",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2760,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Runs after the messages, so a failed run is repeated",
+      "notesInFlow": true
+    },
+    {
+      "id": "9047c7d1-d79d-5872-8fde-9526a84e795d",
+      "name": "Anything for operations?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2520,
+        600
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6d268286-378c-525f-8940-989fe87a7f7a",
+              "leftValue": "={{ $json.opsMessage !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8b0af131-3f6b-55dc-ac29-0bbe2e6549d4",
+      "name": "Tell operations",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2760,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.opsChannel }}"
+        },
+        "text": "={{ $json.opsMessage }}"
+      }
+    },
+    {
+      "id": "14a48a98-d955-5f3b-afb6-e07cc3651322",
+      "name": "A deal to close?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "292bcc5c-05c3-5117-9eb0-d7f020a49efb",
+              "leftValue": "={{ $json.close !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "03160f2f-cc3c-5337-9932-82dfc72a0712",
+      "name": "Log question",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "dealId": "={{ $('Decide reminders').first().json.close.dealId }}",
+            "kind": "quiet",
+            "step": 4,
+            "ownerId": "={{ $('Decide reminders').first().json.close.ownerId }}",
+            "outcome": "asked"
+          },
+          "schema": []
+        }
+      },
+      "notes": "So it is not asked again tomorrow",
+      "notesInFlow": true
+    },
+    {
+      "id": "3dfba6d3-f99f-5955-a792-0d10e7bd0342",
+      "name": "Ask manager",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Decide reminders').first().json.close.managerSlackId }}"
+        },
+        "message": "={{ $('Decide reminders').first().json.close.question }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Close as lost",
+            "disapproveLabel": "Keep open"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 5,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "637575d2-a774-56e9-b947-477cb2c8449b",
+      "name": "Close it?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5b9c964c-9897-5a13-a075-0f412a801f27",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "98f2e323-c9f5-5d9d-85fd-94dc9a2ddc07",
+      "name": "Log kept",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "dealId": "={{ $('Decide reminders').first().json.close.dealId }}",
+            "kind": "quiet",
+            "step": 4,
+            "ownerId": "={{ $('Decide reminders').first().json.close.ownerId }}",
+            "outcome": "kept"
+          },
+          "schema": []
+        }
+      },
+      "notes": "No answer within 5 days also counts as keep",
+      "notesInFlow": true
+    },
+    {
+      "id": "839ebd81-c196-5065-b0c7-3a54a87a34e5",
+      "name": "Tell the rep it stays",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Decide reminders').first().json.close.repSlackId }}"
+        },
+        "text": "=Deal {{ $('Decide reminders').first().json.close.dealId }} stays open. Reminders about it stop for {{ $('Settings').first().json.rules.keepDays }} days."
+      }
+    },
+    {
+      "id": "88ae80ee-21bc-534e-a7b2-b04da5813cd9",
+      "name": "Read deal again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.api }}/deals/{{ $('Decide reminders').first().json.close.dealId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "The answer may come days later",
+      "notesInFlow": true
+    },
+    {
+      "id": "f39e032c-e77e-5e41-815f-4edcbef16860",
+      "name": "Still open and unmoved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cfe815bc-25df-5d02-aacb-525c6e937f04",
+              "leftValue": "={{ $json.data.status === 'open' && ($json.data.stage_change_time || null) === $('Decide reminders').first().json.close.stageChangedAt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a58a6f9c-6bd3-53fb-8d91-bd85338578d1",
+      "name": "Mark as lost",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Settings').first().json.api }}/deals/{{ $('Decide reminders').first().json.close.dealId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'lost', lost_reason: 'No customer contact after three reminders' }) }}"
+      }
+    },
+    {
+      "id": "1b9a44a1-0d35-55f1-b1a4-d799e77c956b",
+      "name": "Log closed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reminders"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "dealId": "={{ $('Decide reminders').first().json.close.dealId }}",
+            "kind": "quiet",
+            "step": 4,
+            "ownerId": "={{ $('Decide reminders').first().json.close.ownerId }}",
+            "outcome": "lost"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "0607d500-2272-56df-bac6-1a4660af9f2e",
+      "name": "Tell the rep",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Decide reminders').first().json.close.repSlackId }}"
+        },
+        "text": "=Deal {{ $('Decide reminders').first().json.close.dealId }} was closed as lost by your manager after three reminders without customer contact. Reopen it in Pipedrive if that is wrong."
+      }
+    },
+    {
+      "id": "e8f8b2b5-2cad-5f65-bb53-a4ecd2a341da",
+      "name": "Say it moved",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Decide reminders').first().json.close.managerSlackId }}"
+        },
+        "text": "=Deal {{ $('Decide reminders').first().json.close.dealId }} changed while you were deciding, so it was not closed."
+      }
+    }
+  ],
+  "connections": {
+    "Every weekday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read reps",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read reminders",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read snoozes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get open deals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get stages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get won deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read reps": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read reminders": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read snoozes": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Get open deals": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Get stages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Get won deals": {
+      "main": [
+        [
+          {
+            "node": "Wait for all reads",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Wait for all reads": {
+      "main": [
+        [
+          {
+            "node": "Shortlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shortlist": {
+      "main": [
+        [
+          {
+            "node": "Any quiet or late deals?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any quiet or late deals?": {
+      "main": [
+        [
+          {
+            "node": "One item per deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per deal": {
+      "main": [
+        [
+          {
+            "node": "Get finished activities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get finished activities": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Decide reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide reminders": {
+      "main": [
+        [
+          {
+            "node": "Messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tasks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Reminder rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything for operations?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "A deal to close?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Messages": {
+      "main": [
+        [
+          {
+            "node": "Send reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tasks": {
+      "main": [
+        [
+          {
+            "node": "Create task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminder rows": {
+      "main": [
+        [
+          {
+            "node": "Log reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything for operations?": {
+      "main": [
+        [
+          {
+            "node": "Tell operations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A deal to close?": {
+      "main": [
+        [
+          {
+            "node": "Log question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log question": {
+      "main": [
+        [
+          {
+            "node": "Ask manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask manager": {
+      "main": [
+        [
+          {
+            "node": "Close it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Close it?": {
+      "main": [
+        [
+          {
+            "node": "Read deal again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log kept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log kept": {
+      "main": [
+        [
+          {
+            "node": "Tell the rep it stays",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read deal again": {
+      "main": [
+        [
+          {
+            "node": "Still open and unmoved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still open and unmoved?": {
+      "main": [
+        [
+          {
+            "node": "Mark as lost",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say it moved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as lost": {
+      "main": [
+        [
+          {
+            "node": "Log closed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log closed": {
+      "main": [
+        [
+          {
+            "node": "Tell the rep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read reps": [
+      {
+        "json": {
+          "ownerId": 7,
+          "name": "Amina",
+          "slackId": "U0AMINA",
+          "managerSlackId": "U0BOSS",
+          "awayUntil": ""
+        }
+      },
+      {
+        "json": {
+          "ownerId": 8,
+          "name": "Brian",
+          "slackId": "U0BRIAN",
+          "managerSlackId": "U0BOSS",
+          "awayUntil": ""
+        }
+      }
+    ],
+    "Read reminders": [
+      {
+        "json": {
+          "loggedAt": "2026-12-10T05:00:00.000Z",
+          "dealId": 502,
+          "kind": "quiet",
+          "step": 1,
+          "ownerId": 7,
+          "outcome": "sent"
+        }
+      },
+      {
+        "json": {
+          "loggedAt": "2026-11-20T05:00:00.000Z",
+          "dealId": 504,
+          "kind": "quiet",
+          "step": 1,
+          "ownerId": 8,
+          "outcome": "sent"
+        }
+      },
+      {
+        "json": {
+          "loggedAt": "2026-11-24T05:00:00.000Z",
+          "dealId": 504,
+          "kind": "quiet",
+          "step": 2,
+          "ownerId": 8,
+          "outcome": "sent"
+        }
+      },
+      {
+        "json": {
+          "loggedAt": "2026-11-30T05:00:00.000Z",
+          "dealId": 504,
+          "kind": "quiet",
+          "step": 3,
+          "ownerId": 8,
+          "outcome": "sent"
+        }
+      }
+    ],
+    "Read snoozes": [
+      {
+        "json": {
+          "dealId": 999,
+          "until": "2026-12-20",
+          "reason": "Holiday"
+        }
+      }
+    ],
+    "Get open deals": [
+      {
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 501,
+              "title": "Umoja <pilot>",
+              "value": 12000,
+              "currency": "USD",
+              "owner_id": 7,
+              "stage_id": 1,
+              "status": "open",
+              "add_time": "2026-11-01T08:00:00Z",
+              "stage_change_time": "2026-11-20T08:00:00Z",
+              "last_incoming_mail_time": null,
+              "last_outgoing_mail_time": "2026-11-24 09:00:00",
+              "expected_close_date": null,
+              "next_activity_date": null
+            },
+            {
+              "id": 502,
+              "title": "Jenga renewal",
+              "value": 900000,
+              "currency": "KES",
+              "owner_id": 7,
+              "stage_id": 2,
+              "status": "open",
+              "add_time": "2026-10-01T08:00:00Z",
+              "stage_change_time": "2026-11-10T08:00:00Z",
+              "last_incoming_mail_time": null,
+              "last_outgoing_mail_time": null,
+              "expected_close_date": null,
+              "next_activity_date": null
+            },
+            {
+              "id": 503,
+              "title": "Fresh deal",
+              "value": 5000,
+              "currency": "USD",
+              "owner_id": 8,
+              "stage_id": 1,
+              "status": "open",
+              "add_time": "2026-12-10T08:00:00Z",
+              "stage_change_time": null,
+              "last_incoming_mail_time": null,
+              "last_outgoing_mail_time": null,
+              "expected_close_date": null,
+              "next_activity_date": null
+            },
+            {
+              "id": 504,
+              "title": "Baraka rollout",
+              "value": 8000,
+              "currency": "USD",
+              "owner_id": 8,
+              "stage_id": 2,
+              "status": "open",
+              "add_time": "2026-08-01T08:00:00Z",
+              "stage_change_time": "2026-10-01T08:00:00Z",
+              "last_incoming_mail_time": null,
+              "last_outgoing_mail_time": null,
+              "expected_close_date": null,
+              "next_activity_date": null
+            }
+          ],
+          "additional_data": {
+            "next_cursor": null
+          }
+        }
+      }
+    ],
+    "Get stages": [
+      {
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 1,
+              "name": "Qualified",
+              "is_deal_rot_enabled": true,
+              "days_to_rotten": 10
+            },
+            {
+              "id": 2,
+              "name": "Proposal",
+              "is_deal_rot_enabled": false,
+              "days_to_rotten": null
+            }
+          ]
+        }
+      }
+    ],
+    "Get won deals": [
+      {
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 400,
+              "add_time": "2026-09-01T08:00:00Z",
+              "won_time": "2026-10-01T08:00:00Z"
+            }
+          ]
+        }
+      }
+    ],
+    "Get finished activities": [
+      {
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 1,
+              "type": "call",
+              "done": true,
+              "marked_as_done_time": "2026-11-30T09:00:00Z"
+            },
+            {
+              "id": 2,
+              "type": "task",
+              "done": true,
+              "marked_as_done_time": "2026-12-12T09:00:00Z"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "success": true,
+          "data": []
+        }
+      },
+      {
+        "json": {
+          "success": true,
+          "data": null
+        }
+      }
+    ],
+    "Send reminder": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Create task": [
+      {
+        "json": {
+          "success": true,
+          "data": {
+            "id": 9001
+          }
+        }
+      }
+    ],
+    "Log reminders": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell operations": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log question": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask manager": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Log kept": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell the rep it stays": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read deal again": [
+      {
+        "json": {
+          "success": true,
+          "data": {
+            "id": 504,
+            "title": "Baraka rollout",
+            "value": 8000,
+            "currency": "USD",
+            "owner_id": 8,
+            "stage_id": 2,
+            "status": "open",
+            "add_time": "2026-08-01T08:00:00Z",
+            "stage_change_time": "2026-10-01T08:00:00Z",
+            "last_incoming_mail_time": null,
+            "last_outgoing_mail_time": null,
+            "expected_close_date": null,
+            "next_activity_date": null
+          }
+        }
+      }
+    ],
+    "Mark as lost": [
+      {
+        "json": {
+          "success": true,
+          "data": {
+            "id": 504,
+            "status": "lost"
+          }
+        }
+      }
+    ],
+    "Log closed": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell the rep": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Say it moved": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

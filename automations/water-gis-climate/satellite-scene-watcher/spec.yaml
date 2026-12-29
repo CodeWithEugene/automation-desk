@@ -1,0 +1,66 @@
+title: New Sentinel-2 scenes that are clear over your own area
+summary: Checks every new Sentinel-2 pass for cloud over the area itself, starts processing for clear ones, asks an analyst about doubtful ones, and warns when an area has gone too long without a usable image.
+effort: M
+tags: [gis, remote-sensing, sentinel-2, stac, cloud-mask]
+problem: >
+  Satellite catalogues give one cloud figure for a whole Sentinel-2 tile of about 110 by 110 km. A small reservoir, farm or mine can be fully covered in a tile
+  marked 5% cloudy, or clear in one marked 60%. Teams that filter on the catalogue figure miss good images and download useless ones. The same pass can also appear several times:
+  as neighbouring tiles, and again months later when it is reprocessed. Someone ends up opening the browser every few days to look.
+who: [GIS and remote sensing analysts, Water and agriculture monitoring teams, Environmental consultants]
+bottlenecks:
+  - {before: An analyst opens an image browser every few days for each area, after: "Every new pass is measured over the area within hours, and only doubtful ones need eyes"}
+  - {before: The catalogue cloud figure describes the tile and not the area, after: "Cloud, shadow and missing data are counted inside the area from the scene classification layer"}
+  - {before: Neighbouring tiles and reprocessed versions are processed twice, after: "Tiles are grouped by pass, and a new version replaces the old one under its own key"}
+  - {before: Nobody notices that an area has had no clear image for a month, after: "A gap notice names the last date and offers the newest radar pass, which sees through cloud"}
+trigger: {type: schedule, detail: "Every six hours. Level-2A products usually appear within a day of the pass, and tiles of one pass can arrive at different times."}
+inputs:
+  - {name: areas, type: "array of {id, name, west, south, east, north, maxCloudPct, minCoveragePct, maxGapDays, watchFrom, channel, lastUsable, lastReminder}", source: Areas and Passes tabs, required: true, notes: "Boxes in degrees, at most 1 degree wide. Limits are set for each area"}
+  - {name: tiles, type: "array of {areaId, passId, itemId, sensedAt, sceneCloudPct, totalPixels, classes}", source: Planetary Computer STAC and Data APIs, required: true, notes: "Only passes that are new or whose tiles changed. Classes are pixel counts inside the area"}
+  - {name: history, type: "array of {areaId, passId, tiles, status}", source: Passes tab, required: true, notes: Earlier verdict on a pass whose tiles changed}
+  - {name: problems, type: "array of {id, problem}", source: Input checks, required: true, notes: Rows of the Areas tab that cannot be used}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Review margin (15 points), unclassified limit (30%), days that make a question pointless (5), days between gap notices (7)"}
+outputs:
+  - {name: ready, type: "array of {channel, text, note, job}", destination: Processing job and Slack}
+  - {name: review, type: "array of {channel, text, note, job}", destination: Analyst, notes: Released only after a yes}
+  - {name: overdue, type: "array of {channel, text, bbox, since, until, gapDays}", destination: Radar search and Slack}
+  - {name: rows, type: array, destination: Passes tab, notes: "One row for every judged pass and every gap notice"}
+  - {name: reviewText and problemText, type: text, destination: Slack}
+steps:
+  - {name: Every six hours, kind: trigger, detail: Reads the watched areas and every pass judged before., make: "Scheduler and Google Sheets", zapier: "Schedule by Zapier and Google Sheets"}
+  - {name: Check the areas, kind: decision, detail: "Sets aside rows with a missing number, a reversed box or a repeated id, and reports them.", make: Router, zapier: Paths}
+  - {name: Search for passes, kind: fetch, detail: "Asks the STAC catalogue for all tiles of the last 12 days, without a cloud filter.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Keep what is new, kind: logic, detail: "Groups tiles by pass, keeps the newest version of each tile and drops passes that were already judged with the same tiles.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Count pixels in the area, kind: fetch, detail: "Gets the number of pixels in each scene class inside the box, for each tile.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge each pass, kind: decision, detail: "Clear, doubtful, cloudy or partial, using one tile when it covers the area and a mosaic when it does not.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Release clear passes, kind: action, detail: Sends the processing job with a key that stays the same on a repeat and tells the area owner., make: "HTTP and Slack", zapier: "Webhooks and Slack"}
+  - {name: Ask about doubtful passes, kind: human, detail: "One question lists the passes, the measured figures and the item links. Only a yes releases them.", make: Slack, zapier: Slack}
+  - {name: Handle long gaps, kind: action, detail: Finds the newest Sentinel-1 radar pass and sends it with the gap notice., make: "HTTP and Slack", zapier: "Webhooks and Slack"}
+  - {name: Log the verdicts, kind: store, detail: "Writes each pass with its tiles, figures and reason.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Cloud share is cloud shadow, medium cloud, high cloud and cirrus (classes 3, 8, 9 and 10) as a share of the pixels observed in the area."
+  - Coverage is the observed pixels as a share of all pixels in the area. Pixels outside the tile and pixels without data (class 0) or defective (class 1) both count as missing.
+  - If one tile covers enough of the area it is used alone. Otherwise all tiles of the pass form a mosaic. Tiles overlap, so the summed coverage is an upper limit.
+  - "Too little coverage gives partial. Cloud more than 15 points above the area's limit gives cloudy. Cloud between the limit and that margin gives doubtful."
+  - "More than 30% unclassified pixels (class 7) is also doubtful, because the class is described as low-probability cloud or unclassified."
+  - A doubtful pass is skipped without a question when a clear one exists within 5 days.
+  - "A released pass that is reprocessed is released again as a replacement. If the new version no longer passes, an analyst decides."
+  - "A gap notice goes out when the last usable image is older than the area's limit, at most once in 7 days, and not while a question about that area is open."
+failure_modes:
+  - {what: The catalogue or the pixel count fails, handling: "The request is retried three times. The run then fails without a log row, and the next run judges the same passes"}
+  - {what: Bright sand or roofs are classified as cloud, handling: The pass lands in the doubtful range or in the log as cloudy. Raise the limit for that area after looking at a few logged cases}
+  - {what: Thin cloud is classified as land, handling: "The scene classification is known to miss some thin cloud. The unclassified share catches part of it. Add a stricter mask in your processing if it matters"}
+  - {what: One tile of a pass arrives a day later, handling: The pass is measured again with both tiles. A pass that was released from one good tile is left alone}
+  - {what: The flow stops for longer than the look-back period, handling: Raise lookbackDays for one run}
+idempotency: "Verdicts are logged last with the exact tile versions, and a pass with the same tiles is not judged again. A run that fails halfway repeats its jobs, so the job key (area plus tile ids) must be unique in your processing system."
+security: "Area boxes are sent to Microsoft's public Planetary Computer. If a location is confidential, run a private STAC and tile server and change both addresses. Item links are unsigned and need a token to download."
+limits: "Areas are boxes, not outlines. The pixel count samples the box at no more than 1024 pixels a side. The Python and Rust versions hold all releases of a run until a doubtful pass is decided, while n8n releases clear ones at once. The analyst answers for all doubtful passes of a run together."
+metrics: [Hours from pass to release, Share of doubtful passes that analysts accept, Days between usable images for each area, Passes released whose scene cloud figure was above the limit]
+setup:
+  - "Create a Google Sheet with two tabs. Areas: id, name, west, south, east, north, maxCloudPct, minCoveragePct, maxGapDays, watchFrom, channel. Passes: loggedAt, area, pass, sensedAt, tiles, status, cloudPct, coveragePct, note. Format watchFrom, loggedAt and sensedAt as plain text."
+  - "Start with maxCloudPct 10, minCoveragePct 95 and maxGapDays 15, then adjust each area after a month of log rows."
+  - "Put the sheet ID, the Slack channel and the address of your processing job in Settings. The job receives {key, area, bbox, sensedAt, items, replaces} and should ignore a key it has already seen."
+  - Connect Google Sheets and Slack and add a header credential for the processing job. The satellite services need no key.
+sources:
+  - {title: "Planet community: cloud cover at local AOI", url: "https://community.planet.com/analysis-apis-81/cloud-cover-at-local-aoi-4676", note: "The problem as users meet it. The vendor explains that the catalogue filter works on the scene, so 10% can mean a fully covered area"}
+  - {title: "Sentinel Hub: Sentinel-2 L2A", url: "https://docs.sentinel-hub.com/api/latest/data/sentinel-2-l2a/", note: "Scene classification codes, and the rule that the tile created last wins when tiles share a sensing time"}
+  - {title: "Planetary Computer: sentinel-2-l2a collection", url: "https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-2-l2a", note: "The catalogue that is searched. Field names and the item statistics response were checked against live answers in December 2026"}

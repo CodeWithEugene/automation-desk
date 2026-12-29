@@ -1,0 +1,221 @@
+nodes:
+  - name: Every weekday
+    section: 1. Is there work today
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 8 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, xeroTenantId: YOUR_TENANT_ID, slackChannel: "#month-end", controllerEmail: controller@example.com, country: GB, region: GB-ENG, targetWorkday: 5, suspenseCode: "850"}
+  - name: Read public holidays
+    type: httpRequest
+    note: Due dates count working days, so Easter moves them
+    params: {url: "=https://date.nager.at/api/v3/PublicHolidays/{{ new Date().toISOString().slice(0, 4) }}/{{ $json.country }}"}
+  - name: Work out the day
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const today = now.slice(0, 10);
+      const { region } = $('Settings').first().json;
+      const off = new Set($input.all().map((i) => i.json).filter((h) => h.types.includes('Public') && (h.global || h.counties.includes(region))).map((h) => h.date));
+      const works = (d) => ![0, 6].includes(new Date(d).getUTCDay()) && !off.has(d);
+      const month = [...Array(Number(today.slice(8)))].map((_, i) => `${today.slice(0, 8)}${String(i + 1).padStart(2, '0')}`);
+      const periodEnd = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 0)).toISOString().slice(0, 10);
+      return [{ json: { now, today, working: works(today), workday: month.filter(works).length, period: periodEnd.slice(0, 7), periodEnd } }];
+  - {name: "Working day?", type: if, when: "$json.working"}
+  - name: Read run log
+    type: googleSheets
+    after: "Working day?:true"
+    always: true
+    params: &sheet
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+  - name: Find last run
+    type: code
+    code: |
+      const { period } = $('Work out the day').first().json;
+      const mine = $input.all().map((i) => i.json).filter((r) => r.period === period);
+      const last = mine.at(-1);
+      return [{ json: { closed: mine.some((r) => r.outcome === 'closed'), previous: last ? { outcome: last.outcome, forecast: Number(last.forecast) || null } : null } }];
+  - {name: "Still open?", type: if, when: "!$json.closed"}
+
+  - name: Read task list
+    section: 2. Collect tasks and evidence
+    type: googleSheets
+    after: "Still open?:true"
+    always: true
+    params: {<<: *sheet, sheetName: {__rl: true, mode: name, value: Tasks}}
+  - name: Read task status
+    type: googleSheets
+    after: "Still open?:true"
+    always: true
+    note: One row per change. The last row counts
+    params: {<<: *sheet, sheetName: {__rl: true, mode: name, value: Status}}
+  - name: Read trial balance
+    type: httpRequest
+    after: "Still open?:true"
+    params: &xero
+      url: https://api.xero.com/api.xro/2.0/Reports/TrialBalance
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.xeroTenantId }}"}]}
+      sendQuery: true
+      queryParameters: {parameters: [{name: date, value: "={{ $('Work out the day').first().json.periodEnd }}"}]}
+  - name: Read unapproved invoices
+    type: httpRequest
+    after: "Still open?:true"
+    params:
+      <<: *xero
+      url: https://api.xero.com/api.xro/2.0/Invoices
+      queryParameters:
+        parameters:
+          - {name: where, value: "=Date<=DateTime({{ $('Work out the day').first().json.periodEnd.split('-').map(Number).join(',') }})"}
+          - {name: Statuses, value: "DRAFT,SUBMITTED"}
+          - {name: page, value: "1"}
+          - {name: pageSize, value: "1000"}
+  - name: Read bank transactions
+    type: httpRequest
+    after: "Still open?:true"
+    params:
+      <<: *xero
+      url: https://api.xero.com/api.xro/2.0/BankTransactions
+      queryParameters:
+        parameters:
+          - {name: where, value: "={{ (({ period, periodEnd }) => `Status==\"AUTHORISED\" AND IsReconciled==false AND Date>=DateTime(${period.split('-').map(Number).join(',')},1) AND Date<=DateTime(${periodEnd.split('-').map(Number).join(',')})`)($('Work out the day').first().json) }}"}
+          - {name: page, value: "1"}
+          - {name: pageSize, value: "1000"}
+  - name: Read lock date
+    type: httpRequest
+    after: "Still open?:true"
+    note: Proof that the period is really closed
+    params:
+      url: https://api.xero.com/api.xro/2.0/Organisation
+      authentication: predefinedCredentialType
+      nodeCredentialType: xeroOAuth2Api
+      sendHeaders: true
+      headerParameters: {parameters: [{name: xero-tenant-id, value: "={{ $('Settings').first().json.xeroTenantId }}"}]}
+  - {name: Wait for evidence, type: merge, after: [Read task list, Read task status, Read trial balance, Read unapproved invoices, Read bank transactions, Read lock date], params: {}}
+  - name: Build input
+    type: code
+    code: |
+      const day = $('Work out the day').first().json;
+      const s = $('Settings').first().json;
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field]);
+      const last = new Map(rows('Read task status', 'taskId').filter((r) => r.period === day.period).map((r) => [r.taskId, r.status]));
+      const tasks = rows('Read task list', 'id').map((t) => ({
+        id: t.id, name: t.name, owner: t.owner ?? '', dueWorkday: Number(t.dueWorkday) || 0, days: Number(t.days) || 0,
+        dependsOn: String(t.dependsOn ?? '').split(',').map((d) => d.trim()).filter(Boolean), check: t.check ?? '', status: last.get(t.id) === 'done' ? 'done' : 'open',
+      }));
+      // Cells: account, debit, credit, debit for the year, credit for the year.
+      const accounts = $('Read trial balance').first().json.Reports[0].Rows.flatMap((x) => x.Rows ?? []).filter((r) => r.RowType === 'Row')
+        .map((r) => ({ name: r.Cells[0].Value, balance: (Number(r.Cells[3].Value) || 0) - (Number(r.Cells[4].Value) || 0) }));
+      const sum = (list) => Math.round((list.reduce((t, a) => t + a.balance, 0) + Number.EPSILON) * 100) / 100;
+      const lock = /\/Date\((-?\d+)/.exec($('Read lock date').first().json.Organisations[0].PeriodLockDate ?? '');
+      return [{ json: {
+        now: day.now, today: day.today, period: day.period, periodEnd: day.periodEnd, workday: day.workday, targetWorkday: s.targetWorkday, tasks,
+        evidence: {
+          suspense: sum(accounts.filter((a) => a.name.endsWith(`(${s.suspenseCode})`))), difference: sum(accounts),
+          drafts: $('Read unapproved invoices').first().json.Invoices.length,
+          unreconciled: $('Read bank transactions').first().json.BankTransactions.filter((b) => !b.IsReconciled).length,
+        },
+        lockDate: lock ? new Date(Number(lock[1])).toISOString().slice(0, 10) : null, previous: $('Find last run').first().json.previous,
+      } }];
+
+  - {name: Weigh the close, section: 3. Decide where the close stands, type: logic}
+  - {name: Route by stage, type: switch, route: "['working', 'signoff', 'lock', 'closed', 'plan'].indexOf($json.stage)", outputs: 5}
+
+  - name: Post the board
+    section: 4. Keep the work moving
+    type: slack
+    after: "Route by stage:0"
+    params: {select: channel, channelId: &channel {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.board }}"}
+  - name: One item per owner
+    type: splitOut
+    after: "Route by stage:0"
+    params: {fieldToSplitOut: owners, options: {}}
+  - name: Email owner
+    type: gmail
+    note: Only people who can act today
+    params: {sendTo: "={{ $json.owner }}", subject: "=Month-end close {{ $('Build input').first().json.period }}: {{ $json.taskIds.length }} task(s) for you today", emailType: text, message: "={{ $json.text }}"}
+  - name: One item per reopened task
+    type: splitOut
+    after: "Route by stage:0"
+    params: {fieldToSplitOut: reopened, options: {}}
+  - name: Reopen task
+    type: googleSheets
+    note: Their owner sees the reason in the email
+    params:
+      <<: *sheet
+      operation: append
+      sheetName: {__rl: true, mode: name, value: Status}
+      columns: {mappingMode: defineBelow, value: {period: "={{ $('Build input').first().json.period }}", taskId: "={{ $json.taskId }}", status: reopened, by: close tracker, "on": "={{ $('Build input').first().json.today }}", note: "={{ $json.reason }}"}, schema: []}
+  - {name: "Date in danger?", type: if, after: "Route by stage:0", when: "$json.escalate"}
+  - name: Email controller
+    type: gmail
+    after: "Date in danger?:true"
+    params: {sendTo: "={{ $('Settings').first().json.controllerEmail }}", subject: "=The close of {{ $('Build input').first().json.period }} is heading for workday {{ $json.forecast }}", emailType: text, message: "={{ $json.escalation }}"}
+  - name: Log working day
+    type: googleSheets
+    after: "Route by stage:0"
+    params:
+      <<: *sheet
+      operation: append
+      columns: {mappingMode: defineBelow, value: {period: "={{ $('Build input').first().json.period }}", "on": "={{ $('Build input').first().json.today }}", workday: "={{ $('Build input').first().json.workday }}", done: "={{ $('Weigh the close').first().json.doneCount }}", tasks: "={{ $('Weigh the close').first().json.taskCount }}", forecast: "={{ $('Weigh the close').first().json.forecast }}", outcome: working}, schema: []}
+
+  - name: Ask for sign-off
+    section: 5. Sign off and lock
+    type: slack
+    after: "Route by stage:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: *channel
+      message: "={{ $json.board }}\nThe ledger checks agree. Controller, do you sign off {{ $('Build input').first().json.period }}?"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 20, resumeUnit: hours}}}
+  - {name: "Signed off?", type: if, when: "$json.data?.approved === true"}
+  - name: Log sign-off
+    type: googleSheets
+    after: "Signed off?:true"
+    params:
+      <<: *sheet
+      operation: append
+      columns: {mappingMode: defineBelow, value: {period: "={{ $('Build input').first().json.period }}", "on": "={{ $('Build input').first().json.today }}", workday: "={{ $('Build input').first().json.workday }}", done: "={{ $('Weigh the close').first().json.doneCount }}", tasks: "={{ $('Weigh the close').first().json.taskCount }}", outcome: signed off}, schema: []}
+  - name: Ask to set the lock date
+    type: gmail
+    after: ["Signed off?:true", "Route by stage:2"]
+    note: The Xero API can read the lock date but not set it
+    params: {sendTo: "={{ $('Settings').first().json.controllerEmail }}", subject: "=Please lock {{ $('Build input').first().json.period }} in Xero", emailType: text, message: "=The close of {{ $('Build input').first().json.period }} is signed off. Please set the lock date in Xero to {{ $('Build input').first().json.periodEnd }}. The next run reads the lock date and marks the period as closed."}
+  - name: Report no sign-off
+    type: slack
+    after: "Signed off?:false"
+    params: {select: channel, channelId: *channel, text: "={{ $('Build input').first().json.period }} was not signed off. Reopen the task that needs work in the Status tab. The question comes back on the next working day."}
+  - name: Log no sign-off
+    type: googleSheets
+    params:
+      <<: *sheet
+      operation: append
+      columns: {mappingMode: defineBelow, value: {period: "={{ $('Build input').first().json.period }}", "on": "={{ $('Build input').first().json.today }}", workday: "={{ $('Build input').first().json.workday }}", done: "={{ $('Weigh the close').first().json.doneCount }}", tasks: "={{ $('Weigh the close').first().json.taskCount }}", outcome: not signed off}, schema: []}
+  - name: Log missing lock
+    type: googleSheets
+    after: "Route by stage:2"
+    params:
+      <<: *sheet
+      operation: append
+      columns: {mappingMode: defineBelow, value: {period: "={{ $('Build input').first().json.period }}", "on": "={{ $('Build input').first().json.today }}", workday: "={{ $('Build input').first().json.workday }}", done: "={{ $('Weigh the close').first().json.doneCount }}", tasks: "={{ $('Weigh the close').first().json.taskCount }}", outcome: waiting for lock}, schema: []}
+
+  - name: Announce the close
+    section: 6. Closed, or no usable plan
+    type: slack
+    after: "Route by stage:3"
+    params: {select: channel, channelId: *channel, text: "=:lock: {{ $('Build input').first().json.period }} is closed and locked on workday {{ $('Build input').first().json.workday }}. The target was workday {{ $('Build input').first().json.targetWorkday }}."}
+  - name: Log close
+    type: googleSheets
+    params:
+      <<: *sheet
+      operation: append
+      columns: {mappingMode: defineBelow, value: {period: "={{ $('Build input').first().json.period }}", "on": "={{ $('Build input').first().json.today }}", workday: "={{ $('Build input').first().json.workday }}", done: "={{ $('Weigh the close').first().json.doneCount }}", tasks: "={{ $('Weigh the close').first().json.taskCount }}", outcome: closed}, schema: []}
+  - name: Report plan errors
+    type: gmail
+    after: "Route by stage:4"
+    params: {sendTo: "={{ $('Settings').first().json.controllerEmail }}", subject: "=The close plan for {{ $('Build input').first().json.period }} has errors", emailType: text, message: "={{ $json.board }}"}

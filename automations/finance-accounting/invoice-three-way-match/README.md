@@ -10,7 +10,7 @@ Compares every draft supplier invoice in ERPNext with its purchase order and goo
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/finance-accounting/invoice-three-way-match/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin invoice-three-way-match` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin invoice-three-way-match` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 

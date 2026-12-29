@@ -1,0 +1,73 @@
+title: Uptime flap filter for Uptime Kuma
+summary: Takes every up and down message from Uptime Kuma, waits, checks from outside, and alerts people only for outages that last, flapping services and repeated short failures.
+effort: L
+tags: [uptime, monitoring, flapping, alert-fatigue]
+problem: >
+  An uptime monitor sends a message each time a service changes state. A service that restarts every few minutes sends dozens, and the team mutes the channel before the real outage comes.
+  Raising the retry count only delays everything. It also does not help when the monitoring host itself loses its network and reports that everything is down, or when one broken database takes ten services with it.
+  Simple debouncing has its own trap. If every event waits to see whether a newer one arrives, a service that flaps fast enough never triggers any alert at all.
+who: [Small operations teams, Self-hosters with paying users, Agencies that monitor client sites]
+bottlenecks:
+  - {before: "Every restart sends two messages, day and night", after: "A failure that is over within 90 seconds is recorded and not announced. The fourth one in 24 hours is mentioned once"}
+  - {before: A flapping service fills the channel, after: "Six changes in an hour give one message and one ticket. The next message comes when the service is stable or stays down"}
+  - {before: A network fault at the monitoring host looks like a total outage, after: "Probes on three continents are asked first. If they reach the service, nobody is paged"}
+  - {before: "Small services are either paged at night or forgotten", after: "The team gets 30 minutes to react, and only then is the person on call paged"}
+trigger: {type: webhook, detail: "Uptime Kuma webhook notification with the default JSON body. Uptime Kuma sends one for each change and, if you set it, repeats it while a monitor is down."}
+inputs:
+  - {name: event, type: "{id, status, at, detail}", source: Uptime Kuma webhook, required: true, notes: The change that started this run}
+  - {name: monitor, type: "{id, name, tier, channel, dependsOn}", source: Postgres monitor_cards, required: true, notes: A monitor without a card is tier 3 and uses the default channel}
+  - {name: state, type: "{status, paged, since}", source: Postgres monitor_state, required: true, notes: "ok, down, flapping, local or dependent, read after the wait"}
+  - {name: history, type: "array of {id, status, at}", source: Postgres uptime_events, required: true, notes: "The last 24 hours, read after the wait"}
+  - {name: neighbours, type: array, source: Postgres monitor_state, required: true, notes: Other monitors that are not fine}
+  - {name: outside, type: "{ok, failed} or null", source: Globalping, required: false, notes: Null if fewer than two probes gave a usable answer}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: route, type: "act, notice or quiet", destination: Routing}
+  - {name: reason, type: text, destination: Postgres uptime_events, notes: Stored for every event}
+  - {name: next, type: "{status, since, paged} or null", destination: Postgres monitor_state}
+  - {name: channel and text, type: text, destination: Slack}
+  - {name: page, type: object or null, destination: PagerDuty, notes: Opens or closes an incident}
+  - {name: ticket, type: object or null, destination: Jira, notes: Only when flapping starts}
+  - {name: checkBack, type: true or false, destination: Second wait, notes: Whether to page later if it is still down}
+steps:
+  - {name: Record the change, kind: trigger, detail: "Drops test, pending and maintenance messages, and stores each change once.", make: Webhooks and PostgreSQL, zapier: Webhooks by Zapier and PostgreSQL}
+  - {name: Wait and see, kind: logic, detail: "Waits 90 seconds after down and 5 minutes after up. For a flapping service it waits 10 and 20 minutes.", make: Sleep (up to 5 minutes) or a scheduled second scenario, zapier: Delay by Zapier}
+  - {name: Look again, kind: fetch, detail: Reads the history and all open problems after the wait. What was true when the message came may be over., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Check from outside, kind: fetch, detail: "Asks Globalping to request the service from Europe, North America and Asia. Only for services that are public and still down.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Judge the change, kind: decision, detail: "Separates real outages, flapping, faults of the monitoring host, dependent failures, recoveries and blips.", make: HTTP to serve.py and Router, zapier: Webhooks to serve.py and Paths}
+  - {name: Tell the right people once, kind: action, detail: "Opens or closes the page, then saves the new state. Only the run that changed the state posts to Slack.", make: "HTTP, PostgreSQL and Slack", zapier: "Webhooks, PostgreSQL and Slack"}
+  - {name: Create a ticket for flapping, kind: action, detail: Lists the changes with their times and the usual causes., make: Jira, zapier: Jira}
+  - {name: Page later if needed, kind: decision, detail: "For services below tier 1, checks after 30 minutes whether the same outage is still open, and pages only then.", make: PostgreSQL and HTTP, zapier: "Delay, PostgreSQL and Webhooks"}
+decision_rules:
+  - "Flapping starts at 6 changes in 60 minutes, which is three failures and three recoveries. This is checked before anything else, so fast flapping cannot hide."
+  - "Flapping ends when the service stays up for 20 minutes. If it stays down for 10 minutes it becomes an outage."
+  - An event that was overtaken by a newer change is only recorded.
+  - "A service is down if it is still down after 90 seconds and at least half of the usable outside probes fail too. Answers of 400 and above count as failures. 401, 403 and 429 are ignored, because they mean that the probe was blocked."
+  - "If most probes reach the service, the fault is at the monitoring host. That goes to its own channel, once for all affected monitors."
+  - If the monitor it depends on is already down, the team is told and nobody is paged.
+  - "Tier 1 is paged at once. Other tiers are paged if the same outage is still open after 30 minutes."
+  - "The fourth outage in 24 hours that was too short for an alert is mentioned once."
+failure_modes:
+  - {what: Uptime Kuma sends the same message twice, handling: "Monitor, time and status together are unique, so the second one stops"}
+  - {what: Globalping is down or over its limit, handling: "The outage is alerted anyway, with the words not confirmed from outside"}
+  - {what: Two runs judge the same outage, handling: Only the run that changes the stored state posts. PagerDuty joins events with the same key}
+  - {what: A dependent service stays down after its parent recovers, handling: "Uptime Kuma does not send a new change for it. Turn on repeated notifications in Uptime Kuma, then the next repeat is judged again and alerted"}
+  - {what: n8n restarts during a wait, handling: "Waits longer than 65 seconds are stored by n8n and continue. The Python and Rust versions lose a run that is stopped while it waits"}
+  - {what: The monitoring host is completely offline, handling: Nothing arrives and nothing is sent. Watch the host itself with a heartbeat service elsewhere}
+idempotency: "Each change is stored once. The state row changes only if the new state differs, and only the run that changed it speaks. The late page is claimed in the same way."
+security: "The webhook needs a secret header, which Uptime Kuma can send as an additional header. Globalping measurements are public: anybody with the id can see host, path and answer. That is why the outside check is off until you enter probe_host, and why you should never put a token in probe_path."
+limits: "Paging for a tier 1 service comes about 2 minutes later than without the filter. A parent and its dependent service that fail in the same second are judged at the same moment, so the dependent one can still be alerted. The outside check supports public HTTPS addresses and does not look at page content."
+metrics: [Messages from Uptime Kuma for each message to people, Pages that were closed without action, Minutes from failure to page for tier 1, Outages found by users first]
+setup:
+  - "Create the tables. uptime_events (id bigserial primary key, monitor_id int, status text, at timestamptz, detail text, action text, reason text, unique (monitor_id, at, status)). monitor_cards (monitor_id int primary key, tier int, team_channel text, depends_on int, probe_host text, probe_path text). monitor_state (monitor_id int primary key, name text, status text, paged boolean, since timestamptz)."
+  - "Fill monitor_cards. Set probe_host and probe_path only for public HTTPS services."
+  - "In Uptime Kuma add a webhook notification with the JSON body, the address of this workflow and an additional header with your secret. Remove the old direct notifications."
+  - "In each monitor set the option to resend a notification while it is down, for example every 10 checks."
+  - "Set the channels, limits and Jira project in Settings, and connect Postgres, Slack, Jira and a PagerDuty Events API v2 key."
+  - "Stop a test service for one minute, then for five, and compare the rows in uptime_events."
+sources:
+  - {title: "Uptime Kuma source: webhook notification", url: "https://github.com/louislam/uptime-kuma/blob/master/server/notification-providers/webhook.js", note: "The body has heartbeat, monitor and msg"}
+  - {title: "Uptime Kuma source: heartbeat", url: "https://github.com/louislam/uptime-kuma/blob/master/server/model/heartbeat.js", note: "Status 0 is down, 1 up, 2 pending and 3 maintenance"}
+  - {title: "Nagios Core: detection and handling of state flapping", url: "https://assets.nagios.com/downloads/nagioscore/docs/nagioscore/4/en/flapping.html", note: "The established idea of one start and one stop message with different limits. The limits here are simpler and counted in changes for each hour"}
+  - {title: "Globalping API specification", url: "https://api.globalping.io/v1/spec.yaml", note: "Request, answer and failureSource. Checked with live requests. 250 free tests an hour without a key when it was read"}
+  - {title: "n8n template 2327: Host your own Uptime Monitoring", url: "https://n8n.io/workflows/2327", note: "A popular simple version. Its description mentions no retries and no handling of flapping"}

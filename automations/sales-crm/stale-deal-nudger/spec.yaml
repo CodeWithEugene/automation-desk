@@ -1,0 +1,69 @@
+title: Stale deal reminders
+summary: Finds open Pipedrive deals without real customer contact, reminds the rep, then the manager, and closes a deal as lost only when the manager agrees.
+effort: M
+tags: [pipedrive, pipeline, follow-up, slack]
+problem: >
+  Deals go quiet and stay in the pipeline, so the forecast is too high and customers wait for an answer.
+  Pipedrive can colour a deal red after a number of days, but any edit of the deal resets that count, and it ignores what is planned.
+  A rep who changes the amount looks active. A deal with a meeting next week looks dead. After a while nobody looks at the colour.
+who: [Sales managers, Account executives, Sales operations]
+bottlenecks:
+  - {before: The manager reads the whole pipeline before each weekly meeting, after: Only deals over the limit of their stage appear}
+  - {before: Any edit makes a deal look active, after: "Only calls, meetings, emails, stage moves and new deals count"}
+  - {before: "Every rep gets a long list and ignores it", after: "At most five deals a day, the most valuable and longest quiet first"}
+  - {before: Dead deals stay open for months, after: "After three reminders the manager answers one question: close or keep"}
+trigger: {type: schedule, detail: "Weekdays at 07:00. Each run reads the reminders that were already sent, so nobody gets the same step twice."}
+inputs:
+  - {name: deals, type: "array of {id, title, value, currency, ownerId, stageId, addedAt, stageChangedAt, lastMailAt, lastContactAt, closeDate, nextActivityDate}", source: Pipedrive, required: true, notes: Only deals that look quiet or late}
+  - {name: stages, type: "array of {id, name, limitDays}", source: Pipedrive, required: true, notes: limitDays is the rotting limit or null}
+  - {name: reps, type: "array of {ownerId, name, slackId, managerSlackId, awayUntil}", source: Reps tab, required: true, notes: Who to remind}
+  - {name: nudges, type: "array of {loggedAt, dealId, kind, step, outcome}", source: Reminders tab, required: true, notes: Earlier reminders}
+  - {name: snoozes, type: "array of {dealId, until}", source: Snooze tab, required: true, notes: "Deals that a rep paused, with a date"}
+  - {name: wonDays, type: array of numbers, source: Pipedrive, required: true, notes: Days from creation to won for up to 200 won deals}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Limits, gaps between reminders and exchange rates"}
+outputs:
+  - {name: messages, type: "array of {slackId, text}", destination: Slack, notes: One message per person}
+  - {name: tasks, type: array, destination: Pipedrive activities, notes: One task with the first reminder of a quiet deal}
+  - {name: log, type: array, destination: Reminders tab, notes: What was sent}
+  - {name: close, type: object or null, destination: Manager in Slack, notes: The one deal to close or keep}
+  - {name: opsMessage, type: text or null, destination: Slack, notes: "Missing reps, missing rates and snoozes that are too long"}
+steps:
+  - {name: Read deals and history, kind: trigger, detail: "Loads open deals, stage limits, won deals, and three small tabs with reps, reminders and snoozes.", make: Scheduler and Pipedrive CRM, zapier: Schedule by Zapier and Pipedrive}
+  - {name: Shortlist, kind: decision, detail: "Keeps deals that are near their limit or past their close date, so few extra requests are needed.", make: Filter, zapier: Filter by Zapier}
+  - {name: Find the last contact, kind: fetch, detail: "Reads finished activities of each shortlisted deal. Tasks and field edits do not count.", make: Pipedrive CRM, zapier: Webhooks by Zapier}
+  - {name: Choose the step, kind: logic, detail: "First reminder, second reminder, manager, or the question to close. Contact starts it again.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Remind, kind: action, detail: Sends one Slack message per person and creates a task in Pipedrive., make: Slack and Pipedrive CRM, zapier: Slack and Pipedrive}
+  - {name: Log, kind: store, detail: Writes every reminder to the Reminders tab., make: Google Sheets, zapier: Google Sheets}
+  - {name: Close or keep, kind: human, detail: "The manager answers in Slack. No answer within 5 days counts as keep.", make: Slack and Webhooks, zapier: Human in the Loop}
+  - {name: Mark as lost, kind: action, detail: "Reads the deal again and closes it only if it is still open and in the same stage.", make: Pipedrive CRM, zapier: Pipedrive}
+decision_rules:
+  - "Last contact is the latest of: deal created, stage changed, email in or out, or a finished call, meeting, email or lunch."
+  - "A deal is quiet when there was no contact for more days than its stage allows. The limit is Pipedrive's own rotting limit, or 14 days when a stage has none."
+  - "A deal with an activity planned in the next 30 days is not quiet. An overdue activity, or one further away, does not protect it."
+  - A passed close date is reported at most once every 7 days. It never leads to the question to close.
+  - "The second reminder follows after 3 days, the manager after 4 more, and the question to close after 7 more. That gives a rep two weeks."
+  - "A rep gets up to 5 deals a day, ordered by value in one currency times how far the deal is over its limit, counted up to 3 times."
+  - A rep who is away gets no message. The manager is asked to find cover.
+  - "A snooze lasts at most 30 days. A longer one is ignored and reported, because it would hide a dead deal."
+  - "With at least 10 won deals, a deal that is open more than twice as long as the middle won deal gets a remark."
+  - "The manager gets one question a day, for the deal that has been quiet longest."
+failure_modes:
+  - {what: Pipedrive or Google does not answer, handling: "The run stops before any message is sent, and the next run starts again"}
+  - {what: The run stops between a message and the log, handling: The same reminder may be sent twice. It is never skipped}
+  - {what: A deal changes while the manager decides, handling: "It is read again first. If it moved, it stays open and the manager is told"}
+  - {what: A deal owner is not on the Reps tab, handling: The deal numbers go to the operations channel}
+  - {what: A currency has no rate, handling: The deal is ranked last and the missing rate is reported}
+idempotency: "The Reminders tab holds the step of every deal. A second run on the same day finds the entry and waits for the next gap. The question is logged before it is asked."
+security: "The API token can see all deals, so use a separate Pipedrive user for it. Messages carry deal names and amounts and go only to the owner and the manager. Limit who can edit the Reps tab, because it decides who receives them."
+limits: "Checks up to 500 open deals, the ones updated longest ago first, and up to 100 of them in detail. Emails count only if they are synced to Pipedrive. Calls outside Pipedrive are invisible until somebody logs them. Exchange rates are typed in and only affect the order."
+metrics: [Open deals over their limit, Days from first reminder to contact, Deals closed after the question, Reminders per rep per day]
+setup:
+  - "Create a Google Sheet with the tabs Reps (ownerId, name, slackId, managerSlackId, awayUntil), Reminders (loggedAt, dealId, kind, step, ownerId, outcome) and Snooze (dealId, until, reason). Format dates as plain text, for example 2027-01-15."
+  - "In Pipedrive switch on rotting for each stage and set the days. Start from how long won deals stay there."
+  - "Create a header credential with the name x-api-token and your Pipedrive API token as the value."
+  - "Connect Slack. The app needs permission to write to people directly."
+  - "Fill in the sheet ID, your Pipedrive address, the time difference to UTC in minutes and the exchange rates."
+  - "For the first week put your own Slack ID in every row of Reps, and read what would have been sent."
+sources:
+  - {title: "Pipedrive: the rotting feature", url: "https://support.pipedrive.com/en/article/the-rotting-feature.md", note: "How teams do it today. The count restarts with any update of the deal and ignores the next activity date"}
+  - {title: "Pipedrive API v2", url: "https://developers.pipedrive.com/docs/api/v1/openapi-v2.yaml", note: "Deals, stages and activities: fields, filters, sorting and page size"}

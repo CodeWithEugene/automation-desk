@@ -1,0 +1,185 @@
+nodes:
+  - name: Every evening
+    section: 1. Collect
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 19, triggerAtMinute: 0}]}}
+    note: Early enough to go back to a village the next day
+  - name: Settings
+    type: set
+    json:
+      koboUrl: https://kf.kobotoolbox.org
+      assetUid: YOUR_ASSET_UID
+      sheetId: YOUR_SHEET_ID
+      teamChannel: "#field-team"
+      surveyManager: survey-manager@example.com
+      fields: {enumerator: enumerator, household: household_id, cluster: cluster, gps: location, answers: [members, water_source, water_minutes, litres_day, treats_water, toilet, shared_toilet, handwashing, floor, income]}
+      rules: {maxAccuracyM: 25, sameSpotM: 15, sameSpotOthers: 2, maxSameAnswers: 0.9, minMinutes: 10, shortShare: 0.5, dayStart: 6, dayEnd: 20, maxZ: 3.5, minValues: 20, backcheckShare: 0.1, answerDays: 3, patternMin: 5, patternShare: 0.4, numbers: [{field: members, min: 1, max: 30}, {field: water_minutes, min: 0, max: 480}, {field: litres_day, min: 1, max: 2000}]}
+  - name: Fetch submissions
+    type: httpRequest
+    note: The latest 1000. Approved ones show what is normal
+    params:
+      url: "={{ $json.koboUrl }}/api/v2/assets/{{ $json.assetUid }}/data/"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: format, value: json}
+          - {name: limit, value: "1000"}
+          - {name: sort, value: '{"_id":-1}'}
+  - name: Read clusters
+    type: googleSheets
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Clusters}
+  - name: Read enumerators
+    type: googleSheets
+    after: Fetch submissions
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Enumerators}
+  - name: Read check log
+    type: googleSheets
+    after: Fetch submissions
+    always: true
+    note: What earlier runs decided
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+  - name: Read back-check results
+    type: googleSheets
+    after: Fetch submissions
+    always: true
+    note: Supervisors write ok or mismatch
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Backchecks}
+  - name: Wait for the sheets
+    type: merge
+    after: [Read clusters, Read enumerators, Read check log, Read back-check results]
+    params: {}
+
+  - name: Build input
+    section: 2. Check
+    type: code
+    note: Turns form fields into one fixed shape
+    code: |
+      const { fields, rules } = $('Settings').first().json;
+      const page = $('Fetch submissions').first().json;
+      const all = (name, key) => $(name).all().map((i) => i.json).filter((r) => r[key] !== undefined && r[key] !== '');
+      const text = (v) => String(v ?? '').trim();
+      const number = (v) => (text(v) === '' || Number.isNaN(Number(v)) ? null : Number(v));
+      // KoboToolbox stores a point as "latitude longitude altitude accuracy".
+      const point = (v) => {
+        const p = text(v).split(' ').map(Number);
+        return p.length === 4 && p.every(Number.isFinite) ? { lat: p[0], lon: p[1], accuracy: p[3] } : null;
+      };
+      const submissions = page.results.map((s) => ({
+        id: s._id, uuid: s._uuid, enumerator: text(s[fields.enumerator]), household: text(s[fields.household]).toUpperCase(), cluster: text(s[fields.cluster]),
+        start: s.start ?? null, end: s.end ?? null, gps: point(s[fields.gps]), numbers: Object.fromEntries(rules.numbers.map((n) => [n.field, number(s[n.field])])),
+        answers: fields.answers.map((f) => text(s[f])), status: (s._validation_status?.uid ?? '').replace('validation_status_', ''),
+      })).sort((a, b) => a.id - b.id);
+      return [{ json: {
+        now: new Date().toISOString(), submissions,
+        clusters: all('Read clusters', 'id').map((c) => ({ id: text(c.id), lat: c.latitude, lon: c.longitude, radiusM: c.radiusM, target: c.target })),
+        enumerators: all('Read enumerators', 'code').map((e) => ({ code: text(e.code), name: e.name, email: e.email })),
+        log: all('Read check log', 'submissionId').map((l) => ({ submissionId: Number(l.submissionId), uuid: l.uuid, enumerator: text(l.enumerator), status: l.status, loggedAt: l.loggedAt })),
+        backchecks: all('Read back-check results', 'submissionId').map((b) => ({ submissionId: Number(b.submissionId), uuid: b.uuid, result: text(b.result).toLowerCase() })),
+        more: Boolean(page.next), settings: rules,
+      } }];
+  - {name: Check interviews, type: logic}
+  - {name: "Any to hold?", type: if, when: "$json.holdIds.length > 0", note: An empty list must never reach the bulk call}
+  - name: Set on hold
+    type: httpRequest
+    after: "Any to hold?:true"
+    note: Can be undone in KoboToolbox at any time
+    params:
+      method: PATCH
+      url: "={{ $('Settings').first().json.koboUrl }}/api/v2/assets/{{ $('Settings').first().json.assetUid }}/data/validation_statuses/"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ payload: { submission_ids: $json.holdIds, 'validation_status.uid': 'validation_status_on_hold' } }) }}"
+
+  - name: One row per decision
+    section: 3. Record and ask
+    type: code
+    after: [Set on hold, "Any to hold?:false"]
+    note: Runs after the hold so a failed call is repeated tomorrow
+    code: |
+      return $('Check interviews').first().json.rows.map((r) => ({ json: r }));
+  - name: Append to check log
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Checks}
+      columns: {mappingMode: autoMapInputData, value: {}}
+      options: {cellFormat: RAW}
+  - {name: One item per enumerator, type: splitOut, after: Check interviews, params: {fieldToSplitOut: messages, options: {}}}
+  - name: Email the enumerator
+    type: gmail
+    note: One email a day with all questions
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - {name: One item per back-check, type: splitOut, after: Check interviews, params: {fieldToSplitOut: backchecks, options: {}}}
+  - name: Queue the back-check
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Backchecks}
+      columns: {mappingMode: autoMapInputData, value: {}}
+      options: {cellFormat: RAW}
+
+  - name: Post the summary
+    section: 4. Inform the team
+    type: slack
+    after: Check interviews
+    note: No names and no answers
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}, text: "={{ $json.summary }}"}
+  - {name: "Anything for the manager?", type: if, after: Check interviews, when: "$json.managerText !== ''"}
+  - name: Email the survey manager
+    type: gmail
+    after: "Anything for the manager?:true"
+    note: Patterns by person stay out of the shared channel
+    params: {sendTo: "={{ $('Settings').first().json.surveyManager }}", subject: Survey quality needs your attention, emailType: text, message: "={{ $json.managerText }}"}
+  - name: Log the run
+    type: googleSheets
+    after: Check interviews
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {runAt: "={{ $json.run.runAt }}", submissions: "={{ $json.run.submissions }}", checked: "={{ $json.run.checked }}", onHold: "={{ $json.run.onHold }}", queries: "={{ $json.run.queries }}", backchecks: "={{ $json.run.backchecks }}", readyToApprove: "={{ $json.run.readyToApprove }}"}, schema: []}
+
+  - {name: "Any to approve?", section: 5. Approve, type: if, after: Check interviews, when: "$json.approveIds.length > 0"}
+  - name: Ask the supervisor
+    type: slack
+    after: "Any to approve?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}
+      message: "={{ $json.question }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 20, resumeUnit: hours}}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Approve in KoboToolbox
+    type: httpRequest
+    after: "Approved?:true"
+    params:
+      method: PATCH
+      url: "={{ $('Settings').first().json.koboUrl }}/api/v2/assets/{{ $('Settings').first().json.assetUid }}/data/validation_statuses/"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ payload: { submission_ids: $('Check interviews').first().json.approveIds, 'validation_status.uid': 'validation_status_approved' } }) }}"
+  - name: Say it is approved
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}, text: "={{ $('Check interviews').first().json.approveIds.length }} interview(s) are approved in KoboToolbox."}
+  - name: Say nothing was approved
+    type: slack
+    after: "Approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.teamChannel }}"}, text: "={{ $('Check interviews').first().json.approveIds.length }} interview(s) stay unapproved. They are proposed again tomorrow unless you set a status in KoboToolbox."}

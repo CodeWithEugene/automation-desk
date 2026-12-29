@@ -10,7 +10,7 @@ Checks each paybill payment against M-PESA's own transaction list, matches it to
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/finance-accounting/mpesa-payment-reconciliation/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin mpesa-payment-reconciliation` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin mpesa-payment-reconciliation` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 

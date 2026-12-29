@@ -1,0 +1,66 @@
+title: Rolling 13-week cash forecast from Xero
+summary: Rebuilds the cash forecast every Monday from bank balances, open invoices, bills and planned items, compares it with last week's, and proposes which payments could wait when cash runs short.
+effort: L
+tags: [cash-flow, xero, treasury, forecasting, working-capital]
+problem: >
+  A 13-week forecast shows a cash gap while there is still time to act. Most small companies keep it in a spreadsheet that takes a morning to refresh, so it is updated only in a crisis.
+  The usual version puts receipts on the invoice due date, although customers pay when they usually pay. It counts rent twice once the bill arrives.
+  Nobody compares last week's forecast with the bank.
+who: [Owners of growing companies, Finance managers without a treasury team, Outsourced finance directors]
+bottlenecks:
+  - {before: Exports from the ledger are pasted into a spreadsheet every week, after: "Bank balances, invoices, bills and paid invoices are read from Xero each Monday"}
+  - {before: Receipts are placed on the due date, after: "Each customer's own median delay sets the week, and a date promised in Xero wins"}
+  - {before: A shortage leads to a hurried round of calls, after: "The message lists overdue invoices by size and the few bills whose suppliers accept a later date"}
+  - {before: Forecast errors go unnoticed, after: "Cash today is compared with last week's forecast, and a large miss is raised even when cash is fine"}
+trigger: {type: schedule, detail: "Mondays at 05:00. A week that already has a forecast is not made twice."}
+inputs:
+  - {name: bank, type: "array of {name, balance}", source: Xero bank summary report, required: true}
+  - {name: receivables, type: "array of {number, contact, amount, dueDate, expectedDate}", source: Xero invoices, required: true, notes: Converted to the home currency with the rate on the invoice}
+  - {name: payables, type: "array of {id, number, contact, amount, dueDate, plannedDate}", source: Xero bills, required: true}
+  - {name: history, type: "array of {contact, daysLate}", source: Paid invoices due in the last 180 days, required: false}
+  - {name: plan, type: "array of {name, direction, amount, firstDate, every, contact}", source: Plan tab, required: true, notes: "Payroll, tax, rent, loans and sales that are not invoiced"}
+  - {name: terms, type: "array of {contact, maxDeferDays}", source: Suppliers tab, required: false}
+  - {name: previous, type: "{closing} or null", source: Forecasts tab, required: false, notes: What last week's run expected for today}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Cash floor, 90 days doubtful, 10 days slip, 4 weeks urgent, 15% forecast error"}
+outputs:
+  - {name: status, type: "ok, watch, act, urgent or blocked", destination: Routing}
+  - {name: weeks, type: "13 rows of {madeOn, weekOf, receipts, payments, closing, closingIfLate}", destination: Forecasts tab}
+  - {name: chase, type: "array of {number, contact, amount, daysOverdue}", destination: Collections email}
+  - {name: deferrals, type: "array of {id, number, contact, amount, from, to}", destination: Management approval and Xero}
+  - {name: "lowest, lowestWeek, lowestIfLate, lowAfter, errorPct", type: numbers and a date, destination: Messages}
+steps:
+  - {name: Start the week, kind: trigger, detail: Finds the Monday and stops with a note if its forecast exists., make: Scheduler and Google Sheets, zapier: Schedule by Zapier and Google Sheets}
+  - {name: Collect cash facts, kind: fetch, detail: "Reads bank balances, all open invoices and bills, paid invoices, planned items and supplier terms.", make: "Xero, Google Sheets", zapier: "Xero, Google Sheets"}
+  - {name: Forecast 13 weeks, kind: logic, detail: Places every receipt and payment in a week and runs the balance forward twice. The second run has all receipts 10 days later., make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Stop on bad data, kind: decision, detail: Missing balances or an unreadable plan row block the forecast and open a task., make: Router, zapier: Paths}
+  - {name: Keep the forecast, kind: store, detail: Saves 13 rows so that next Monday can compare., make: Google Sheets, zapier: Google Sheets}
+  - {name: Route by cash risk, kind: decision, detail: "A quiet note, a watch note, a warning to management, or an email to directors with a meeting task.", make: Router, zapier: Paths}
+  - {name: Send chase list, kind: action, detail: Gives collections the ten largest overdue invoices., make: Gmail, zapier: Gmail}
+  - {name: Ask to move payments, kind: human, detail: Shows which bills could wait and what that does to the lowest balance., make: Slack, zapier: Slack}
+  - {name: Set planned dates, kind: action, detail: Writes the new planned payment date on approved bills and logs every decision., make: "Xero, Google Sheets", zapier: "Xero, Google Sheets"}
+decision_rules:
+  - "Receipt day = date promised in Xero, else due date + the customer's median delay. With fewer than 3 paid invoices the median of all customers is used."
+  - An overdue invoice whose usual day has passed is expected next week. More than 90 days overdue is not counted at all.
+  - "Bills are paid on their planned date, else the due date. Late bills are paid this week."
+  - "A planned payment is dropped when a real bill from the same contact falls within 10 days of it."
+  - "Below the floor within 4 weeks is urgent. Below it later is act. Below it only when customers pay 10 days later, or a forecast error above 15%, is watch."
+  - "Bills are proposed for a later date largest first, until the gap at the lowest week is covered. A supplier without an entry in the Suppliers tab is never proposed."
+failure_modes:
+  - {what: Xero is down or the token has expired, handling: Three tries and then the run fails. Nothing is saved and the run can be repeated}
+  - {what: The bank feed in Xero is behind, handling: "The balance comes from the ledger, so reconcile before Monday. The comparison with last week shows a large miss"}
+  - {what: Moving bills only shifts the gap, handling: The question shows the lowest balance after the move. That figure can still be under the floor}
+  - {what: Nobody answers, handling: No date changes. An unanswered question counts as no}
+  - {what: A new customer with a very large invoice, handling: It gets the median of all customers. Set an expected payment date in Xero when you know better}
+idempotency: "One forecast per Monday, keyed by madeOn. In n8n the rows are saved before the question. In Python and Rust they are saved last, so a rerun with the answer completes the same week. A crash after a message can send that message twice."
+security: "Needs Xero invoice write access only for planned dates, and read access to reports. The messages name customers and suppliers, so use private channels. The flow never makes a payment."
+limits: "The 90, 10, 4 and 15 limits are starting values, not standards. The forecast has no view of sales that are neither invoiced nor in the Plan tab. Foreign invoices use the rate stored on the invoice. Taxes and loans must be planned by hand. Credit notes and prepayments are not deducted."
+metrics: [Forecast error for one week ahead, Weeks of warning before the first breach, Overdue amount collected after a chase list, Time spent on the forecast each week]
+setup:
+  - "Create a sheet with four tabs, dates as plain text. Forecasts: madeOn, weekOf, receipts, payments, closing, closingIfLate. Plan: name, direction (in or out), amount, firstDate, every (once, week, 2 weeks, month, quarter, year), contact. Suppliers: contact, maxDeferDays. Deferrals: weekStart, bill, contact, amount, from, to, decision."
+  - "Connect Xero, Google Sheets, Slack, Gmail and Jira. Put the tenant ID, sheet ID, channels and addresses in Settings."
+  - "Set minimumCash to the lowest balance you accept, for example one month of payroll."
+  - Enter only suppliers who have agreed to flexible dates.
+  - "Run it beside your own forecast for a few weeks and compare the first four weeks."
+sources:
+  - {title: "AFP: Building the cash muscle, the 13-week forecast", url: "https://www.financialprofessionals.org/training-resources/resources/articles/Details/building-the-cash-muscle-how-private-equity-is-elevating-the-13-week-forecast", note: "How a treasury team tracks weekly variance, and why receipts are the uncertain side"}
+  - {title: "Xero accounting API definition", url: "https://raw.githubusercontent.com/XeroAPI/Xero-OpenAPI/master/xero_accounting.yaml", note: "Bank summary layout, invoice fields, 100 invoices per page and the planned payment date on bills"}

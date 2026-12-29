@@ -1,0 +1,70 @@
+title: Closed-lost deal reactivation
+summary: Finds the lost deals whose reason for the loss no longer holds, and gives the rep an email draft that says what has changed.
+effort: M
+tags: [win-back, pipeline, hubspot, claude, email]
+problem: >
+  Lost deals sit in the CRM, and the usual cure is one mass email to all of them after six months. It ignores why each deal was lost.
+  A buyer who missed a feature should hear from you on the day it ships. A buyer who chose a competitor should hear nothing until their contract is close to renewal.
+  The reason itself is often useless, because the field says Other while the real story is in the notes.
+who: [Sales teams, Sales managers, Revenue operations]
+bottlenecks:
+  - {before: Nobody goes back through old deals, after: Every Monday the 100 largest lost deals are checked against what has changed since}
+  - {before: "The loss reason says Other, or contradicts the notes", after: "Claude reads the notes and must quote them. A contradiction goes to the owner instead of into an email"}
+  - {before: The same message goes to everyone, after: "Each draft names the change that matters: a release, the budget season, a date the buyer gave, or an event at the company"}
+  - {before: People who opted out or are already in talks get a win-back email, after: "Opt-outs, customers, open deals and recent conversations are left alone"}
+trigger: {type: schedule, detail: "Every Monday at 05:00."}
+inputs:
+  - {name: deals, type: "array of {id, name, amount, lostOn, field, notes, ownerId, company, contacts, read}", source: HubSpot and Claude, required: true, notes: "The 100 largest deals lost between 30 and 540 days ago"}
+  - {name: releases, type: "array of {on, title, url, keywords}", source: Releases tab, required: false, notes: Features that are live}
+  - {name: signals, type: "array of {companyId, on, event}", source: Signals tab, required: false, notes: "Funding, new leadership, mergers. Filled in by hand or by an intent-data tool"}
+  - {name: history, type: "array of {dealId, companyId, outcome, on}", source: Reactivations tab, required: true, notes: Earlier attempts and refusals}
+  - {name: owners, type: "array of {id, name}", source: HubSpot, required: true}
+  - {name: rules, type: object, source: Settings, required: true, notes: "Reason names, waiting times and limits"}
+outputs:
+  - {name: decisions, type: "array of {dealId, decision, reason, why, until}", destination: Audit, notes: "ready, wait, skip or review for every deal"}
+  - {name: ready, type: array, destination: HubSpot tasks, notes: With the draft and the contact}
+  - {name: approval, type: text, destination: Sales manager, notes: The week's list with the evidence}
+  - {name: repMessages, type: array, destination: Slack, notes: One per rep}
+  - {name: reviews, type: array, destination: Slack, notes: Deals whose reason must be corrected}
+steps:
+  - {name: Find lost deals, kind: trigger, detail: "Reads the largest lost deals with their reason and notes. An empty week is logged.", make: Scheduler and HubSpot, zapier: Schedule and HubSpot}
+  - {name: Look for what has changed, kind: fetch, detail: "Reads releases, buying signals and earlier attempts, then the company and contacts of each deal.", make: Google Sheets and HubSpot, zapier: Google Sheets and HubSpot}
+  - {name: Read the loss notes, kind: ai, detail: "Claude names the reason, quotes the words that prove it, and picks out a date the buyer named.", make: Anthropic Claude, zapier: Anthropic}
+  - {name: Choose who to approach, kind: decision, detail: "Checks the quote, applies the rule for that reason and leaves out everybody who should not be contacted.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask the sales manager, kind: human, detail: "Shows the week's deals with the evidence. No, or no answer in four days, rests them for 28 days.", make: Slack, zapier: Slack}
+  - {name: Hand over to the reps, kind: action, detail: Creates an email task with the draft on the deal and tells each rep., make: HubSpot and Slack, zapier: HubSpot and Slack}
+  - {name: Repair unclear reasons, kind: action, detail: Asks the owner to correct a missing or contradictory loss reason., make: Slack, zapier: Slack}
+  - {name: Log everything, kind: store, detail: "Records attempts, refusals and questions, which sets the resting time.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Missing feature: ready when a release after the loss has a keyword that appears in the notes."
+  - "Timing: ready 30 days before the date the buyer named, or 180 days after the loss."
+  - "Budget: ready from 90 to 60 days before the budget year starts, at least 90 days after the loss, or on a signal."
+  - "Competitor: ready 245 to 275 days after the loss, which is 90 to 120 days before a one-year contract renews, or on a signal after 180 days."
+  - "Champion left and no decision: ready only on a signal. Bad fit is never contacted."
+  - "A signal counts for 60 days. An attempt rests the company for 90 days, and three attempts are the end."
+  - "Each rep gets at most three a week, the largest first, and each company at most one."
+  - "The reason from the notes counts only if its quote is really in them. If it contradicts the CRM field, the owner is asked."
+ai:
+  role: "Claude reads the free-text loss notes and returns one reason from a fixed list, the exact words that prove it, and a date the buyer named. It does not write to customers and does not choose who is contacted."
+  guardrail: "The code checks that each quote is in the notes and that the date is real. An unproven reason is ignored, and a refusal or an error sends the deal to its owner. Drafts are fixed texts that the rep edits."
+failure_modes:
+  - {what: Claude refuses or fails, handling: "The deal goes to its owner with the question. No draft is made from unread notes"}
+  - {what: The competitor contract is not for one year, handling: "The renewal window is a guess. Put the real date in the notes, or add a signal"}
+  - {what: "A keyword matches the wrong feature", handling: "The manager sees the release next to the deal and can refuse. Use precise keywords"}
+  - {what: The run stops after some tasks but before the log, handling: Those deals can be proposed again next week. The manager's approval and the open task on the deal show it}
+  - {what: The owner has left, handling: "The task goes to the sales manager's HubSpot user"}
+idempotency: "The Reactivations tab is read first. A deal handed to a rep rests for 90 days, a refused one for 28 days and a question for 28 days. A second run on the same Monday proposes only deals that were not logged."
+security: "Loss notes are sent to Claude. They can contain names and opinions about people, so tell your sales team and check your agreement with the provider. Emails go to business contacts only, and contacts who opted out in HubSpot are left out. Check the rules on business email in each country you sell to."
+limits: "The waiting times are working rules from published playbooks, not measured results. One budget year is assumed for all customers. The flow does not find signals by itself, and it looks at 100 deals a week and reads the notes of 25."
+metrics: [Share of approved deals that get a reply, Reopened deals and their value, Share of lost deals with a usable reason, Refusals by the manager]
+setup:
+  - "Create a Google Sheet with three tabs. Reactivations: loggedAt, dealId, companyId, deal, outcome, reason. Releases: releasedOn, title, url, keywords. Signals: date, companyId, event, source. Format the date columns as plain text and write dates as YYYY-MM-DD."
+  - "In HubSpot, add the deal property closed_lost_notes (multi-line text) and require it when a deal is lost. Match reasonMap in Settings to your list of loss reasons."
+  - "Enter the sheet ID, channels and the sales manager's HubSpot owner ID in Settings."
+  - "Connect HubSpot, Google Sheets, Slack and Claude."
+  - "Ask whoever writes release notes to add a row to Releases with the words customers use for that feature."
+sources:
+  - {title: "Bitrix24: Reviving Lost Deals, Which Ones Are Worth a Second Attempt", url: "https://www.bitrix24.com/articles/reviving-lost-deals-second-attempt.php", note: "Waiting times and triggers for each loss reason, and who must not be contacted"}
+  - {title: "HubSpot: Search the CRM", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm.md", note: Filters and page size}
+  - {title: "HubSpot: Associate records", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/associations/associate-records/guide.md", note: "Batch reading of links between deals, companies and contacts, and type 216 for a task on a deal"}
+  - {title: "HubSpot: Using object APIs", url: "https://developers.hubspot.com/docs/api-reference/latest/crm/using-object-apis.md", note: "Batch read of up to 100 records"}

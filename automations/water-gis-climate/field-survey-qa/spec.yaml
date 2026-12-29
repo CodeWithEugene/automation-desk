@@ -1,0 +1,72 @@
+title: Field survey quality checks
+summary: Checks every new KoboToolbox interview each evening for duplicates, wrong places, impossible answers and copied forms, puts the bad ones on hold, asks the enumerators, and proposes the clean ones for approval.
+effort: M
+tags: [field-survey, data-quality, kobotoolbox, gps, monitoring]
+problem: >
+  Survey errors are cheap to fix on the same day and nearly impossible to fix a month later, when the team has left the village.
+  Still, most teams look at the data for the first time after the fieldwork. Then two interviews share a household ID, a point lies in the next district,
+  and an hour of questions was answered in eight minutes.
+who: [Survey and M&E managers, Field supervisors, "Water, health and research programmes that use KoboToolbox"]
+bottlenecks:
+  - {before: A data manager exports the forms and checks them by hand once a week, after: "Every new interview is checked the same evening, while the team is still nearby"}
+  - {before: "Fixed limits flag half the sample in one survey and nothing in the next", after: "Duration and numbers are compared with the median of this survey, besides fixed limits for impossible values"}
+  - {before: Questions to enumerators are spread over chat messages, after: "Each enumerator gets one email with all questions, and unanswered ones are listed after 3 days"}
+  - {before: Supervisors choose the back-checks that are easy to reach, after: "The sample is drawn from the form ID, a tenth for each enumerator and at least one"}
+trigger: {type: schedule, detail: "Every evening at 19:00 in the time zone of the n8n instance, after the phones have sent their forms."}
+inputs:
+  - {name: submissions, type: "array of {id, uuid, enumerator, household, cluster, start, end, gps, numbers, answers, status}", source: KoboToolbox API, required: true, notes: "The latest 1000 submissions. Approved ones are used for comparison"}
+  - {name: clusters, type: "array of {id, lat, lon, radiusM, target}", source: Google Sheets, required: true, notes: Planned places with their centre and radius}
+  - {name: enumerators, type: "array of {code, name, email}", source: Google Sheets, required: true, notes: The code is the answer in the form}
+  - {name: log, type: "array of {submissionId, uuid, enumerator, status, loggedAt}", source: Checks tab, required: false, notes: What earlier runs decided}
+  - {name: backchecks, type: "array of {submissionId, uuid, result}", source: Backchecks tab, required: false, notes: "A supervisor writes ok or mismatch"}
+  - {name: settings, type: object, source: Settings, required: true, notes: Form field names and all limits}
+outputs:
+  - {name: holdIds and approveIds, type: "arrays of numbers", destination: KoboToolbox validation status, notes: "On hold is set at once. Approved is set only after a yes"}
+  - {name: rows, type: "array of {submissionId, uuid, status, reasons}", destination: Checks tab, notes: "Status is hold, query, backcheck or clean"}
+  - {name: messages, type: "array of {to, subject, text}", destination: Gmail, notes: One email for each enumerator}
+  - {name: backchecks, type: "array of {submissionId, enumerator, household, cluster}", destination: Backchecks tab, notes: Interviews to repeat}
+  - {name: summary and managerText, type: text, destination: "Slack and Gmail", notes: "Counts go to the team. Patterns by person go only to the manager"}
+steps:
+  - {name: Fetch submissions, kind: trigger, detail: "Reads the latest 1000 submissions with their validation status.", make: Scheduler and HTTP, zapier: Schedule and Webhooks by Zapier}
+  - {name: Read plan and history, kind: fetch, detail: "Reads clusters, enumerators, earlier decisions and back-check results.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Check each interview, kind: logic, detail: "Checks IDs, copied answers, place, GPS accuracy, duration, time of day, overlaps and unusual numbers.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Grade the findings, kind: decision, detail: "A serious finding or two minor ones mean hold. One minor finding means a question to the enumerator.", make: Router, zapier: Paths}
+  - {name: Set on hold, kind: action, detail: "One bulk call marks the interviews in KoboToolbox. Nothing is changed or deleted in the answers.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Record the decisions, kind: store, detail: Writes one row for each interview after the hold has worked., make: Google Sheets, zapier: Google Sheets}
+  - {name: Ask the enumerators, kind: action, detail: Sends each person one list with the reasons in plain words., make: Gmail, zapier: Gmail}
+  - {name: Draw back-checks, kind: logic, detail: "Draws clean interviews by a number computed from the form ID, so nobody can choose them.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Inform the team, kind: action, detail: "Posts counts and progress for each cluster. Sends patterns and old questions to the manager.", make: "Slack, Gmail", zapier: "Slack, Gmail"}
+  - {name: Approve the clean ones, kind: human, detail: "A supervisor says yes to the list. Then one bulk call approves it in KoboToolbox.", make: "Slack, HTTP", zapier: "Slack, Webhooks by Zapier"}
+decision_rules:
+  - "Serious: the household ID is empty or used twice, the cluster is not in the plan, the point is 0, 0 or clearly outside the cluster, or 9 of 10 chosen answers equal another household of the same enumerator."
+  - "A point is outside only if it is further away than the cluster radius plus its own GPS accuracy."
+  - "Minor: no GPS point, accuracy above 25 m, two other households within 15 m, a very short interview, a start before 06:00 or from 20:00, two interviews at the same time, and an empty, impossible or unusual number."
+  - "An interview is very short below 10 minutes or below half the median of the survey."
+  - "A number is unusual if its modified z-score is above 3.5. This uses the median, so a few wrong values do not hide each other. It starts after 20 values."
+  - "An edited form gets a new uuid in KoboToolbox and is checked again from the start."
+  - "The manager hears about an enumerator if at least 5 interviews came in and 40% or more were flagged. The text asks for a talk and does not accuse."
+failure_modes:
+  - {what: KoboToolbox does not answer, handling: "The run stops before anything is written. The next run finds the same new interviews"}
+  - {what: The hold call fails, handling: "The decisions are not logged, so the check is repeated the next evening. The emails of that evening may be sent twice"}
+  - {what: The list for a bulk call is empty, handling: "The call is skipped. In KoboToolbox a call without a selection can mean every submission"}
+  - {what: The survey has more than 1000 submissions, handling: "The summary says that older ones were not compared. Raise the coverage with paging before you rely on the duplicate check"}
+  - {what: "A good interview is flagged, for example in a block of flats", handling: "Hold is only a mark. A supervisor sets the status in KoboToolbox, and the flow leaves approved and not approved forms alone"}
+  - {what: The supervisor does not answer, handling: The same interviews are proposed again the next evening}
+idempotency: "The Checks tab holds the submission ID and uuid of every decision. A form is checked once for each uuid, and a second run sends no second question. Approval is proposed again until somebody sets a status."
+security: "Answers stay in KoboToolbox and in the memory of the run. The sheet holds household IDs, enumerator codes and reasons, and a reason can contain one answer. Limit who can open the sheet, use a KoboToolbox account that may only view and validate, and tell enumerators which checks run."
+limits: "The checks find signs, not proof. Similar answers are normal in a village where everybody uses the same well: Pew Research showed that a fixed match limit gives false alarms, so choose questions that differ between households. The limits are starting values and not a standard. Repeating groups, photos and audio are not checked. Only a back-check shows whether an interview took place."
+metrics: [Share of interviews on hold by week, Days from question to answer, Share of back-checks that match, Interviews approved against the target]
+setup:
+  - "In KoboToolbox create an account with permission to view and validate submissions. Store its API token as a header credential: name Authorization, value Token followed by the token."
+  - "Copy the asset UID from the project URL. If you use the EU server or your own, change koboUrl."
+  - "The form needs start and end, an enumerator code, a household ID, a cluster and a GPS question outside a group. If fields are in a group, write the full name such as home/household_id in Settings."
+  - "Choose about ten questions whose answers differ between households for the copy check, and set possible ranges for your number questions."
+  - "Create a Google Sheet with the tabs Clusters: id, name, latitude, longitude, radiusM, target. Enumerators: code, name, email. Checks: submissionId, uuid, enumerator, household, status, reasons, loggedAt. Backchecks: submissionId, uuid, enumerator, household, cluster, drawnAt, result. Runs: runAt, submissions, checked, onHold, queries, backchecks, readyToApprove."
+  - "Run it on the pilot data first and look at every flag. Change the limits before the main survey starts."
+sources:
+  - {title: "KoboToolbox API schema", url: "https://kf.kobotoolbox.org/api/v2/schema/?format=json", note: "Data list, record fields, paging, bulk validation status and token header"}
+  - {title: "J-PAL: data quality checks", url: "https://www.povertyactionlab.org/resource/data-quality-checks", note: "Checks during fieldwork, and back-checks of at least 10% of respondents with one or more for each enumerator"}
+  - {title: "IPA: high frequency checks", url: "https://data.poverty-action.org/data-quality/high-frequency-checks.html", note: "How survey teams do this today with daily scripts: duplicates, outliers and enumerator performance"}
+  - {title: "KoboToolbox: collecting GPS locations", url: "https://support.kobotoolbox.org/collect_gps.html", note: "A point is latitude, longitude, altitude and accuracy. About 5 m is a practical target"}
+  - {title: "NIST: detection of outliers", url: "https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm", note: "Modified z-score and the limit of 3.5"}
+  - {title: "Pew Research: detecting data falsification", url: "https://www.pewresearch.org/global/2016/02/23/evaluating-a-new-proposal-for-detecting-data-falsification-in-surveys-2/", note: "Why a high share of equal answers is not proof of a made-up interview"}

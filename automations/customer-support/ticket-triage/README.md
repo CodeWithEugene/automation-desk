@@ -10,7 +10,7 @@ Reads each new Zendesk ticket, picks the team and priority, proves every reason 
 | --- | --- | --- |
 | n8n | [`n8n/workflow.json`](n8n/workflow.json) | Import it and press **Execute workflow** |
 | Python | [`python/main.py`](python/main.py) | `python3 automations/customer-support/ticket-triage/python/main.py` |
-| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --bin ticket-triage` |
+| Rust | [`rust/main.rs`](rust/main.rs) | `cargo run --manifest-path automations/_shared/Cargo.toml --bin ticket-triage` |
 
 All three make the same decisions on the same [test cases](cases.json). None of them contacts a real service until you tell it to.
 

@@ -1,0 +1,182 @@
+nodes:
+  - name: Quote submitted
+    section: 1. Load the quote
+    type: webhook
+    params: {httpMethod: POST, path: quote-discount-approval, authentication: headerAuth, options: {}}
+    note: Sends quoteId and the reason for the discount
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      opsChannel: "#deal-desk"
+      api: https://api.hubapi.com/crm/v3/objects
+      rules:
+        portalId: "123456"
+        limits: [10, 20, 30]
+        limitsLarge: [5, 15, 25]
+        largeDeal: 50000
+        marginFinance: 40
+        marginCfo: 20
+        lineLimit: 40
+        approvalDays: 30
+        minReason: 15
+        rates: {USD: 1, EUR: 1.1, KES: 0.0077}
+  - {name: "Has a quote number?", type: if, when: "/^[0-9]+$/.test(String($('Quote submitted').first().json.body.quoteId ?? ''))"}
+  - name: Report a bad request
+    type: slack
+    after: "Has a quote number?:false"
+    params: {select: channel, channelId: &ops {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: A quote was sent for approval without a quote number. Check the HubSpot workflow that sends it.}
+  - name: Get quote
+    type: httpRequest
+    after: "Has a quote number?:true"
+    params: &quote
+      url: "={{ $('Settings').first().json.api }}/quotes/{{ $('Quote submitted').first().json.body.quoteId }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendQuery: true
+      queryParameters: {parameters: [{name: properties, value: "hs_title,hs_status,hs_expiration_date,hs_quote_amount,hs_currency,hubspot_owner_id"}, {name: associations, value: "line_items,deals"}]}
+  - {name: "Has lines?", type: if, when: "(($json.associations ?? {})['line items']?.results ?? []).length > 0"}
+  - name: Get line items
+    type: httpRequest
+    after: "Has lines?:true"
+    retry: true
+    params: &lines
+      method: POST
+      url: "={{ $('Settings').first().json.api }}/line_items/batch/read"
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ properties: ['name', 'quantity', 'price', 'amount', 'hs_product_id'], inputs: (($json.associations ?? {})['line items']?.results ?? []).map((x) => ({ id: x.id })) }) }}"
+
+  - {name: "From the price list?", section: 2. Load prices and people, type: if, when: "$json.results.some((l) => l.properties.hs_product_id)"}
+  - name: Get products
+    type: httpRequest
+    after: "From the price list?:true"
+    retry: true
+    note: The rep may have typed over the list price
+    params:
+      <<: *lines
+      url: "={{ $('Settings').first().json.api }}/products/batch/read"
+      jsonBody: "={{ JSON.stringify({ properties: ['price', 'hs_cost_of_goods_sold'], inputs: [...new Set($json.results.map((l) => l.properties.hs_product_id).filter(Boolean))].map((id) => ({ id })) }) }}"
+  - name: Read people
+    type: googleSheets
+    after: ["Has lines?:false", "From the price list?:false", Get products]
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: People}
+  - name: Read decisions
+    type: googleSheets
+    once: true
+    always: true
+    params: {documentId: *sheet, sheetName: &log {__rl: true, mode: name, value: Decisions}}
+  - name: Build input
+    type: code
+    code: |
+      const results = (name) => { try { return $(name).first().json.results; } catch { return []; } }; // the node did not run
+      const q = $('Get quote').first().json;
+      const p = q.properties;
+      const number = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+      const text = (v) => String(v ?? '').trim();
+      return [{ json: {
+        now: new Date().toISOString(), reason: text($('Quote submitted').first().json.body.reason),
+        quote: { id: String(q.id), title: text(p.hs_title), status: text(p.hs_status), expires: text(p.hs_expiration_date).slice(0, 10), total: number(p.hs_quote_amount), currency: p.hs_currency || 'USD', ownerId: text(p.hubspot_owner_id), dealId: text(q.associations?.deals?.results?.[0]?.id) },
+        lines: results('Get line items').map((l) => ({ id: String(l.id), name: text(l.properties.name), productId: text(l.properties.hs_product_id), quantity: number(l.properties.quantity) ?? 1, price: number(l.properties.price) ?? 0, amount: number(l.properties.amount) ?? 0 })),
+        products: results('Get products').map((x) => ({ id: String(x.id), price: number(x.properties.price), cost: number(x.properties.hs_cost_of_goods_sold) })),
+        people: $('Read people').all().map((i) => i.json).filter((r) => r.ownerId).map((r) => ({ ownerId: text(r.ownerId), name: r.name, slackId: r.slackId, role: r.role, managerId: text(r.managerId), deputyId: text(r.deputyId), awayUntil: r.awayUntil || null })),
+        decisions: $input.all().map((i) => i.json).filter((r) => r.quoteId).map((r) => ({ loggedAt: r.loggedAt, quoteId: text(r.quoteId), dealId: text(r.dealId), discount: Number(r.discount), netBase: Number(r.netBase), outcome: r.outcome, approvedBy: text(r.approvedBy), fingerprint: text(r.fingerprint) })),
+        settings: $('Settings').first().json.rules,
+      } }];
+
+  - {name: Check discount, section: 3. Decide who must approve, type: logic}
+  - {name: Next step, type: switch, route: "['free', 'return', 'stuck', 'ask'].indexOf($json.action)", outputs: 4, labels: [publish, fix first, nobody can approve, ask]}
+  - name: Log without approval
+    type: googleSheets
+    after: "Next step:0"
+    params: &append
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: &row {loggedAt: "={{ $('Check discount').first().json.row.loggedAt }}", quoteId: "={{ $('Check discount').first().json.row.quoteId }}", dealId: "={{ $('Check discount').first().json.row.dealId }}", title: "={{ $('Check discount').first().json.row.title }}", owner: "={{ $('Check discount').first().json.row.owner }}", discount: "={{ $('Check discount').first().json.row.discount }}", margin: "={{ $('Check discount').first().json.row.margin }}", netBase: "={{ $('Check discount').first().json.row.netBase }}", level: "={{ $('Check discount').first().json.row.level }}", outcome: "={{ $('Check discount').first().json.row.outcome }}", approvedBy: "={{ $('Check discount').first().json.row.approvedBy }}", reason: "={{ $('Check discount').first().json.row.reason }}", fingerprint: "={{ $('Check discount').first().json.row.fingerprint }}"}, schema: []}
+  - name: Tell rep to publish
+    type: slack
+    params: &rep {select: user, user: {__rl: true, mode: id, value: "={{ $('Check discount').first().json.repSlackId }}"}, text: "={{ $('Check discount').first().json.repMessage }}"}
+  - {name: Tell rep what to fix, type: slack, after: "Next step:1", params: *rep}
+  - name: Tell the deal desk
+    type: slack
+    after: "Next step:2"
+    params: {select: channel, channelId: *ops, text: "={{ $json.opsMessage }}"}
+
+  - name: Mark as waiting
+    section: 4. Ask one or two people
+    type: httpRequest
+    after: "Next step:3"
+    params: &status
+      method: PATCH
+      url: "={{ $('Settings').first().json.api }}/quotes/{{ $('Check discount').first().json.row.quoteId }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: '{"properties":{"hs_status":"PENDING_APPROVAL"}}'
+  - name: Ask first approver
+    type: slack
+    params: &ask
+      operation: sendAndWait
+      select: user
+      user: {__rl: true, mode: id, value: "={{ $('Check discount').first().json.approvers[0].slackId }}"}
+      message: "={{ $('Check discount').first().json.card }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Approve, disapproveLabel: Refuse}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 3, resumeUnit: days}}}
+  - {name: "First said yes?", type: if, when: "$json.data?.approved === true"}
+  - {name: "Second approver?", type: if, after: "First said yes?:true", when: "$('Check discount').first().json.approvers.length > 1"}
+  - name: Ask second approver
+    type: slack
+    after: "Second approver?:true"
+    params:
+      <<: *ask
+      user: {__rl: true, mode: id, value: "={{ $('Check discount').first().json.approvers[1].slackId }}"}
+      message: "={{ $('Check discount').first().json.card }}\nAlready approved by {{ $('Check discount').first().json.approvers[0].name }}."
+  - {name: "Second said yes?", type: if, when: "$json.data?.approved === true"}
+
+  - name: Read quote again
+    section: 5. Release it if nothing changed
+    type: httpRequest
+    after: ["Second approver?:false", "Second said yes?:true"]
+    note: The rep can edit the quote while people decide
+    params: *quote
+  - name: Read lines again
+    type: httpRequest
+    retry: true
+    params: {<<: *lines, options: {response: {response: {neverError: true}}}}
+  - name: Compare
+    type: code
+    code: |
+      // A quote without lines gives no results, which also counts as changed.
+      const q = $('Read quote again').first().json.properties;
+      const lines = ($input.first().json.results ?? []).map((l) => `${l.id}:${Number(l.properties.quantity ?? 1)}:${Number(l.properties.amount ?? 0)}`).sort().join('|');
+      const total = q.hs_quote_amount === null || q.hs_quote_amount === undefined || q.hs_quote_amount === '' ? '-' : Number(q.hs_quote_amount);
+      return [{ json: { same: `${q.hs_currency || 'USD'} ${total} ${lines}` === $('Check discount').first().json.fingerprint } }];
+  - name: Back to draft
+    type: httpRequest
+    note: The status APPROVED would publish it at once
+    params: {<<: *status, jsonBody: '{"properties":{"hs_status":"DRAFT"}}'}
+  - {name: "Same prices?", type: if, when: "$('Compare').first().json.same"}
+  - {name: Log approval, type: googleSheets, after: "Same prices?:true", params: *append}
+  - {name: Tell rep it is approved, type: slack, params: *rep}
+  - name: Tell rep it changed
+    type: slack
+    after: "Same prices?:false"
+    params: {<<: *rep, text: "=Quote {{ $('Check discount').first().json.row.quoteId }} was changed while it waited, so the approval does not count. Please send it again."}
+
+  - name: Mark as rejected
+    section: 6. Refused or no answer
+    type: httpRequest
+    after: ["First said yes?:false", "Second said yes?:false"]
+    params: {<<: *status, jsonBody: '{"properties":{"hs_status":"REJECTED"}}'}
+  - name: Log refusal
+    type: googleSheets
+    params: {<<: *append, columns: {mappingMode: defineBelow, value: {<<: *row, outcome: refused, approvedBy: ""}, schema: []}}
+  - name: Tell rep it was refused
+    type: slack
+    params: {<<: *rep, text: "=The discount on quote {{ $('Check discount').first().json.row.quoteId }} was refused, or nobody answered within 3 days. Talk to {{ $('Check discount').first().json.approvers.map((a) => a.name).join(' or ') }}, change the quote and send it again."}

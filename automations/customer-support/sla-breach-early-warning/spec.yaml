@@ -1,0 +1,68 @@
+title: Early warning for support deadlines that will be missed
+summary: Forecasts every agent's queue each 10 minutes, warns the right person about tickets that will miss their Zendesk SLA, and offers the lead a move to somebody with room.
+effort: L
+tags: [zendesk, sla, workload, escalation, postgres]
+problem: >
+  Zendesk can warn when a ticket has fewer than two hours left. That rule looks at one ticket at a time and runs once an hour.
+  It cannot see that an agent has five tickets due in the same hour, or that the owner went home. So warnings arrive for tickets
+  that are fine, stay silent on the ones that are not, and repeat until people stop reading them.
+who: [Support team leads, Support operations, Managed service desks]
+bottlenecks:
+  - {before: Every ticket under a fixed number of hours raises the same alert, after: Each queue is worked through in order of deadline and only tickets that will miss are raised}
+  - {before: A warning goes to an owner who is off shift, after: The shift roster decides whether the owner or the lead hears it}
+  - {before: The lead searches for somebody who can take a ticket, after: The message names a colleague in the same group who can finish it without missing anything of their own}
+  - {before: Nobody knows whether warnings help, after: "Every warning ends as met, missed or unclear, and misses go on a review list"}
+trigger: {type: schedule, detail: "Every 10 minutes, day and night. Zendesk already applies business hours when it sets the breach time."}
+inputs:
+  - {name: tickets, type: "array of {id, subject, assigneeId, groupId, clocks, stale}", source: Zendesk, required: true, notes: "New and open tickets with an active SLA clock that ends in the next 4 hours or ended in the last 24. stale means the second look failed"}
+  - {name: roster, type: "array of {agentId, name, slackId, groupId, startUtc, endUtc}", source: Google Sheet, required: true, notes: Shifts may cross midnight}
+  - {name: open, type: "array of {ticketId, metric, breachAt, level, warnedAt}", source: PostgreSQL, required: false, notes: Warnings that have not ended}
+  - {name: complete, type: true or false, source: Collect step, required: true, notes: False when the page or ticket limit cut the list}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Handling minutes for each clock, tightMinutes (15), unownedMinutes (60), escalateMinutes (20), maxMoves (5)"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: warnings, type: "array of {ticketId, metric, breachAt, level, owner}", destination: PostgreSQL, notes: "New or raised warnings only. Levels are tight, late, escalated and breached"}
+  - {name: nudges, type: "array of {slackId, text}", destination: Slack direct message, notes: One list for each agent on shift}
+  - {name: leadMessage, type: text or null, destination: Slack}
+  - {name: moves and moveMessage, type: array and text, destination: Slack approval, notes: Ticket and the colleague with room}
+  - {name: ended, type: "array of {ticketId, metric, breachAt, outcome}", destination: PostgreSQL and Google Sheet}
+steps:
+  - {name: Find running clocks, kind: fetch, detail: "Counts unsolved tickets, then reads each page of 100 with SLA data. Loads the roster and the warnings already given.", make: Zendesk and HTTP, zapier: Zendesk and Webhooks by Zapier}
+  - {name: Look again, kind: fetch, detail: "Reads each close ticket directly, because Zendesk search can lag by a few minutes and an answered ticket must not raise an alarm.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Forecast queues, kind: logic, detail: "Works through each agent's tickets by earliest deadline, using a handling time for each kind of clock and the end of the shift.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Compare with earlier warnings, kind: decision, detail: Stays quiet unless a ticket is new or its level went up., make: Data store and Router, zapier: Tables and Paths}
+  - {name: Warn, kind: action, detail: "Agents on shift get one ordered list. Breaches, escalations and tickets nobody can take go to the leads.", make: Slack, zapier: Slack}
+  - {name: Ask before moving, kind: human, detail: "The lead approves all suggested moves at once. After a no, or 10 silent minutes, the team channel is asked for volunteers.", make: Slack, zapier: Slack}
+  - {name: Move the ticket, kind: action, detail: "Checks owner and status again, reassigns with a private note and tells the new owner.", make: Zendesk, zapier: Zendesk}
+  - {name: Record the outcome, kind: store, detail: "Closes warnings whose clock stopped, and lists misses for the weekly review.", make: PostgreSQL and Google Sheets, zapier: PostgreSQL and Google Sheets}
+decision_rules:
+  - "Only active clocks count. A paused clock, such as one on a pending ticket, is ignored."
+  - "An agent's tickets are worked in order of deadline from now, or from the start of the next shift. A ticket is late if it would be done after its deadline or after the shift."
+  - Less than 15 minutes to spare is tight. Only the agent hears about it.
+  - A ticket with no owner on the roster is late when fewer than 60 minutes remain.
+  - "A late warning that is still true 20 minutes later is escalated to the lead. The same level is never sent twice for the same deadline."
+  - "A move is suggested only to somebody in the same group and on shift, who can finish the ticket in time without adding a late ticket. The shortest queue wins."
+  - A ticket that could not be read a second time is still reported and marked, but no move is suggested.
+failure_modes:
+  - {what: Handling times are wrong for your team, handling: The forecast is only as good as handleMinutes. Set them from your own median times and correct them when the review list shows a pattern}
+  - {what: More open tickets than the page limit, handling: "Messages say that the list is partial and no warning is closed. Raise maxPages, up to 10, or split the search by group"}
+  - {what: Zendesk is down, handling: The run fails after three tries. The next one starts 10 minutes later from the same stored warnings}
+  - {what: Slack fails after the warnings are saved, handling: The agent misses that message. The ticket goes to the lead 20 minutes later if nothing changed}
+  - {what: The ticket changes while the lead decides, handling: It is not moved and the lead is told. Zendesk also rejects the update if the ticket changed since the last check}
+  - {what: A person has work outside Zendesk, handling: The roster knows shifts but not meetings or calls. The lead can decline the move}
+idempotency: The primary key is ticket, clock and deadline, so a repeated run says nothing new. Warnings are saved before messages go out. Safe update stops a move that is based on old data.
+security: Reads subjects but not messages. Subjects appear in Slack, so use a private channel for leads. The Zendesk account needs to read all tickets and change the assignee. No ticket moves without a person's approval.
+limits: "Covers ticket SLAs. Group SLAs have separate clocks that this does not read. It needs a Zendesk plan with SLA policies. Search returns at most 1,000 tickets, so very large desks need one copy per group. Each agent has one shift a day."
+metrics: [Share of warned tickets that met the deadline, Breaches without an earlier warning, Warnings per agent and shift, Share of suggested moves accepted]
+setup:
+  - "Run [schema.sql](schema.sql) in PostgreSQL."
+  - "Create a Google Sheet with two tabs. Roster: agentId, name, slackId, groupId, startUtc, endUtc. Missed: loggedAt, ticketId, metric, breachAt, cause. Format the two time columns as plain text, for example 08:00."
+  - "Connect Zendesk, Google Sheets, Postgres and Slack. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token."
+  - "Open one ticket at /api/v2/tickets/ID?include=slas and check that policy_metrics has breach_at and stage. Then replace handleMinutes with your own median minutes."
+  - "Set the two Slack channels. For the first week send everything to a test channel and compare with the breaches Zendesk reports."
+sources:
+  - {title: "Zendesk: alert your team to tickets nearing an SLA breach", url: "https://support.zendesk.com/hc/en-us/articles/4408820131994", note: "How teams do it today: an automation on hours until next breach, with a tag so it fires once"}
+  - {title: "eesel AI: Zendesk's SLA breach hours remaining condition", url: "https://www.eesel.ai/blog/zendesk-sla-breach-hours-remaining-condition", note: "Limits of that approach, such as hourly runs"}
+  - {title: "Zendesk API: SLA policies", url: "https://developer.zendesk.com/api-reference/ticketing/business-rules/sla_policies/", note: "Metric names, and the breach_at, stage and metric fields of a ticket's policy metrics"}
+  - {title: "Zendesk API: sideloading", url: "https://developer.zendesk.com/documentation/api-basics/working-with-data/side_loading/", note: "How to ask for SLA data with a search and with one ticket"}
+  - {title: "Zendesk API: search", url: "https://developer.zendesk.com/api-reference/ticketing/ticket-management/search/", note: "Indexing delay, the 1,000 result limit and the count endpoint"}

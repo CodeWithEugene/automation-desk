@@ -1,0 +1,189 @@
+nodes:
+  - name: Report webhook
+    section: 1. Receive one report
+    type: webhook
+    params: {httpMethod: POST, path: dmarc-report, authentication: headerAuth, responseMode: responseNode, options: {}}
+    note: A mail rule unzips the attachment and posts the XML
+  - name: Settings
+    type: set
+    json: {emailChannel: "#email-ops", securityChannel: "#security", dnsOwner: dns-admin@example.com, jiraProjectId: "10000", jiraIssueTypeId: "10001", spoofThreshold: 20, readyDays: 14, readyMessages: 100}
+  - name: Parse report
+    type: code
+    code: |
+      const xml = String($('Report webhook').first().json.body.xml ?? '');
+      const all = (s, t) => [...s.matchAll(new RegExp(`<${t}>([\\s\\S]*?)</${t}>`, 'g'))].map((m) => m[1]);
+      const one = (s, t) => (all(s, t)[0] ?? '').trim();
+      const meta = one(xml, 'report_metadata'), pol = one(xml, 'policy_published'), range = one(meta, 'date_range');
+      const records = all(xml, 'record').map((r) => {
+        const row = one(r, 'row'), ev = one(row, 'policy_evaluated'), auth = one(r, 'auth_results');
+        return { ip: one(row, 'source_ip'), count: Number(one(row, 'count')) || 0, dkim: one(ev, 'dkim'), spf: one(ev, 'spf'),
+          dkimAuth: all(auth, 'dkim').map((d) => ({ domain: one(d, 'domain').toLowerCase(), result: one(d, 'result') })), spfDomain: one(one(auth, 'spf'), 'domain').toLowerCase() };
+      });
+      const report = { org: one(meta, 'org_name'), reportId: one(meta, 'report_id'), domain: one(pol, 'domain').toLowerCase(), begin: Number(one(range, 'begin')) || 0, end: Number(one(range, 'end')) || 0,
+        policy: { p: one(pol, 'p') || 'none', pct: Number(one(pol, 'pct') || 100) }, records };
+      // Reports come from strangers: refuse a DTD, oversized files and anything that is not a report.
+      const ok = xml.length <= 2000000 && !xml.includes('<!DOCTYPE') && !!(report.org && report.reportId && report.end) && /^[a-z0-9.-]+$/.test(report.domain) && records.length > 0 && records.every((x) => /^[0-9a-fA-F.:]+$/.test(x.ip) && x.count > 0);
+      return [{ json: { now: new Date().toISOString(), ok, report, key: `${report.org}!${report.reportId}` } }];
+  - {name: "Readable report?", type: if, when: "$json.ok"}
+  - name: Answer unreadable
+    type: respondToWebhook
+    after: "Readable report?:false"
+    params: {respondWith: json, responseBody: "={{ { result: 'unreadable' } }}", options: {responseCode: 400}}
+  - name: Warn about bad report
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.emailChannel }}"}, text: ":warning: A DMARC report could not be read and was not counted. Check the mail rule that forwards reports."}
+
+  - name: Look for this report
+    section: 2. Skip repeats and load memory
+    type: postgres
+    after: "Readable report?:true"
+    always: true
+    params: {operation: executeQuery, query: "SELECT report_key FROM dmarc_reports WHERE report_key = $1", options: {queryReplacement: "={{ [$('Parse report').first().json.key] }}"}}
+  - {name: "First time seen?", type: if, when: "!$json.report_key"}
+  - name: Answer duplicate
+    type: respondToWebhook
+    after: "First time seen?:false"
+    params: {respondWith: json, responseBody: "={{ { result: 'duplicate' } }}", options: {}}
+  - name: Read stage history
+    type: postgres
+    after: "First time seen?:true"
+    always: true
+    note: Only reports under the same policy count
+    params:
+      operation: executeQuery
+      query: "SELECT count(DISTINCT end_at::date)::int AS days, coalesce(sum(total), 0)::int AS total, coalesce(sum(known_failed), 0)::int AS known_failed FROM dmarc_reports WHERE domain = $1 AND policy = $2 AND end_at > $3::timestamptz - interval '30 days'"
+      options: {queryReplacement: "={{ [$('Parse report').first().json.report.domain, $('Parse report').first().json.report.policy.p + ':' + $('Parse report').first().json.report.policy.pct, $('Parse report').first().json.now] }}"}
+  - name: Read seen sources
+    type: postgres
+    always: true
+    params: {operation: executeQuery, query: "SELECT coalesce(json_agg(ip), '[]'::json) AS ips FROM dmarc_sources WHERE domain = $1", options: {queryReplacement: "={{ [$('Parse report').first().json.report.domain] }}"}}
+  - name: Fetch published record
+    section: 3. Check DNS
+    type: httpRequest
+    note: What is in DNS now, not what the receiver saw
+    params:
+      url: https://dns.google/resolve
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: name, value: "=_dmarc.{{ $('Parse report').first().json.report.domain }}"}
+          - {name: type, value: TXT}
+  - name: Read known senders
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: YOUR_SHEET_ID}
+      sheetName: {__rl: true, mode: name, value: Senders}
+  - name: List failing sources
+    type: code
+    code: |
+      const records = $('Parse report').first().json.report.records;
+      const failing = records.filter((r) => r.dkim !== 'pass' && r.spf !== 'pass' && r.ip.includes('.') && !r.ip.includes(':')).map((r) => r.ip);
+      return [{ json: { ips: [...new Set(failing)].slice(0, 10) } }];
+  - {name: "Any failing source?", type: if, when: "$json.ips.length > 0"}
+  - name: One item per source
+    type: splitOut
+    after: "Any failing source?:true"
+    params: {fieldToSplitOut: ips, options: {}}
+  - name: Look up reverse DNS
+    type: httpRequest
+    params:
+      url: https://dns.google/resolve
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: name, value: "={{ $json.ips.split('.').reverse().join('.') + '.in-addr.arpa' }}"}
+          - {name: type, value: PTR}
+
+  - name: Build input
+    section: 4. Judge
+    type: code
+    after: ["Look up reverse DNS", "Any failing source?:false"]
+    code: |
+      const parsed = $('Parse report').first().json;
+      const s = $('Settings').first().json;
+      const rows = (name) => $(name).all().map((i) => i.json);
+      const ips = $('List failing sources').first().json.ips;
+      const ptr = {};
+      if (ips.length) rows('Look up reverse DNS').forEach((a, i) => { ptr[ips[i]] = (a.Answer?.[0]?.data ?? '').replace(/\.$/, ''); });
+      const txt = (rows('Fetch published record')[0].Answer ?? []).map((a) => a.data.replace(/"/g, '')).find((d) => d.startsWith('v=DMARC1'));
+      const h = rows('Read stage history')[0] ?? {};
+      return [{ json: {
+        now: parsed.now, key: parsed.key, report: parsed.report, dnsRecord: txt ?? null, ptr,
+        senders: rows('Read known senders').filter((r) => r.cidr).map((r) => ({ cidr: r.cidr, service: r.service, owner: r.owner })),
+        history: { days: h.days ?? 0, total: h.total ?? 0, knownFailed: h.known_failed ?? 0 },
+        seen: rows('Read seen sources')[0].ips ?? [],
+        settings: { spoofThreshold: s.spoofThreshold, readyDays: s.readyDays, readyMessages: s.readyMessages },
+      } }];
+  - {name: Judge the report, type: logic}
+  - name: Answer accepted
+    type: respondToWebhook
+    note: Answer before any approval wait
+    params: {respondWith: json, responseBody: "={{ { result: 'accepted' } }}", options: {}}
+
+  - name: "Known sender failing?"
+    section: 5. Fix and alert
+    type: if
+    after: Judge the report
+    when: "$json.brokenText !== ''"
+  - name: Open alignment ticket
+    type: jira
+    after: "Known sender failing?:true"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=DMARC: a known sender fails alignment for {{ $json.domain }}"
+      additionalFields: {description: "={{ $json.brokenText }}"}
+  - name: Tell email team
+    type: slack
+    after: "Known sender failing?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.emailChannel }}"}, text: "={{ $('Judge the report').first().json.brokenText }}"}
+  - name: "Possible spoofing?"
+    type: if
+    after: Judge the report
+    when: "$json.spoofText !== ''"
+  - name: Warn security
+    type: slack
+    after: "Possible spoofing?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "={{ $json.spoofText }}"}
+
+  - name: "Ready for next stage?"
+    section: 6. Tighten policy with approval
+    type: if
+    after: Judge the report
+    when: "$json.proposalText !== ''"
+  - name: Ask to tighten
+    type: slack
+    after: "Ready for next stage?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}
+      message: "={{ $json.proposalText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Send record to DNS owner
+    type: gmail
+    after: "Approved?:true"
+    note: A person edits DNS
+    params: {sendTo: "={{ $('Settings').first().json.dnsOwner }}", subject: "=DMARC change for {{ $('Judge the report').first().json.domain }}", emailType: text, message: "=Please set the TXT record at _dmarc.{{ $('Judge the report').first().json.domain }} to:\n\n{{ $('Judge the report').first().json.proposal }}"}
+  - name: Note that policy stays
+    type: slack
+    after: "Approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.securityChannel }}"}, text: "=DMARC policy for {{ $('Judge the report').first().json.domain }} stays as it is."}
+
+  - name: Save sources
+    section: 7. Remember
+    type: postgres
+    after: Judge the report
+    params:
+      operation: executeQuery
+      query: "INSERT INTO dmarc_sources (domain, ip, service, first_seen, last_seen, failed) SELECT $1, ip, service, $3::timestamptz, $3::timestamptz, failed FROM jsonb_to_recordset($2::jsonb) AS x(ip text, service text, failed int) ON CONFLICT (domain, ip) DO UPDATE SET service = excluded.service, last_seen = excluded.last_seen, failed = dmarc_sources.failed + excluded.failed RETURNING ip"
+      options: {queryReplacement: "={{ [$json.domain, JSON.stringify($json.sources.map((s) => ({ ip: s.ip, service: s.service, failed: s.failed }))), $('Build input').first().json.now] }}"}
+  - name: Save report
+    type: postgres
+    note: Saved last, so a failed run is repeated
+    params:
+      operation: executeQuery
+      query: "INSERT INTO dmarc_reports (report_key, domain, policy, end_at, total, known_failed) VALUES ($1, $2, $3, to_timestamp($4), $5, $6) ON CONFLICT (report_key) DO NOTHING RETURNING report_key"
+      options: {queryReplacement: "={{ (() => { const o = $('Judge the report').first().json; return [o.key, o.domain, o.policy, o.end, o.total, o.knownFailed]; })() }}"}

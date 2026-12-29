@@ -1,0 +1,82 @@
+title: Support ticket to engineering bug
+summary: Turns a flagged Zendesk ticket into one well-described Jira bug, or links it to the bug that already exists, and sends it back to the agent when the facts are missing or the fix has shipped.
+effort: M
+tags: [zendesk, jira, bug-reports, escalation, claude]
+problem: >
+  Agents file bugs by hand. The same fault gets five issues, each with one customer, so nobody sees how many people it hurts.
+  Half the issues lack a version or steps, and engineering has to ask for what the ticket already says or never asked.
+  Some faults were fixed last week, and some came back after a fix. The copied text also carries phone numbers and e-mail addresses into a tool where they do not belong.
+who: [Support teams that escalate to engineering, Support engineers, Product engineering leads]
+bottlenecks:
+  - {before: Every agent opens a new issue for the same fault, after: "Jira is searched first, and a match with the same error text gets a link and a comment"}
+  - {before: Engineers return issues that lack steps or a version, after: "A ticket without proof of steps, symptom and environment goes back with a ready question for the customer"}
+  - {before: Nobody counts how many customers a bug affects, after: "Customers are counted per issue, and the fifth one raises the priority"}
+  - {before: A fault that was fixed is reported as new, after: "Release dates decide between asking for an update and filing a regression"}
+trigger: {type: webhook, detail: "A Zendesk trigger calls the webhook with the ticket ID when an agent adds the tag escalate-bug."}
+inputs:
+  - {name: ticket, type: "{id, subject, tags, updatedAt, url, customerKey, tier, lastReportAt}", source: Zendesk, required: true, notes: "customerKey is the organisation, or the requester when there is none"}
+  - {name: conversation, type: text, source: Zendesk, required: true, notes: "Public replies and private notes, up to 12,000 characters"}
+  - {name: report, type: object or null, source: Claude, required: false, notes: "Steps, symptom, expected result, environment and workaround, each with a quote"}
+  - {name: candidates, type: "list of {key, summary, description, done, resolution, resolvedAt, fixVersions}", source: Jira, required: true, notes: "Up to 6 similar bugs, last updated first"}
+  - {name: verdicts, type: "list of {key, same, reason}", source: Claude, required: true, notes: "yes, no or unsure for each candidate"}
+  - {name: links, type: "list of {ticketId, issueKey, customerKey}", source: Bug links tab, required: true, notes: Every ticket linked so far}
+  - {name: error, type: text or null, source: Claude and Jira, required: false, notes: Set when a step failed}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Resolutions that mean fixed, and the customer count that raises priority (5)"}
+outputs:
+  - {name: outcome, type: "create, link, confirm, ask, fixed, closed or manual", destination: Routing}
+  - {name: reason, type: text, destination: Escalation log, notes: Why this outcome}
+  - {name: match, type: "{key, done, customers, raise} or null", destination: Jira and Slack, notes: The existing issue and how many customers it affects}
+  - {name: regressionOf, type: issue key or null, destination: Jira, notes: The fixed issue that came back}
+  - {name: missing, type: list, destination: Agent, notes: Facts the ticket does not contain}
+  - {name: priority, type: high or medium, destination: Jira, notes: High when the customer cannot work and has no workaround}
+  - {name: issue, type: "{summary, description}", destination: Jira, notes: E-mail addresses and long numbers removed}
+  - {name: comment, type: text, destination: Known Jira issue}
+  - {name: question, type: text, destination: Support lead in Slack}
+  - {name: note, type: text, destination: Private note in Zendesk}
+steps:
+  - {name: Agent flags a bug, kind: trigger, detail: The tag escalate-bug starts the run., make: Zendesk, zapier: Zendesk}
+  - {name: Check the ticket, kind: decision, detail: "Stops when the ticket is already linked to an issue, is solved, or lost its tag. The reason is logged.", make: Google Sheets and Filter, zapier: Google Sheets and Filter}
+  - {name: Extract a bug report, kind: ai, detail: "Claude lists steps, symptom, expected result, environment, workaround and error text, with a quote for each.", make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Search Jira, kind: fetch, detail: Looks for bugs that mention the error text or the search terms., make: Jira, zapier: Jira Software Cloud}
+  - {name: Compare with known bugs, kind: ai, detail: "Claude answers yes, no or unsure for each candidate.", make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Decide, kind: decision, detail: "Checks every quote, compares error texts, reads release dates and counts customers.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask when it may be the same bug, kind: human, detail: A support lead says yes to link or no to file a new issue., make: Slack, zapier: Slack}
+  - {name: File or link, kind: action, detail: "Creates the bug or comments on the known one, adds a link back to the ticket and puts the ticket on hold.", make: "Jira, Zendesk", zapier: "Jira Software Cloud, Zendesk"}
+  - {name: Tell engineering, kind: action, detail: "Posts only regressions, blocked customers, closed issues that are reported again, and issues that reach the customer limit.", make: Slack, zapier: Slack}
+  - {name: Return to the agent, kind: action, detail: "Adds a private note with the missing facts and a draft question, or with the fix.", make: Zendesk, zapier: Zendesk}
+  - {name: Log, kind: store, detail: Records each decision and each link between a ticket and an issue., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - A fact counts only when its quote of at least 5 characters is in the conversation.
+  - "The ticket is linked without asking when Claude says yes and the issue contains the same error text of at least 8 characters."
+  - "Without the same error text, a yes or unsure goes to a support lead."
+  - "Steps, symptom and environment are required for a new issue. A ticket that clearly matches a known bug is linked even when they are missing."
+  - "A matching issue that is fixed: the customer last wrote on or before the release day, so ask them to update. They wrote later, so file a regression linked to the old issue."
+  - "Fixed but not in a released version still counts as open."
+  - "Closed with another resolution, such as Won't Do: the agent is told and nothing is filed."
+  - Priority is high when the customer cannot work and no workaround is known.
+  - "An issue is raised to high once, when the number of customers goes from below 5 to 5. Two tickets from one organisation count once."
+  - "If Claude or the Jira search fails, nothing is filed. A person takes over."
+failure_modes:
+  - {what: The Jira search is down, handling: "The run does not file a possible duplicate. The agent gets a note and support leads a message"}
+  - {what: "Claude invents a step or a version", handling: "Its quote is not in the conversation, so the fact counts as missing"}
+  - {what: The agent edits the ticket during the run, handling: "Zendesk refuses the update because of the update stamp and the run fails visibly. The issue is already recorded, so a repeat is skipped and the agent sets the hold status by hand"}
+  - {what: Nobody answers the question in Slack, handling: The run waits. Set a time limit on the node. No answer then counts as a new bug}
+  - {what: The error text is generic, handling: "Texts such as Internal error can match the wrong bug. Claude must also say yes, and the Jira comment names the ticket so that engineers can unlink it"}
+idempotency: The link between ticket and issue is recorded right after the Jira write, and a linked ticket is skipped. The link in Jira has a fixed global ID, so repeating it updates it. A crash between creating the issue and recording it can leave one unlinked issue, which the next run finds by its error text.
+security: The conversation goes to Claude and to nobody else. Words that contain an e-mail address or at least 9 digits are removed before anything goes to Jira. Phone numbers written with spaces, and names, can remain. Text from the ticket is cut to letters and digits before it enters the Jira query. Notes in Zendesk are private and no customer gets a message without an agent.
+limits: It does not tell customers when the fix ships and does not copy attachments. Jira search covers one project and the 6 bugs updated last among the matches. The customer count includes only tickets that went through this flow.
+metrics: [Issues returned for missing facts, Share of tickets linked instead of filed, Customers per open bug, Time from flag to issue]
+setup:
+  - "Create a Google Sheet with two tabs. Bug links: loggedAt, ticketId, issueKey, customerKey. Escalation log: loggedAt, ticketId, outcome, reason."
+  - "In Zendesk, turn on the On-hold status. Add a trigger that calls the webhook with {\"ticket_id\": \"{{ticket.id}}\"} when the tag escalate-bug is added."
+  - "Put your Zendesk and Jira addresses, project, issue type and priority IDs in Settings. The issue type must be called Bug or you must change the search."
+  - If your organisations have a plan field with a key other than plan, change it in Read the ticket.
+  - "Connect Zendesk, Jira, Google Sheets, Slack and Anthropic, then flag a few old tickets whose issue you know."
+ai:
+  role: Claude reads the conversation and fills in a bug report with quotes. In a second call it compares the report with up to 6 existing bugs.
+  guardrail: "Code checks every quote against the conversation. Linking without a person also needs the same error text in both. A refusal or a failed call sends the ticket back to a person."
+sources:
+  - {title: "Tray.ai: Escalation to engineering", url: "https://tray.ai/automate/escalation-to-engineering/", note: "How teams describe the problem: duplicate issues, retyped evidence and customers who hear last"}
+  - {title: "n8n template 1833: Sync Zendesk tickets with subsequent comments to Jira issues", url: "https://n8n.io/workflows/1833", note: "The common approach. It opens one issue for every ticket, with no search for duplicates"}
+  - {title: "Jira Cloud REST API: issue search and remote issue links", url: "https://developer.atlassian.com/cloud/jira/platform/swagger.v3.json", note: "Fields of search/jql, remotelink with globalId, issueLink and versions"}
+  - {title: "Zendesk Tickets API", url: "https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/", note: "Status values, tags, safe_update and updated_stamp"}

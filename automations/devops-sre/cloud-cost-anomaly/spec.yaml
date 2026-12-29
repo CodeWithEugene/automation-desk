@@ -1,0 +1,72 @@
+title: Cloud cost anomaly with the cause
+summary: Reads the Google Cloud billing export every morning, finds projects and services that cost more or much less than usual, and tells the owner which SKU caused it and who changed something that day.
+effort: L
+tags: [finops, google-cloud, bigquery, anomaly-detection]
+problem: >
+  A forgotten test cluster or a loop that calls a paid API can run for weeks before anybody reads the bill. A monthly budget alert fires late, and it does not say what happened.
+  Simple daily checks have the opposite fault. They compare with yesterday, so every Monday looks like a spike. They read a bill that is still incomplete and report savings that do not exist.
+  They also repeat the same alert every day until people ignore it.
+who: [Platform teams, FinOps and finance teams, Startups on Google Cloud]
+bottlenecks:
+  - {before: The increase is found on the monthly invoice, after: "It is reported the morning after, as soon as the day's cost passes the usual range"}
+  - {before: Somebody searches billing reports for the reason, after: "The message names the SKUs, says whether usage or price changed, and lists who changed resources that day"}
+  - {before: Planned increases raise the same alert every day, after: "The owner accepts the increase in Slack and it stays silent for 14 days"}
+  - {before: Nobody knows what an incident cost in the end, after: The closing message states the days and the total extra cost}
+trigger: {type: schedule, detail: "Every day at 08:00. It judges the last three days again, because costs can arrive late."}
+inputs:
+  - {name: series, type: "array of {project, service, currency, costs}", source: BigQuery billing export, required: true, notes: "63 daily costs for each project and service, starting at start. Days without cost are 0"}
+  - {name: start, type: date, source: Clock, required: true, notes: Date of the first cost in each series}
+  - {name: skus, type: array, source: BigQuery billing export, required: true, notes: "SKUs that cost at least 5 more than a week earlier, with cost and units for both days"}
+  - {name: owners, type: "array of {project, team, channel, email}", source: Owners tab, required: true, notes: "The project * is the fallback"}
+  - {name: expected, type: "array of {project, service, until}", source: Accepted tab, required: true, notes: Increases that an owner accepted}
+  - {name: history, type: "array of {day, project, service, kind, excess}", source: Alerts tab, required: true, notes: Unusual days that were already recorded}
+  - {name: settings, type: object, source: Settings, required: true, notes: Limits in the currency of the bill}
+outputs:
+  - {name: status, type: "report, quiet or stale", destination: Routing}
+  - {name: alerts, type: array, destination: "Slack, Jira and Gmail", notes: "Most expensive first. At most one has ask set to true"}
+  - {name: closings, type: array, destination: Slack, notes: "Episodes that ended, with their total"}
+  - {name: rows, type: array, destination: Alerts tab, notes: Every new unusual day}
+  - {name: message, type: text, destination: Runs tab}
+steps:
+  - {name: Every morning, kind: trigger, detail: Runs after most costs of the day before have arrived., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read owners and earlier decisions, kind: fetch, detail: "Reads who owns each project, what was accepted and which days were reported.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Read the bill, kind: fetch, detail: "Two BigQuery queries: nine weeks of daily cost, and SKU changes for the last three days.", make: Google BigQuery, zapier: Google BigQuery}
+  - {name: Find anomalies, kind: decision, detail: "Compares each day with the same weekday in earlier weeks, sorts out monthly charges and accepted increases, and joins high days into episodes.", make: HTTP to serve.py and Router, zapier: Webhooks to serve.py and Paths}
+  - {name: Add evidence, kind: fetch, detail: Reads the admin activity log of the project for that day and names the most frequent changes., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Tell the team, kind: action, detail: Posts each smaller case and each closed episode in the channel of the owner., make: Slack, zapier: Slack}
+  - {name: Remember, kind: store, detail: Saves the unusual days so that they are not reported twice., make: Google Sheets, zapier: Google Sheets}
+  - {name: Ask the owner, kind: human, detail: "Asks one question for the most expensive case: is this expected? No answer in 24 hours counts as no.", make: Slack, zapier: Slack}
+  - {name: Follow the answer, kind: action, detail: "Yes is saved for 14 days. No opens a Jira ticket and emails the owner and finance.", make: "Google Sheets, Jira and Gmail", zapier: "Google Sheets, Jira and Gmail"}
+decision_rules:
+  - "The usual cost is the median of the same weekday in up to 8 earlier weeks. With fewer than 4 weeks it is the median of the 14 days before."
+  - "A day is high if it exceeds the usual cost by more than 3.5 times the spread and by at least 25. The spread is 1.4826 times the median absolute deviation, but never below 5% of the usual cost or 1."
+  - "A service with less than 14 days of history is reported when a day costs 50 or more."
+  - "A high day is ignored as a monthly charge if the same date one month earlier was high too and cost at least 80% of it."
+  - "Increases are judged on all three days, because an incomplete day can only show too little. A drop is reported only for the oldest of the three: below half of the usual cost and at least 100 less."
+  - "High days with gaps of at most one day form an episode. The team hears about it on the first day, on the third, when the extra cost doubles, and when it has ended."
+  - "The most expensive increase is put to the owner as a question if it is 200 a day or more, or has lasted three days."
+  - "If no service has any cost for two days, the export is broken. The run reports that and judges nothing."
+failure_modes:
+  - {what: Costs arrive later than usual, handling: "The day is judged again on the next two mornings. What arrives after that is missed"}
+  - {what: The billing export stops, handling: "The platform channel is told that nothing was checked"}
+  - {what: BigQuery needs longer than 60 seconds or returns only part of the rows, handling: The run stops with an error instead of judging half a bill. Set an error workflow}
+  - {what: The audit log cannot be read, handling: The alert is sent and says so}
+  - {what: Nobody answers the question, handling: After 24 hours it counts as not expected and a ticket is opened}
+  - {what: One run is missed, handling: "High days are still found, because three days are judged. A closing message can be lost"}
+idempotency: "Each unusual day is saved with project and service, and a saved day is not reported again. If a run stops after posting and before saving, the next run repeats the message."
+security: "It needs BigQuery Job User and read access to the billing dataset, and Logs Viewer in the projects. It changes nothing in Google Cloud. Messages contain email addresses of people who changed resources, so use channels that are limited to your staff."
+limits: "It uses cost before credits. If free credits or a discount end, the amount you pay rises and this check stays silent. Tax and adjustments are left out. The list of changes shows what happened on that day in the project, which is a hint and not proof. Slow growth of a few percent a week is not detected. All limits assume one billing currency."
+metrics: [Days from the start of an increase to the first message, Extra cost for each episode, Share of alerts accepted as expected, Alerts without an owner]
+setup:
+  - "Turn on the standard usage cost export to BigQuery. The check gets better as history grows and has its full baseline after nine weeks."
+  - "Create a Google Sheet with four tabs and format all cells as plain text. Owners: project, team, channel, email. Accepted: project, service, until, reason. Alerts: day, project, service, kind, cost, expected, excess, alertedOn. Runs: ranAt, status, summary."
+  - "Add one row for each important project to Owners, and a row with project * for the rest."
+  - "Set the billing project, table name, dataset location, sheet ID and Jira project in Settings."
+  - "Connect BigQuery, Google Sheets, Slack, Jira and Gmail, and an OAuth2 credential with the scope logging.read for the audit log."
+  - "Check the first messages against the billing report, then adjust minExcess and askLimit to the size of your bill."
+sources:
+  - {title: "Robert Sahlin: Easy GCP cost anomaly detection", url: "https://robertsahlin.substack.com/p/easy-gcp-cost-anomaly-detection", note: "How one team does it with BigQuery ML and dbt, by project and service, with a minimum amount"}
+  - {title: "Google Cloud: structure of the standard data export", url: "https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables/standard-usage", note: "Fields, late usage and corrections"}
+  - {title: "BigQuery REST API: jobs.query", url: "https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/query", note: "Request, answer and the jobComplete flag"}
+  - {title: "Cloud Logging API: entries.list", url: "https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list", note: Reads the admin activity log}
+  - {title: "NIST handbook: detection of outliers", url: "https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm", note: "The limit of 3.5 for scores based on the median absolute deviation"}

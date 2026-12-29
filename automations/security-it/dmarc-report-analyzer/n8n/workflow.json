@@ -1,0 +1,1300 @@
+{
+  "name": "DMARC report analyzer and policy rollout",
+  "nodes": [
+    {
+      "id": "02a96511-298e-5760-a370-06e608f99696",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## DMARC report analyzer and policy rollout\nReads each DMARC aggregate report, names broken senders and likely spoofing, and proposes the next DMARC policy stage only after a clean period.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create tables: dmarc_reports(report_key text primary key, domain text, policy text, end_at timestamptz, total int, known_failed int) and dmarc_sources(domain text, ip text, service text, first_seen timestamptz, last_seen timestamptz, failed int, primary key (domain, ip)).\n2. Add a Senders tab with columns cidr, service, owner.\n3. Point the rua address of your DMARC record at a mailbox whose rule unzips the attachment and posts {xml} to the webhook.\n4. Connect Postgres, Google Sheets, Slack, Gmail and Jira.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 476
+      }
+    },
+    {
+      "id": "bdd64219-ccaf-5372-be4a-12566aa8b018",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive one report",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "5a25da70-ff6c-5b85-9ff4-21ef9efcc345",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Skip repeats and load memory",
+        "width": 940,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "494ed253-f84d-58cc-abea-d6f13ed0a60c",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Check DNS",
+        "width": 1420,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "35a1979e-e376-5f06-b26c-9049303d3788",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Judge",
+        "width": 700,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "7a702126-1bee-5af1-9358-a470a98e385e",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Fix and alert",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "9c5f35e1-e2d9-5c3a-9e9b-f6f02f33c410",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Tighten policy with approval",
+        "width": 940,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "6e40ee4a-d2d1-590e-b19a-7bb6437fa376",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Remember",
+        "width": 460,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "e7732ae0-100b-5b8d-bebc-2cc6dc918650",
+      "name": "Report webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dmarc-report",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "1c995441-f6dc-521d-9451-4828cbc48461",
+      "notes": "A mail rule unzips the attachment and posts the XML",
+      "notesInFlow": true
+    },
+    {
+      "id": "73c57bf1-a220-5399-a71c-cdfa845e3f11",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"emailChannel\": \"#email-ops\",\n  \"securityChannel\": \"#security\",\n  \"dnsOwner\": \"dns-admin@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"spoofThreshold\": 20,\n  \"readyDays\": 14,\n  \"readyMessages\": 100\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "2198891a-38bf-553f-ac16-61545f20f156",
+      "name": "Parse report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const xml = String($('Report webhook').first().json.body.xml ?? '');\nconst all = (s, t) => [...s.matchAll(new RegExp(`<${t}>([\\\\s\\\\S]*?)</${t}>`, 'g'))].map((m) => m[1]);\nconst one = (s, t) => (all(s, t)[0] ?? '').trim();\nconst meta = one(xml, 'report_metadata'), pol = one(xml, 'policy_published'), range = one(meta, 'date_range');\nconst records = all(xml, 'record').map((r) => {\n  const row = one(r, 'row'), ev = one(row, 'policy_evaluated'), auth = one(r, 'auth_results');\n  return { ip: one(row, 'source_ip'), count: Number(one(row, 'count')) || 0, dkim: one(ev, 'dkim'), spf: one(ev, 'spf'),\n    dkimAuth: all(auth, 'dkim').map((d) => ({ domain: one(d, 'domain').toLowerCase(), result: one(d, 'result') })), spfDomain: one(one(auth, 'spf'), 'domain').toLowerCase() };\n});\nconst report = { org: one(meta, 'org_name'), reportId: one(meta, 'report_id'), domain: one(pol, 'domain').toLowerCase(), begin: Number(one(range, 'begin')) || 0, end: Number(one(range, 'end')) || 0,\n  policy: { p: one(pol, 'p') || 'none', pct: Number(one(pol, 'pct') || 100) }, records };\n// Reports come from strangers: refuse a DTD, oversized files and anything that is not a report.\nconst ok = xml.length <= 2000000 && !xml.includes('<!DOCTYPE') && !!(report.org && report.reportId && report.end) && /^[a-z0-9.-]+$/.test(report.domain) && records.length > 0 && records.every((x) => /^[0-9a-fA-F.:]+$/.test(x.ip) && x.count > 0);\nreturn [{ json: { now: new Date().toISOString(), ok, report, key: `${report.org}!${report.reportId}` } }];"
+      }
+    },
+    {
+      "id": "85ece00f-fc90-5abc-90b4-ebcc113f8342",
+      "name": "Readable report?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5e2c1e0b-0b9e-5111-82bf-25299cfca434",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1bff5df7-352a-55ba-b6f3-77a67ab9eeed",
+      "name": "Answer unreadable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'unreadable' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "a9ef9123-ae9d-55c4-b274-42c542e5b167",
+      "name": "Warn about bad report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.emailChannel }}"
+        },
+        "text": ":warning: A DMARC report could not be read and was not counted. Check the mail rule that forwards reports."
+      }
+    },
+    {
+      "id": "6d79b773-15ac-5c7d-a150-41ead8986845",
+      "name": "Look for this report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT report_key FROM dmarc_reports WHERE report_key = $1",
+        "options": {
+          "queryReplacement": "={{ [$('Parse report').first().json.key] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "ab648ec6-9433-5f88-8c23-bd504973f167",
+      "name": "First time seen?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c6546afa-09b3-5247-882e-93ff5336060e",
+              "leftValue": "={{ !$json.report_key }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a93b7759-119a-5b05-b141-c54a8b2b9141",
+      "name": "Answer duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'duplicate' } }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "93d7e6d7-8ede-5488-b878-c2f344e74e73",
+      "name": "Read stage history",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT count(DISTINCT end_at::date)::int AS days, coalesce(sum(total), 0)::int AS total, coalesce(sum(known_failed), 0)::int AS known_failed FROM dmarc_reports WHERE domain = $1 AND policy = $2 AND end_at > $3::timestamptz - interval '30 days'",
+        "options": {
+          "queryReplacement": "={{ [$('Parse report').first().json.report.domain, $('Parse report').first().json.report.policy.p + ':' + $('Parse report').first().json.report.policy.pct, $('Parse report').first().json.now] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Only reports under the same policy count",
+      "notesInFlow": true
+    },
+    {
+      "id": "c7819099-d612-59e0-84e6-8917e61e5b68",
+      "name": "Read seen sources",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2220,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(json_agg(ip), '[]'::json) AS ips FROM dmarc_sources WHERE domain = $1",
+        "options": {
+          "queryReplacement": "={{ [$('Parse report').first().json.report.domain] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "d8477cec-5005-5cf2-9c42-0ed61f2e9b0a",
+      "name": "Fetch published record",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "url": "https://dns.google/resolve",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "name",
+              "value": "=_dmarc.{{ $('Parse report').first().json.report.domain }}"
+            },
+            {
+              "name": "type",
+              "value": "TXT"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "What is in DNS now, not what the receiver saw",
+      "notesInFlow": true
+    },
+    {
+      "id": "5fb29cb2-1139-5728-9839-69cdc5013995",
+      "name": "Read known senders",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Senders"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "422f1140-1e74-554c-8e4b-c54ccc8e15ab",
+      "name": "List failing sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const records = $('Parse report').first().json.report.records;\nconst failing = records.filter((r) => r.dkim !== 'pass' && r.spf !== 'pass' && r.ip.includes('.') && !r.ip.includes(':')).map((r) => r.ip);\nreturn [{ json: { ips: [...new Set(failing)].slice(0, 10) } }];"
+      }
+    },
+    {
+      "id": "21cf8f84-faac-5d54-aa31-cd46ea203f2c",
+      "name": "Any failing source?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "33e5bbaf-e9df-52e7-93f5-e51ff26875e3",
+              "leftValue": "={{ $json.ips.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a89f63a5-302b-55dd-bcca-e8a9ece7a5c8",
+      "name": "One item per source",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "ips",
+        "options": {}
+      }
+    },
+    {
+      "id": "d7d4ffe2-d89d-5361-aceb-de241d98acc2",
+      "name": "Look up reverse DNS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "url": "https://dns.google/resolve",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "name",
+              "value": "={{ $json.ips.split('.').reverse().join('.') + '.in-addr.arpa' }}"
+            },
+            {
+              "name": "type",
+              "value": "PTR"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "6e799f11-5094-5506-9879-63635ef7e000",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const parsed = $('Parse report').first().json;\nconst s = $('Settings').first().json;\nconst rows = (name) => $(name).all().map((i) => i.json);\nconst ips = $('List failing sources').first().json.ips;\nconst ptr = {};\nif (ips.length) rows('Look up reverse DNS').forEach((a, i) => { ptr[ips[i]] = (a.Answer?.[0]?.data ?? '').replace(/\\.$/, ''); });\nconst txt = (rows('Fetch published record')[0].Answer ?? []).map((a) => a.data.replace(/\"/g, '')).find((d) => d.startsWith('v=DMARC1'));\nconst h = rows('Read stage history')[0] ?? {};\nreturn [{ json: {\n  now: parsed.now, key: parsed.key, report: parsed.report, dnsRecord: txt ?? null, ptr,\n  senders: rows('Read known senders').filter((r) => r.cidr).map((r) => ({ cidr: r.cidr, service: r.service, owner: r.owner })),\n  history: { days: h.days ?? 0, total: h.total ?? 0, knownFailed: h.known_failed ?? 0 },\n  seen: rows('Read seen sources')[0].ips ?? [],\n  settings: { spoofThreshold: s.spoofThreshold, readyDays: s.readyDays, readyMessages: s.readyMessages },\n} }];"
+      }
+    },
+    {
+      "id": "d079e0ff-b439-5752-af0a-08628c7c1fd1",
+      "name": "Judge the report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst ipv4 = (s) => {\n  const p = s.split('.');\n  return p.length === 4 && p.every((x) => /^\\d{1,3}$/.test(x) && Number(x) < 256) ? p.reduce((n, x) => n * 256 + Number(x), 0) : null;\n};\n\n// IPv4 ranges are matched by prefix length; anything else must match exactly.\nfunction inRange(ip, cidr) {\n  const [base, bits] = cidr.split('/');\n  const a = ipv4(ip), b = ipv4(base);\n  if (a === null || b === null) return ip === cidr;\n  const size = 2 ** (32 - (bits === undefined ? 32 : Number(bits)));\n  return Math.floor(a / size) === Math.floor(b / size);\n}\n\nconst STAGES = { quarantine: [25, 50, 100] };\nfunction nextStage({ p, pct }) {\n  if (p === 'none') return { p: 'quarantine', pct: 10 };\n  if (p !== 'quarantine') return null;\n  const up = STAGES.quarantine.find((x) => x > pct);\n  return up ? { p: 'quarantine', pct: up } : { p: 'reject', pct: 100 };\n}\n\nconst tagsOf = (record) => Object.fromEntries(record.split(';').map((t) => t.trim()).filter(Boolean).map((t) => [t.split('=')[0].trim(), t.slice(t.indexOf('=') + 1).trim()]));\n\nmodule.exports = function run({ key, report, dnsRecord, ptr, senders, history, seen, settings }) {\n  const { domain, policy } = report;\n  const byIp = new Map();\n  for (const r of report.records) {\n    const s = byIp.get(r.ip) ?? { ip: r.ip, count: 0, failed: 0, ownSignature: false };\n    s.count += r.count;\n    if (r.dkim !== 'pass' && r.spf !== 'pass') s.failed += r.count;\n    if (r.dkimAuth.some((d) => d.domain === domain || d.domain.endsWith(`.${domain}`))) s.ownSignature = true;\n    byIp.set(r.ip, s);\n  }\n  const sources = [...byIp.values()].map((s) => {\n    const sender = senders.find((x) => inRange(s.ip, x.cidr));\n    let kind;\n    if (sender) kind = s.failed ? 'broken' : 'aligned';\n    else if (!s.failed) kind = 'unlisted';\n    else kind = s.ownSignature ? 'forwarded' : 'unknown';\n    return { ip: s.ip, service: sender ? sender.service : '', owner: sender ? sender.owner : '', kind, count: s.count, failed: s.failed, host: ptr[s.ip] ?? '', isNew: !seen.includes(s.ip) };\n  }).sort((a, b) => b.failed - a.failed || (a.ip < b.ip ? -1 : 1));\n\n  const sum = (kind, f) => sources.filter((s) => !kind || s.kind === kind).reduce((n, s) => n + s[f], 0);\n  const total = sum(null, 'count'), failed = sum(null, 'failed'), knownFailed = sum('broken', 'failed'), unknownFailed = sum('unknown', 'failed');\n  const line = (s) => `- ${s.ip}${s.host ? ` (${s.host})` : ''}: ${s.failed} of ${s.count} failed${s.isNew ? ', first seen' : ''}`;\n\n  const broken = sources.filter((s) => s.kind === 'broken');\n  const brokenText = broken.length ? [`${domain}: ${knownFailed} messages from your own senders fail DMARC. Fix DKIM signing or SPF before tightening.`,\n    ...broken.map((s) => `${line(s)} [${s.service}, owner ${s.owner}]`)].join('\\n') : '';\n  const spoofText = unknownFailed >= settings.spoofThreshold ? [`:rotating_light: ${domain}: ${unknownFailed} messages from senders not in your list failed DMARC (${report.org}, policy ${policy.p}).`,\n    ...sources.filter((s) => s.kind === 'unknown').slice(0, 5).map(line)].join('\\n') : '';\n\n  const days = history.days + 1, volume = history.total + total;\n  const tags = dnsRecord ? tagsOf(dnsRecord) : null;\n  const inSync = !!tags && tags.p === policy.p && Number(tags.pct ?? 100) === policy.pct;\n  const next = nextStage(policy);\n  let hold = '';\n  if (!next) hold = 'already at p=reject';\n  else if (!inSync) hold = 'the record in DNS differs from the one this report was judged under';\n  else if (history.knownFailed + knownFailed > 0) hold = 'a known sender failed during this stage';\n  else if (days < settings.readyDays) hold = `only ${days} of ${settings.readyDays} days at this stage`;\n  else if (volume < settings.readyMessages) hold = `only ${volume} of ${settings.readyMessages} messages at this stage`;\n  let proposal = '';\n  let proposalText = '';\n  if (!hold) {\n    const rest = Object.entries(tags).filter(([k]) => !['v', 'p', 'pct'].includes(k)).map(([k, v]) => `; ${k}=${v}`).join('');\n    proposal = `v=DMARC1; p=${next.p}; pct=${next.pct}${rest}`;\n    proposalText = `${domain} has had ${days} days and ${volume} messages at p=${policy.p} pct=${policy.pct} with no failure from a known sender. Move to p=${next.p} pct=${next.pct}?\\n\\n${proposal}`;\n  }\n  return { key, domain, policy: `${policy.p}:${policy.pct}`, end: report.end, total, failed, knownFailed, unknownFailed, sources, brokenText, spoofText, hold, proposal, proposalText };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "3e57c11b-60f5-5217-934d-10f6e618e84f",
+      "name": "Answer accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'accepted' } }}",
+        "options": {}
+      },
+      "notes": "Answer before any approval wait",
+      "notesInFlow": true
+    },
+    {
+      "id": "0d1d42c9-15a0-5093-a025-ab93cecbbc69",
+      "name": "Known sender failing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ec0436c5-569b-519d-9a16-88da3e00c7ed",
+              "leftValue": "={{ $json.brokenText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cd10943a-be0e-5bfb-9a75-b316065f9023",
+      "name": "Open alignment ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=DMARC: a known sender fails alignment for {{ $json.domain }}",
+        "additionalFields": {
+          "description": "={{ $json.brokenText }}"
+        }
+      }
+    },
+    {
+      "id": "83157590-c577-5986-a724-9c6f9ccf12c2",
+      "name": "Tell email team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.emailChannel }}"
+        },
+        "text": "={{ $('Judge the report').first().json.brokenText }}"
+      }
+    },
+    {
+      "id": "b6caec41-3eb8-51e6-8001-59171480df6b",
+      "name": "Possible spoofing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8e427da3-46c1-50a6-83ad-50ffe18d12cf",
+              "leftValue": "={{ $json.spoofText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9a7fa644-2f0d-5386-ae18-f5d85180d85f",
+      "name": "Warn security",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "={{ $json.spoofText }}"
+      }
+    },
+    {
+      "id": "1cc38e5e-753a-5d7d-aa10-345bfef2505a",
+      "name": "Ready for next stage?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b7ccecb9-adb6-5715-811c-fd21f1bf2b02",
+              "leftValue": "={{ $json.proposalText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "52d0c053-0d6c-5d7b-b1d2-eef2d680875f",
+      "name": "Ask to tighten",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "message": "={{ $json.proposalText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "33613f85-7792-58cd-aff7-412dfcd06598",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f9205776-6ac2-5d9f-b046-6acef19ef42b",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "87084e1e-16d6-575a-be18-c39c1fe29ac2",
+      "name": "Send record to DNS owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.dnsOwner }}",
+        "subject": "=DMARC change for {{ $('Judge the report').first().json.domain }}",
+        "emailType": "text",
+        "message": "=Please set the TXT record at _dmarc.{{ $('Judge the report').first().json.domain }} to:\n\n{{ $('Judge the report').first().json.proposal }}"
+      },
+      "notes": "A person edits DNS",
+      "notesInFlow": true
+    },
+    {
+      "id": "badcc53f-7029-5f1d-8170-4feb2783eddb",
+      "name": "Note that policy stays",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6060,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.securityChannel }}"
+        },
+        "text": "=DMARC policy for {{ $('Judge the report').first().json.domain }} stays as it is."
+      }
+    },
+    {
+      "id": "fa1053f7-7844-5b86-911e-bb57551ee37f",
+      "name": "Save sources",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6360,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO dmarc_sources (domain, ip, service, first_seen, last_seen, failed) SELECT $1, ip, service, $3::timestamptz, $3::timestamptz, failed FROM jsonb_to_recordset($2::jsonb) AS x(ip text, service text, failed int) ON CONFLICT (domain, ip) DO UPDATE SET service = excluded.service, last_seen = excluded.last_seen, failed = dmarc_sources.failed + excluded.failed RETURNING ip",
+        "options": {
+          "queryReplacement": "={{ [$json.domain, JSON.stringify($json.sources.map((s) => ({ ip: s.ip, service: s.service, failed: s.failed }))), $('Build input').first().json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "3c2caef7-9146-5f9c-ac43-801bced98aa6",
+      "name": "Save report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6600,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO dmarc_reports (report_key, domain, policy, end_at, total, known_failed) VALUES ($1, $2, $3, to_timestamp($4), $5, $6) ON CONFLICT (report_key) DO NOTHING RETURNING report_key",
+        "options": {
+          "queryReplacement": "={{ (() => { const o = $('Judge the report').first().json; return [o.key, o.domain, o.policy, o.end, o.total, o.knownFailed]; })() }}"
+        }
+      },
+      "notes": "Saved last, so a failed run is repeated",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Report webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Parse report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse report": {
+      "main": [
+        [
+          {
+            "node": "Readable report?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Readable report?": {
+      "main": [
+        [
+          {
+            "node": "Look for this report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer unreadable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer unreadable": {
+      "main": [
+        [
+          {
+            "node": "Warn about bad report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look for this report": {
+      "main": [
+        [
+          {
+            "node": "First time seen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First time seen?": {
+      "main": [
+        [
+          {
+            "node": "Read stage history",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read stage history": {
+      "main": [
+        [
+          {
+            "node": "Read seen sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read seen sources": {
+      "main": [
+        [
+          {
+            "node": "Fetch published record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch published record": {
+      "main": [
+        [
+          {
+            "node": "Read known senders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read known senders": {
+      "main": [
+        [
+          {
+            "node": "List failing sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List failing sources": {
+      "main": [
+        [
+          {
+            "node": "Any failing source?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any failing source?": {
+      "main": [
+        [
+          {
+            "node": "One item per source",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per source": {
+      "main": [
+        [
+          {
+            "node": "Look up reverse DNS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up reverse DNS": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge the report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge the report": {
+      "main": [
+        [
+          {
+            "node": "Answer accepted",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Known sender failing?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Possible spoofing?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ready for next stage?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Known sender failing?": {
+      "main": [
+        [
+          {
+            "node": "Open alignment ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell email team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Possible spoofing?": {
+      "main": [
+        [
+          {
+            "node": "Warn security",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready for next stage?": {
+      "main": [
+        [
+          {
+            "node": "Ask to tighten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to tighten": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Send record to DNS owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Note that policy stays",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save sources": {
+      "main": [
+        [
+          {
+            "node": "Save report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Report webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "filename": "report.xml",
+            "xml": "<?xml version=\"1.0\"?><feedback><report_metadata><org_name>mail.example.net</org_name><report_id>8812</report_id><date_range><begin>1767484800</begin><end>1767571199</end></date_range></report_metadata><policy_published><domain>example.com</domain><p>none</p><pct>100</pct></policy_published><record><row><source_ip>198.51.100.10</source_ip><count>300</count><policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>pass</spf></policy_evaluated></row><identifiers><header_from>example.com</header_from></identifiers><auth_results><dkim><domain>example.com</domain><result>pass</result></dkim><spf><domain>example.com</domain><result>pass</result></spf></auth_results></record><record><row><source_ip>192.0.2.44</source_ip><count>12</count><policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row><identifiers><header_from>example.com</header_from></identifiers><auth_results><dkim><domain>sendgrid.example.net</domain><result>pass</result></dkim><spf><domain>sendgrid.example.net</domain><result>pass</result></spf></auth_results></record><record><row><source_ip>203.0.113.77</source_ip><count>40</count><policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row><identifiers><header_from>example.com</header_from></identifiers><auth_results><dkim><domain>attacker.example.org</domain><result>pass</result></dkim><spf><domain>attacker.example.org</domain><result>pass</result></spf></auth_results></record></feedback>"
+          }
+        }
+      }
+    ],
+    "Warn about bad report": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Look for this report": [],
+    "Read stage history": [
+      {
+        "json": {
+          "days": 20,
+          "total": 4100,
+          "known_failed": 0
+        }
+      }
+    ],
+    "Read seen sources": [
+      {
+        "json": {
+          "ips": [
+            "198.51.100.10",
+            "192.0.2.44"
+          ]
+        }
+      }
+    ],
+    "Fetch published record": [
+      {
+        "json": {
+          "Status": 0,
+          "Answer": [
+            {
+              "name": "_dmarc.example.com.",
+              "type": 16,
+              "data": "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
+            }
+          ]
+        }
+      }
+    ],
+    "Read known senders": [
+      {
+        "json": {
+          "cidr": "198.51.100.0/24",
+          "service": "Google Workspace",
+          "owner": "it@example.com"
+        }
+      },
+      {
+        "json": {
+          "cidr": "192.0.2.0/24",
+          "service": "SendGrid",
+          "owner": "marketing@example.com"
+        }
+      }
+    ],
+    "Look up reverse DNS": [
+      {
+        "json": {
+          "Status": 0,
+          "Answer": [
+            {
+              "data": "o1.sendgrid.example.net."
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "Status": 3
+        }
+      }
+    ],
+    "Open alignment ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell email team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Warn security": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to tighten": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Send record to DNS owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Note that policy stays": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save sources": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save report": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

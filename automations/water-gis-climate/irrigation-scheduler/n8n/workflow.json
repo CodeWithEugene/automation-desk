@@ -1,0 +1,1758 @@
+{
+  "name": "Daily irrigation plan from a soil water balance",
+  "nodes": [
+    {
+      "id": "5a8c7d19-1602-5ef1-9c2e-19da60b67e60",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Daily irrigation plan from a soil water balance\nWorks out each morning how dry every block is, checks yesterday's water against the meter, shares limited pump hours and permit volume between the blocks that need it, and starts the valves.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables in Postgres. irrigation_blocks: id text primary key, name, crop, area_ha, field_capacity, wilting_point, root_depth_m, depletion_fraction, sown_on date, kc_ini, kc_mid, kc_end, days_ini, days_dev, days_mid, days_late, rate_mm_h, efficiency, critical boolean, script, meter_entity, moisture_entity, active boolean. rain_gauge: day date, rain_mm.\n2. irrigation_ledger: block_id, day date, depletion_mm, delivered_m3, meter_m3, primary key (block_id, day). irrigation_orders: block_id, day date, minutes int, volume_m3, primary key (block_id, day). irrigation_runs: day date primary key, answer, report.\n3. Take crop factors, stage lengths and depletion fractions from FAO-56 tables 11, 12 and 22. Measure soil moisture once in each block and enter the first ledger row.\n4. In Home Assistant write one script for each block. It takes the variables minutes and start_after, waits, opens the valve, waits and closes it. Meters must count total m3, and soil sensors give percent by volume.\n5. Fill in Settings, set the workflow time zone, and connect Postgres, Home Assistant (bearer token), Slack, Jira and Twilio.\n6. Run it for two weeks with autoM3 at 0, so that every plan is approved by hand.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 591
+      }
+    },
+    {
+      "id": "dd0eae66-7e02-510e-85d8-331dd9a9b074",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Once a day",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "8a7b82b6-ef17-578b-a32b-883152c162cd",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect soil, water and weather",
+        "width": 700,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "14937999-eb27-5082-beca-10093da6f520",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Balance and plan",
+        "width": 700,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "94525bdb-cca4-5441-8fec-920fa6d82ddd",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Faults and soil checks",
+        "width": 700,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "5442c9ff-f708-54b1-94bf-04607defc983",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3530,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Agree on the plan",
+        "width": 700,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "80160abc-04c8-5d42-b1b8-f3546df714c3",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4310,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Start and check the flow",
+        "width": 2380,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "ffa99fc5-1cdd-5bbd-a4df-d768f641dad2",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Report and close the day",
+        "width": 940,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "ef6d9ed0-db36-5e1c-98ec-067069366940",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 5 * * *"
+            }
+          ]
+        }
+      },
+      "notes": "Set the workflow time zone to the farm's",
+      "notesInFlow": true
+    },
+    {
+      "id": "b8eebb29-e3cf-57bd-8c1b-d64d139efcb4",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"latitude\": -0.75,\n  \"longitude\": 36.4,\n  \"timezone\": \"Africa/Nairobi\",\n  \"utcOffsetHours\": 3,\n  \"homeAssistantUrl\": \"https://farm.example.com\",\n  \"slackChannel\": \"#irrigation\",\n  \"technicianPhone\": \"+15005550021\",\n  \"smsFrom\": \"+15005550006\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"pumpHours\": 8,\n  \"monthlyPermitM3\": 6000,\n  \"autoM3\": 500,\n  \"minRunMinutes\": 30,\n  \"leakM3\": 5\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "875c6e99-8d18-53e2-863f-f20c2d6e2ac6",
+      "name": "Farm date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nreturn [{ json: { now, today: new Date(Date.parse(now) + $input.first().json.utcOffsetHours * 3600000).toISOString().slice(0, 10) } }];"
+      }
+    },
+    {
+      "id": "12c91075-8422-59de-bccf-c099342b6051",
+      "name": "Read today's run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT day::text AS day FROM irrigation_runs WHERE day = $1::date",
+        "options": {
+          "queryReplacement": "={{ [$json.today] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "c9710552-df20-514f-a8e4-e5cf917ea435",
+      "name": "Still to plan?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6c40174a-34da-5f76-bc51-fed4f05e4dc7",
+              "leftValue": "={{ !$json.day }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5a078930-70b2-5a48-aa7a-e6cfe77eaf63",
+      "name": "Read blocks",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT b.id, b.name, b.crop, b.area_ha::float8 AS \"areaHa\", b.field_capacity::float8 AS \"fieldCapacity\", b.wilting_point::float8 AS \"wiltingPoint\", b.root_depth_m::float8 AS \"rootDepthM\", b.depletion_fraction::float8 AS \"depletionFraction\",\n  b.sown_on::text AS \"sownOn\", b.kc_ini::float8 AS \"kcIni\", b.kc_mid::float8 AS \"kcMid\", b.kc_end::float8 AS \"kcEnd\", b.days_ini AS \"daysIni\", b.days_dev AS \"daysDev\", b.days_mid AS \"daysMid\", b.days_late AS \"daysLate\",\n  b.rate_mm_h::float8 AS \"rateMmPerHour\", b.efficiency::float8 AS \"efficiency\", b.critical, b.script, b.meter_entity AS \"meterEntity\", b.moisture_entity AS \"moistureEntity\",\n  l.day::text AS \"ledgerDay\", l.depletion_mm::float8 AS \"depletionMm\", l.meter_m3::float8 AS \"lastMeterM3\", coalesce(o.volume_m3, 0)::float8 AS \"orderedM3\"\nFROM irrigation_blocks b\nLEFT JOIN LATERAL (SELECT * FROM irrigation_ledger WHERE block_id = b.id ORDER BY day DESC LIMIT 1) l ON true\nLEFT JOIN LATERAL (SELECT sum(volume_m3) AS volume_m3 FROM irrigation_orders WHERE block_id = b.id AND day > l.day AND day < $1::date) o ON true\nWHERE b.active ORDER BY b.id",
+        "options": {
+          "queryReplacement": "={{ [$('Farm date').first().json.today] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Each block with its last balance and the order that followed it",
+      "notesInFlow": true
+    },
+    {
+      "id": "0cd7f9e3-5895-53fe-998f-93f0f08cb446",
+      "name": "Read rain gauge",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1260,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT day::text AS day, avg(rain_mm)::float8 AS \"rainMm\" FROM rain_gauge WHERE day > $1::date - 9 GROUP BY day ORDER BY day",
+        "options": {
+          "queryReplacement": "={{ [$('Farm date').first().json.today] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "A reading on the farm beats the weather model",
+      "notesInFlow": true
+    },
+    {
+      "id": "680ad428-3bec-5cd8-b09e-047e03f4420f",
+      "name": "Read water used",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1260,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(sum(delivered_m3), 0)::float8 AS \"usedM3\" FROM irrigation_ledger WHERE day >= date_trunc('month', $1::date)",
+        "options": {
+          "queryReplacement": "={{ [$('Farm date').first().json.today] }}"
+        }
+      }
+    },
+    {
+      "id": "2ecc79b1-8b4a-53b2-9f3f-8e46d636add8",
+      "name": "Read meters and sensors",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        600
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.homeAssistantUrl }}/api/states",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "If this fails, ordered water is assumed and flagged",
+      "notesInFlow": true
+    },
+    {
+      "id": "3fdd2be0-457b-543c-bdec-2920d5649e79",
+      "name": "Fetch weather",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        800
+      ],
+      "parameters": {
+        "url": "https://api.open-meteo.com/v1/forecast",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "latitude",
+              "value": "={{ $('Settings').first().json.latitude }}"
+            },
+            {
+              "name": "longitude",
+              "value": "={{ $('Settings').first().json.longitude }}"
+            },
+            {
+              "name": "daily",
+              "value": "et0_fao_evapotranspiration,precipitation_sum,precipitation_probability_max"
+            },
+            {
+              "name": "past_days",
+              "value": "7"
+            },
+            {
+              "name": "forecast_days",
+              "value": "4"
+            },
+            {
+              "name": "timezone",
+              "value": "={{ $('Settings').first().json.timezone }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "756cc8af-126c-5558-8c7c-c548776a1643",
+      "name": "Wait for all readings",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "3fd947af-893a-5159-99a7-66028b2af067",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, today } = $('Farm date').first().json, s = $('Settings').first().json;\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined);\nconst states = new Map(rows('Read meters and sensors', 'entity_id').map((e) => [e.entity_id, e.state]));\n// A missing or unavailable entity has no number.\nconst reading = (id) => { const v = states.get(id); return v === undefined || !/^-?\\d+(\\.\\d+)?$/.test(v) ? null : Number(v); };\nconst daily = $('Fetch weather').first().json.daily;\nreturn [{ json: {\n  now, today,\n  blocks: rows('Read blocks', 'id').map((b) => ({ ...b, meterM3: reading(b.meterEntity), moisturePct: reading(b.moistureEntity) })),\n  weather: daily.time.map((day, i) => ({ day, et0Mm: daily.et0_fao_evapotranspiration[i], rainMm: daily.precipitation_sum[i], rainChancePct: daily.precipitation_probability_max[i] })),\n  gauge: rows('Read rain gauge', 'day'), usedM3: $('Read water used').first().json.usedM3,\n  settings: { pumpHours: s.pumpHours, monthlyPermitM3: s.monthlyPermitM3, autoM3: s.autoM3, minRunMinutes: s.minRunMinutes, leakM3: s.leakM3 },\n} }];"
+      }
+    },
+    {
+      "id": "10510132-a167-51fc-8692-3e7ed3f2e8cb",
+      "name": "Balance and plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst clamp = (n, low, high) => Math.min(high, Math.max(low, n));\nconst DAY = 86400000;\nconst plus = (day, n) => new Date(Date.parse(day) + n * DAY).toISOString().slice(0, 10);\nconst daysBetween = (a, b) => (Date.parse(a) - Date.parse(b)) / DAY;\nconst totalWater = (b) => round((b.fieldCapacity - b.wiltingPoint) * b.rootDepthM * 1000, 6);\nconst M3_PER_MM_HA = 10; // 1 mm of water on 1 hectare\n\n// Crop coefficient from the four growth stages of FAO-56. Null before sowing and after harvest.\nfunction cropFactor(b, day) {\n  const age = daysBetween(day, b.sownOn);\n  const [dev, mid, late, end] = [b.daysIni, b.daysIni + b.daysDev, b.daysIni + b.daysDev + b.daysMid, b.daysIni + b.daysDev + b.daysMid + b.daysLate];\n  if (age < 0 || age > end) return null;\n  if (age < dev) return b.kcIni;\n  if (age < mid) return b.kcIni + ((age - dev) / b.daysDev) * (b.kcMid - b.kcIni);\n  if (age < late) return b.kcMid;\n  return b.kcMid + ((age - late) / b.daysLate) * (b.kcEnd - b.kcMid);\n}\n\n// How far the root zone may dry out before the crop suffers. Less on days with high demand.\nconst allowed = (b, demand) => clamp(b.depletionFraction + 0.04 * (5 - demand), 0.1, 0.8) * totalWater(b);\n\n// What the meter says happened since the last run, compared with what was ordered.\nfunction checkDelivery(b, leakM3) {\n  const flow = b.meterM3 === null || b.lastMeterM3 === null ? null : round(b.meterM3 - b.lastMeterM3);\n  if (flow === null || flow < 0) return { delivered: b.orderedM3, fault: `gave no usable meter reading. The ordered ${b.orderedM3} m3 are assumed`, urgent: false };\n  if (b.orderedM3 === 0) return flow > leakM3 ? { delivered: flow, fault: `used ${flow} m3 without an order. A valve may be stuck open or a pipe broken`, urgent: true } : { delivered: flow };\n  if (flow > b.orderedM3 * 1.25) return { delivered: flow, fault: `used ${flow} m3 although ${b.orderedM3} m3 were ordered. The valve may not close`, urgent: true };\n  if (flow < b.orderedM3 * 0.8) return { delivered: flow, fault: `got ${flow} m3 of the ${b.orderedM3} m3 ordered. Check the pump, filter and valve`, urgent: false };\n  return { delivered: flow };\n}\n\nmodule.exports = function run({ today, blocks, weather, gauge, usedM3, settings }) {\n  const yesterday = plus(today, -1);\n  const sky = new Map(weather.map((w) => [w.day, { ...w, rainMm: gauge.find((g) => g.day === w.day)?.rainMm ?? w.rainMm }]));\n  const known = (day) => { const w = sky.get(day); return Boolean(w) && w.et0Mm !== null && w.rainMm !== null; };\n  const missing = new Set(), faults = [], ledger = [], soilChecks = [], needs = [], lines = [];\n  let used = usedM3;\n\n  const plans = blocks.map((b) => {\n    const kc = cropFactor(b, today);\n    const gap = b.ledgerDay === null ? null : daysBetween(yesterday, b.ledgerDay);\n    return { b, kc, stale: gap === null || gap > 7, gap };\n  });\n  for (const { b, kc, stale, gap } of plans) if (kc !== null && !stale) for (let i = 0; i <= gap; i += 1) if (!known(plus(today, -i))) missing.add(plus(today, -i));\n  if (missing.size) {\n    return { problem: `No irrigation plan for ${today}. Weather is missing for ${[...missing].sort().join(', ')}.`, mode: 'none', orders: [], faults, ledger, soilCheckText: '', question: '', report: '', blocks: [] };\n  }\n\n  const { et0Mm: et0Today, rainMm: rainToday, rainChancePct: chance } = { et0Mm: 0, rainMm: 0, ...sky.get(today), rainChancePct: sky.get(today)?.rainChancePct ?? 0 };\n  const wetAhead = [0, 1, 2, 3].some((i) => (sky.get(plus(today, i))?.rainChancePct ?? 0) >= 50);\n  const table = plans.map(({ b, kc, stale, gap }) => {\n    const row = (status, more = {}) => ({ id: b.id, status, depletionMm: null, limitMm: null, ...more });\n    const say = (text) => lines.push(`- ${b.name} (${b.crop}): ${text}`);\n    if (kc === null) { say('no crop in the ground.'); return row('idle'); }\n    if (stale) {\n      soilChecks.push(`${b.name}: ${gap === null ? 'no soil balance yet' : `the last soil balance is ${gap} days old`}`);\n      say('needs a soil check first.');\n      return row('measure');\n    }\n\n    const water = gap > 0 ? checkDelivery(b, settings.leakM3) : { delivered: 0 };\n    if (yesterday.slice(0, 7) === today.slice(0, 7)) used += water.delivered; // the permit counts per month\n    if (water.fault) faults.push({ blockId: b.id, urgent: water.urgent, title: `Irrigation fault in ${b.name}`, text: `${b.name} ${water.fault}.` });\n\n    const total = totalWater(b);\n    let dry = b.depletionMm;\n    for (let i = gap; i >= 1; i -= 1) {\n      const w = sky.get(plus(today, -i));\n      const demand = (cropFactor(b, w.day) ?? b.kcIni) * w.et0Mm;\n      const limit = allowed(b, demand);\n      const stress = dry > limit ? (total - dry) / (total - limit) : 1;\n      const rain = w.rainMm < 0.2 * w.et0Mm ? 0 : w.rainMm; // a light shower evaporates\n      const irrigation = i === gap ? (water.delivered / (b.areaHa * M3_PER_MM_HA)) * b.efficiency : 0;\n      dry = clamp(dry + stress * demand - rain - irrigation, 0, total);\n    }\n    dry = round(dry);\n    if (gap > 0) ledger.push({ blockId: b.id, day: yesterday, depletionMm: dry, deliveredM3: water.delivered, meterM3: b.meterM3 ?? b.lastMeterM3 });\n\n    const demand = kc * et0Today, limit = round(allowed(b, demand)), sums = { depletionMm: dry, limitMm: limit };\n    const facts = `${dry} mm below full, limit ${limit} mm`;\n    const sensed = b.moisturePct === null ? null : round(clamp((b.fieldCapacity - b.moisturePct / 100) * b.rootDepthM * 1000, 0, total));\n    if (sensed !== null && Math.abs(sensed - dry) > total * 0.25) {\n      soilChecks.push(`${b.name}: the balance says ${dry} mm below full, the sensor says ${sensed} mm`);\n      say(`${facts}. The soil sensor disagrees, so it is not watered.`);\n      return row('measure', sums);\n    }\n    if (water.urgent) { say(`${facts}. On hold until the valve is checked.`); return row('hold', sums); }\n    if (dry + demand <= limit) { say(`${facts}. Enough water.`); return row('ok', sums); }\n    const rain = chance >= 70 && rainToday >= 0.2 * et0Today ? rainToday * 0.5 : 0; // half, because forecasts overshoot\n    if (rain > 0 && dry + demand - rain <= limit && dry <= limit * 1.1) { say(`${facts}. Rain is likely today, so it waits a day.`); return row('wait', sums); }\n    const net = dry - (wetAhead ? total * 0.1 : 0); // room for rain\n    if (net <= 0) { say(`${facts}. Too little room for water.`); return row('ok', sums); }\n    const perHour = b.rateMmPerHour * b.areaHa * M3_PER_MM_HA;\n    const minutes = Math.ceil(round((net / b.efficiency / b.rateMmPerHour) * 60, 6));\n    needs.push({ b, minutes, perHour, facts, urgency: dry / limit });\n    return row('water', sums);\n  });\n\n  // One pump, one permit. Blocks in a sensitive stage come first, then the driest.\n  needs.sort((x, y) => Number(y.b.critical) - Number(x.b.critical) || y.urgency - x.urgency || (x.b.id < y.b.id ? -1 : 1));\n  const orders = [], shortages = [];\n  let pump = settings.pumpHours * 60, permit = settings.monthlyPermitM3 - used, startAfter = 0;\n  for (const { b, minutes, perHour, facts } of needs) {\n    const possible = Math.min(minutes, pump, Math.max(0, Math.floor((permit / perHour) * 60)));\n    const given = possible === minutes || possible >= settings.minRunMinutes ? possible : 0;\n    const volumeM3 = round((given / 60) * perHour);\n    if (given < minutes) {\n      table.find((r) => r.id === b.id).status = given ? 'partial' : 'postponed';\n      shortages.push(`${b.name} gets ${given} of ${minutes} minutes, because the ${pump <= (permit / perHour) * 60 ? 'pump has no time left' : 'monthly permit is nearly used'}`);\n    }\n    lines.push(`- ${b.name} (${b.crop}): ${facts}. ${given ? `Water for ${given} minutes, ${volumeM3} m3.` : 'Postponed.'}`);\n    if (!given) continue;\n    orders.push({ blockId: b.id, day: today, name: b.name, script: b.script, meterEntity: b.meterEntity, meterM3: b.meterM3, minutes: given, startAfter, volumeM3, expectedM3: round(perHour / 4) });\n    pump -= given; permit -= volumeM3; startAfter += given;\n  }\n  const volume = round(orders.reduce((s, o) => s + o.volumeM3, 0));\n  const mode = !orders.length ? 'none' : shortages.length || volume > settings.autoM3 ? 'ask' : 'auto';\n  const report = [`Irrigation ${today}. Water demand ${et0Today ?? 0} mm, rain chance ${chance}%.`, ...lines, `Permit: ${round(used)} of ${settings.monthlyPermitM3} m3 used this month before today.`, ...shortages.map((t) => `Short: ${t}.`)].join('\\n');\n  return { problem: '', mode, orders, faults, ledger, blocks: table, report,\n    soilCheckText: soilChecks.length ? `:test_tube: Please measure soil moisture and enter it in the ledger.\\n${soilChecks.map((t) => `- ${t}`).join('\\n')}` : '',\n    question: mode === 'ask' ? `${report}\\n\\nStart ${orders.length} block(s) with ${volume} m3 in total?` : '' };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "8ba760d9-6321-598a-ac82-07dd939bbef6",
+      "name": "Weather complete?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dc387990-8403-5db2-9c53-293a6a109afc",
+              "leftValue": "={{ $json.problem === '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4858e55c-566f-502c-a66a-9447f2d85305",
+      "name": "Report missing weather",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: {{ $json.problem }}"
+      }
+    },
+    {
+      "id": "380ff073-9232-5bf6-be83-e5466e3ba223",
+      "name": "One item per fault",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "faults",
+        "options": {}
+      }
+    },
+    {
+      "id": "a35ae444-a9bc-523b-ad2d-3261fb263a4c",
+      "name": "Open repair ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.title }}",
+        "additionalFields": {
+          "description": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "60c33c53-2040-5835-966f-1739e62a29fc",
+      "name": "Can water be running?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3060,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e4ac6559-a44c-58cd-b9a0-89c6a814e52d",
+              "leftValue": "={{ $json.urgent }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1a57c89a-364f-5d2c-850a-63f7c4eef5db",
+      "name": "Text technician now",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        3300,
+        200
+      ],
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "={{ $('Settings').first().json.smsFrom }}",
+        "to": "={{ $('Settings').first().json.technicianPhone }}",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "1acc3ee1-19b5-5332-bd74-eb0cef3d2eca",
+      "name": "Soil checks needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2820,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "810dd26b-150d-53b8-8b1a-53afbde0c7c1",
+              "leftValue": "={{ $json.soilCheckText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ac74c7b7-bdaa-5fab-bb2a-ab1ca6064a74",
+      "name": "Ask for soil checks",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3060,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.soilCheckText }}"
+      }
+    },
+    {
+      "id": "a891e96c-918b-5cb6-9185-23bce55e2746",
+      "name": "How to start",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['none', 'auto', 'ask'].indexOf($json.mode) }}"
+      }
+    },
+    {
+      "id": "187961e7-535c-53ec-a4cb-c9a5be6bf10e",
+      "name": "Ask the grower",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.question }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 3,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "1baa5c2a-ab49-590f-b595-8776cfde2f8e",
+      "name": "Plan accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "408fc5e8-e88d-5ecb-8264-5d688ac9604b",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4161c554-ae9a-52bc-91cd-d6c882692cb1",
+      "name": "Save orders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO irrigation_orders (block_id, day, minutes, volume_m3)\nSELECT \"blockId\", day, minutes, \"volumeM3\" FROM jsonb_to_recordset($1::jsonb) AS r(\"blockId\" text, day date, minutes int, \"volumeM3\" numeric)\nON CONFLICT (block_id, day) DO NOTHING RETURNING block_id AS \"blockId\"",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Balance and plan').first().json.orders)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Only a new order comes back, so nothing is started twice",
+      "notesInFlow": true
+    },
+    {
+      "id": "9cafd093-5b41-586f-b7d7-2a678583b61c",
+      "name": "New orders?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1d9184ab-b97c-5ab6-afad-5e56649144e2",
+              "leftValue": "={{ Boolean($json.blockId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "30262c64-34f3-5f5e-9fb6-c92d9e5b40cd",
+      "name": "New orders only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const saved = $input.all().map((i) => i.json.blockId);\nreturn $('Balance and plan').first().json.orders.filter((o) => saved.includes(o.blockId)).map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "b41e97bb-0d57-592b-8ffc-194e0cfc035b",
+      "name": "Start valves",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.homeAssistantUrl }}/api/services/script/turn_on",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ entity_id: $json.script, variables: { minutes: $json.minutes, start_after: $json.startAfter } }) }}",
+        "options": {}
+      },
+      "alwaysOutputData": true,
+      "notes": "The script on the farm closes the valve by itself",
+      "notesInFlow": true
+    },
+    {
+      "id": "b3027761-d031-563b-8135-092891efb236",
+      "name": "First order only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: $('New orders only').first().json }];"
+      }
+    },
+    {
+      "id": "ab55e270-1abd-5314-a185-54c2338b7b89",
+      "name": "Wait 15 minutes",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 15,
+        "unit": "minutes"
+      },
+      "webhookId": "33ae1ba3-10ff-5e2f-8078-cdcc1d57e5b3"
+    },
+    {
+      "id": "a24efe8c-74f5-578c-9bd9-0a04cd23d24a",
+      "name": "Read first meter",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.homeAssistantUrl }}/api/states/{{ $('First order only').first().json.meterEntity }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "54426533-d2ad-50fb-a652-f94403527e68",
+      "name": "Check the flow",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const o = $('First order only').first().json, state = $input.first().json.state;\nconst read = state !== undefined && /^-?\\d+(\\.\\d+)?$/.test(state) && o.meterM3 !== null;\nconst flowed = read ? Math.round((Number(state) - o.meterM3 + Number.EPSILON) * 10) / 10 : null;\nconst flowing = read && flowed >= o.expectedM3 / 2;\nconst line = flowing ? `Water is flowing in ${o.name}: ${flowed} m3 in the first 15 minutes.`\n  : read ? `${o.name} was started, but only ${flowed} m3 passed in 15 minutes instead of about ${o.expectedM3} m3. Check the pump, filter and valve.`\n    : `${o.name} was started, but its water meter cannot be read. Check on site that water is flowing.`;\nreturn [{ json: { flowing, line } }];"
+      }
+    },
+    {
+      "id": "b4be4e26-5a94-588f-a1aa-591b6be4d6f1",
+      "name": "Water flowing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7b63c0f9-0c47-537d-854a-c197a05c3ab1",
+              "leftValue": "={{ $json.flowing }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8ba99402-4b5e-5099-ac61-d000bcf3dac5",
+      "name": "Text about no flow",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "={{ $('Settings').first().json.smsFrom }}",
+        "to": "={{ $('Settings').first().json.technicianPhone }}",
+        "message": "={{ $json.line }}"
+      }
+    },
+    {
+      "id": "914e7626-cf79-5a2a-811e-4ce9cb6a8847",
+      "name": "Write report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6840,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const out = $('Balance and plan').first().json;\nconst answer = out.mode === 'none' ? 'nothing to water' : out.mode === 'auto' ? 'started without asking' : $('Ask the grower').first().json.data?.approved === true ? 'approved' : 'not approved';\nconst line = answer === 'nothing to water' ? 'Nothing is watered today.' : answer === 'not approved' ? 'Nobody approved the plan, so nothing was started.'\n  : !$('Save orders').first().json.blockId ? 'These orders were already sent by an earlier run today, so nothing was started again.' : $('Check the flow').first().json.line;\nreturn [{ json: { answer, text: `${out.report}\\n${line}` } }];"
+      }
+    },
+    {
+      "id": "44aa56ff-0212-5945-82b8-7fe4e461a194",
+      "name": "Post daily report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7080,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "06a5a0a2-37ba-52fa-95c6-9758e8156588",
+      "name": "Save soil balance",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        7320,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO irrigation_ledger (block_id, day, depletion_mm, delivered_m3, meter_m3)\nSELECT \"blockId\", day, \"depletionMm\", \"deliveredM3\", \"meterM3\" FROM jsonb_to_recordset($1::jsonb) AS r(\"blockId\" text, day date, \"depletionMm\" numeric, \"deliveredM3\" numeric, \"meterM3\" numeric)\nON CONFLICT (block_id, day) DO NOTHING RETURNING block_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Balance and plan').first().json.ledger)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Saved near the end, so a run that fails is repeated with the same figures",
+      "notesInFlow": true
+    },
+    {
+      "id": "032e69d0-6a4e-5a5a-969f-be972964e705",
+      "name": "Close the day",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        7560,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO irrigation_runs (day, answer, report) VALUES ($1::date, $2, $3) ON CONFLICT (day) DO NOTHING RETURNING day",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.today, $('Write report').first().json.answer, $('Write report').first().json.text] }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Farm date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Farm date": {
+      "main": [
+        [
+          {
+            "node": "Read today's run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read today's run": {
+      "main": [
+        [
+          {
+            "node": "Still to plan?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still to plan?": {
+      "main": [
+        [
+          {
+            "node": "Read blocks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read rain gauge",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read water used",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read meters and sensors",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read blocks": {
+      "main": [
+        [
+          {
+            "node": "Wait for all readings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read rain gauge": {
+      "main": [
+        [
+          {
+            "node": "Wait for all readings",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read water used": {
+      "main": [
+        [
+          {
+            "node": "Wait for all readings",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read meters and sensors": {
+      "main": [
+        [
+          {
+            "node": "Wait for all readings",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Fetch weather": {
+      "main": [
+        [
+          {
+            "node": "Wait for all readings",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for all readings": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Balance and plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Balance and plan": {
+      "main": [
+        [
+          {
+            "node": "Weather complete?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weather complete?": {
+      "main": [
+        [
+          {
+            "node": "One item per fault",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Soil checks needed?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "How to start",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report missing weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per fault": {
+      "main": [
+        [
+          {
+            "node": "Open repair ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Can water be running?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can water be running?": {
+      "main": [
+        [
+          {
+            "node": "Text technician now",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Soil checks needed?": {
+      "main": [
+        [
+          {
+            "node": "Ask for soil checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "How to start": {
+      "main": [
+        [
+          {
+            "node": "Write report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save orders",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask the grower",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the grower": {
+      "main": [
+        [
+          {
+            "node": "Plan accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan accepted?": {
+      "main": [
+        [
+          {
+            "node": "Save orders",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save orders": {
+      "main": [
+        [
+          {
+            "node": "New orders?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New orders?": {
+      "main": [
+        [
+          {
+            "node": "New orders only",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New orders only": {
+      "main": [
+        [
+          {
+            "node": "Start valves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start valves": {
+      "main": [
+        [
+          {
+            "node": "First order only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First order only": {
+      "main": [
+        [
+          {
+            "node": "Wait 15 minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Read first meter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read first meter": {
+      "main": [
+        [
+          {
+            "node": "Check the flow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the flow": {
+      "main": [
+        [
+          {
+            "node": "Water flowing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Water flowing?": {
+      "main": [
+        [
+          {
+            "node": "Write report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Text about no flow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text about no flow": {
+      "main": [
+        [
+          {
+            "node": "Write report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write report": {
+      "main": [
+        [
+          {
+            "node": "Post daily report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post daily report": {
+      "main": [
+        [
+          {
+            "node": "Save soil balance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save soil balance": {
+      "main": [
+        [
+          {
+            "node": "Close the day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every morning": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read today's run": [],
+    "Read blocks": [
+      {
+        "json": {
+          "id": "east",
+          "name": "East",
+          "crop": "onion",
+          "areaHa": 0.8,
+          "fieldCapacity": 0.28,
+          "wiltingPoint": 0.14,
+          "rootDepthM": 0.3,
+          "depletionFraction": 0.3,
+          "sownOn": "2026-08-20",
+          "kcIni": 0.7,
+          "kcMid": 1.05,
+          "kcEnd": 0.75,
+          "daysIni": 15,
+          "daysDev": 25,
+          "daysMid": 70,
+          "daysLate": 40,
+          "rateMmPerHour": 8,
+          "efficiency": 0.8,
+          "critical": false,
+          "script": "script.irrigate_east",
+          "meterEntity": "sensor.east_water_total",
+          "moistureEntity": "sensor.east_soil_moisture",
+          "ledgerDay": "2026-10-05",
+          "depletionMm": 6,
+          "lastMeterM3": 220,
+          "orderedM3": 0
+        }
+      },
+      {
+        "json": {
+          "id": "north",
+          "name": "North",
+          "crop": "tomato",
+          "areaHa": 2,
+          "fieldCapacity": 0.3,
+          "wiltingPoint": 0.15,
+          "rootDepthM": 0.6,
+          "depletionFraction": 0.4,
+          "sownOn": "2026-07-27",
+          "kcIni": 0.6,
+          "kcMid": 1.15,
+          "kcEnd": 0.8,
+          "daysIni": 30,
+          "daysDev": 40,
+          "daysMid": 45,
+          "daysLate": 30,
+          "rateMmPerHour": 6,
+          "efficiency": 0.85,
+          "critical": true,
+          "script": "script.irrigate_north",
+          "meterEntity": "sensor.north_water_total",
+          "moistureEntity": "sensor.north_soil_moisture",
+          "ledgerDay": "2026-10-18",
+          "depletionMm": 30,
+          "lastMeterM3": 1000,
+          "orderedM3": 0
+        }
+      },
+      {
+        "json": {
+          "id": "south",
+          "name": "South",
+          "crop": "beans",
+          "areaHa": 1,
+          "fieldCapacity": 0.28,
+          "wiltingPoint": 0.14,
+          "rootDepthM": 0.5,
+          "depletionFraction": 0.45,
+          "sownOn": "2026-09-10",
+          "kcIni": 0.4,
+          "kcMid": 1.15,
+          "kcEnd": 0.35,
+          "daysIni": 20,
+          "daysDev": 30,
+          "daysMid": 40,
+          "daysLate": 20,
+          "rateMmPerHour": 8,
+          "efficiency": 0.8,
+          "critical": false,
+          "script": "script.irrigate_south",
+          "meterEntity": "sensor.south_water_total",
+          "moistureEntity": null,
+          "ledgerDay": "2026-10-18",
+          "depletionMm": 20,
+          "lastMeterM3": 500,
+          "orderedM3": 100
+        }
+      }
+    ],
+    "Read rain gauge": [
+      {
+        "json": {
+          "day": "2026-10-15",
+          "rainMm": 2
+        }
+      },
+      {
+        "json": {
+          "day": "2026-10-19",
+          "rainMm": 0.6
+        }
+      }
+    ],
+    "Read water used": [
+      {
+        "json": {
+          "usedM3": 2100
+        }
+      }
+    ],
+    "Read meters and sensors": [
+      {
+        "json": {
+          "entity_id": "sun.sun",
+          "state": "below_horizon",
+          "attributes": {
+            "unit_of_measurement": ""
+          },
+          "last_changed": "2026-10-20T01:55:00+00:00",
+          "last_updated": "2026-10-20T01:55:00+00:00"
+        }
+      },
+      {
+        "json": {
+          "entity_id": "sensor.east_water_total",
+          "state": "220.0",
+          "attributes": {
+            "unit_of_measurement": "m³"
+          },
+          "last_changed": "2026-10-20T01:55:00+00:00",
+          "last_updated": "2026-10-20T01:55:00+00:00"
+        }
+      },
+      {
+        "json": {
+          "entity_id": "sensor.north_water_total",
+          "state": "1000.4",
+          "attributes": {
+            "unit_of_measurement": "m³"
+          },
+          "last_changed": "2026-10-20T01:55:00+00:00",
+          "last_updated": "2026-10-20T01:55:00+00:00"
+        }
+      },
+      {
+        "json": {
+          "entity_id": "sensor.north_soil_moisture",
+          "state": "24",
+          "attributes": {
+            "unit_of_measurement": "%"
+          },
+          "last_changed": "2026-10-20T01:55:00+00:00",
+          "last_updated": "2026-10-20T01:55:00+00:00"
+        }
+      },
+      {
+        "json": {
+          "entity_id": "sensor.east_soil_moisture",
+          "state": "unavailable",
+          "attributes": {
+            "unit_of_measurement": "%"
+          },
+          "last_changed": "2026-10-20T01:55:00+00:00",
+          "last_updated": "2026-10-20T01:55:00+00:00"
+        }
+      },
+      {
+        "json": {
+          "entity_id": "sensor.south_water_total",
+          "state": "560",
+          "attributes": {
+            "unit_of_measurement": "m³"
+          },
+          "last_changed": "2026-10-20T01:55:00+00:00",
+          "last_updated": "2026-10-20T01:55:00+00:00"
+        }
+      }
+    ],
+    "Fetch weather": [
+      {
+        "json": {
+          "latitude": -0.808,
+          "longitude": 36.339,
+          "utc_offset_seconds": 10800,
+          "timezone": "Africa/Nairobi",
+          "daily_units": {
+            "et0_fao_evapotranspiration": "mm",
+            "precipitation_sum": "mm",
+            "precipitation_probability_max": "%"
+          },
+          "daily": {
+            "time": [
+              "2026-10-13",
+              "2026-10-14",
+              "2026-10-15",
+              "2026-10-16",
+              "2026-10-17",
+              "2026-10-18",
+              "2026-10-19",
+              "2026-10-20",
+              "2026-10-21",
+              "2026-10-22",
+              "2026-10-23"
+            ],
+            "et0_fao_evapotranspiration": [
+              4.8,
+              5.1,
+              4.9,
+              5.2,
+              5,
+              4.7,
+              5,
+              6,
+              5.5,
+              5.2,
+              5
+            ],
+            "precipitation_sum": [
+              0,
+              0,
+              1.2,
+              0,
+              0,
+              0,
+              0.4,
+              0,
+              0.2,
+              3.1,
+              1
+            ],
+            "precipitation_probability_max": [
+              5,
+              8,
+              40,
+              10,
+              5,
+              5,
+              20,
+              10,
+              20,
+              60,
+              30
+            ]
+          }
+        }
+      }
+    ],
+    "Report missing weather": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open repair ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Text technician now": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask for soil checks": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask the grower": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Save orders": [
+      {
+        "json": {
+          "blockId": "north"
+        }
+      }
+    ],
+    "Start valves": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Wait 15 minutes": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read first meter": [
+      {
+        "json": {
+          "entity_id": "sensor.north_water_total",
+          "state": "1042",
+          "attributes": {
+            "unit_of_measurement": "m³"
+          },
+          "last_changed": "2026-10-20T01:55:00+00:00",
+          "last_updated": "2026-10-20T01:55:00+00:00"
+        }
+      }
+    ],
+    "Text about no flow": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post daily report": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save soil balance": [
+      {
+        "json": {
+          "block_id": "north"
+        }
+      },
+      {
+        "json": {
+          "block_id": "south"
+        }
+      }
+    ],
+    "Close the day": [
+      {
+        "json": {
+          "day": "2026-10-20"
+        }
+      }
+    ]
+  },
+  "tags": []
+}

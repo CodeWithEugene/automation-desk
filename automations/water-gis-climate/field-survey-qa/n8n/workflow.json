@@ -1,0 +1,2053 @@
+{
+  "name": "Field survey quality checks",
+  "nodes": [
+    {
+      "id": "8542a288-d1ab-5397-a5f7-755c15213269",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Field survey quality checks\nChecks every new KoboToolbox interview each evening for duplicates, wrong places, impossible answers and copied forms, puts the bad ones on hold, asks the enumerators, and proposes the clean ones for approval.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. In KoboToolbox create an account with permission to view and validate submissions. Store its API token as a header credential: name Authorization, value Token followed by the token.\n2. Copy the asset UID from the project URL. If you use the EU server or your own, change koboUrl.\n3. The form needs start and end, an enumerator code, a household ID, a cluster and a GPS question outside a group. If fields are in a group, write the full name such as home/household_id in Settings.\n4. Choose about ten questions whose answers differ between households for the copy check, and set possible ranges for your number questions.\n5. Create a Google Sheet with the tabs Clusters: id, name, latitude, longitude, radiusM, target. Enumerators: code, name, email. Checks: submissionId, uuid, enumerator, household, status, reasons, loggedAt. Backchecks: submissionId, uuid, enumerator, household, cluster, drawnAt, result. Runs: runAt, submissions, checked, onHold, queries, backchecks, readyToApprove.\n6. Run it on the pilot data first and look at every flag. Change the limits before the main survey starts.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 600
+      }
+    },
+    {
+      "id": "cc600939-fc15-5fd3-9793-222c571aab5a",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Collect",
+        "width": 1180,
+        "height": 890,
+        "color": 2
+      }
+    },
+    {
+      "id": "862eb7eb-50b5-50d8-a9de-228707d382bc",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Check",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "ed659f5e-6a89-53ec-b945-253f29f00446",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Record and ask",
+        "width": 460,
+        "height": 690,
+        "color": 4
+      }
+    },
+    {
+      "id": "1ba39556-8faa-5342-8788-8e223a9c8747",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Inform the team",
+        "width": 460,
+        "height": 690,
+        "color": 5
+      }
+    },
+    {
+      "id": "5e5e9f9a-79a3-5ef3-86f9-b67454bdd41d",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Approve",
+        "width": 1180,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "96a0f760-5d81-59f7-8a30-4fc0e81ce56c",
+      "name": "Every evening",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 19,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "notes": "Early enough to go back to a village the next day",
+      "notesInFlow": true
+    },
+    {
+      "id": "714b4537-6d96-5963-a7eb-bc3849be89ac",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"koboUrl\": \"https://kf.kobotoolbox.org\",\n  \"assetUid\": \"YOUR_ASSET_UID\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"teamChannel\": \"#field-team\",\n  \"surveyManager\": \"survey-manager@example.com\",\n  \"fields\": {\n    \"enumerator\": \"enumerator\",\n    \"household\": \"household_id\",\n    \"cluster\": \"cluster\",\n    \"gps\": \"location\",\n    \"answers\": [\n      \"members\",\n      \"water_source\",\n      \"water_minutes\",\n      \"litres_day\",\n      \"treats_water\",\n      \"toilet\",\n      \"shared_toilet\",\n      \"handwashing\",\n      \"floor\",\n      \"income\"\n    ]\n  },\n  \"rules\": {\n    \"maxAccuracyM\": 25,\n    \"sameSpotM\": 15,\n    \"sameSpotOthers\": 2,\n    \"maxSameAnswers\": 0.9,\n    \"minMinutes\": 10,\n    \"shortShare\": 0.5,\n    \"dayStart\": 6,\n    \"dayEnd\": 20,\n    \"maxZ\": 3.5,\n    \"minValues\": 20,\n    \"backcheckShare\": 0.1,\n    \"answerDays\": 3,\n    \"patternMin\": 5,\n    \"patternShare\": 0.4,\n    \"numbers\": [\n      {\n        \"field\": \"members\",\n        \"min\": 1,\n        \"max\": 30\n      },\n      {\n        \"field\": \"water_minutes\",\n        \"min\": 0,\n        \"max\": 480\n      },\n      {\n        \"field\": \"litres_day\",\n        \"min\": 1,\n        \"max\": 2000\n      }\n    ]\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "7ea2911c-6956-52bb-ba36-3c87b863d351",
+      "name": "Fetch submissions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.koboUrl }}/api/v2/assets/{{ $json.assetUid }}/data/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "limit",
+              "value": "1000"
+            },
+            {
+              "name": "sort",
+              "value": "{\"_id\":-1}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "The latest 1000. Approved ones show what is normal",
+      "notesInFlow": true
+    },
+    {
+      "id": "186b8ca4-ea50-5462-98ea-b0595cc5590a",
+      "name": "Read clusters",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clusters"
+        }
+      }
+    },
+    {
+      "id": "3d947186-87a3-5137-bbcb-33585a43b47f",
+      "name": "Read enumerators",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Enumerators"
+        }
+      }
+    },
+    {
+      "id": "05a71986-7ff5-5a0d-8f8e-eec3451eaa08",
+      "name": "Read check log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "What earlier runs decided",
+      "notesInFlow": true
+    },
+    {
+      "id": "06dfe54d-007a-540b-956b-0bc225c6d2d3",
+      "name": "Read back-check results",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Backchecks"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Supervisors write ok or mismatch",
+      "notesInFlow": true
+    },
+    {
+      "id": "18169dc6-0beb-5632-9926-791acb5c3a5b",
+      "name": "Wait for the sheets",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "6bff1bbb-1bf2-5f9b-9f87-a5d2f6e85af0",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { fields, rules } = $('Settings').first().json;\nconst page = $('Fetch submissions').first().json;\nconst all = (name, key) => $(name).all().map((i) => i.json).filter((r) => r[key] !== undefined && r[key] !== '');\nconst text = (v) => String(v ?? '').trim();\nconst number = (v) => (text(v) === '' || Number.isNaN(Number(v)) ? null : Number(v));\n// KoboToolbox stores a point as \"latitude longitude altitude accuracy\".\nconst point = (v) => {\n  const p = text(v).split(' ').map(Number);\n  return p.length === 4 && p.every(Number.isFinite) ? { lat: p[0], lon: p[1], accuracy: p[3] } : null;\n};\nconst submissions = page.results.map((s) => ({\n  id: s._id, uuid: s._uuid, enumerator: text(s[fields.enumerator]), household: text(s[fields.household]).toUpperCase(), cluster: text(s[fields.cluster]),\n  start: s.start ?? null, end: s.end ?? null, gps: point(s[fields.gps]), numbers: Object.fromEntries(rules.numbers.map((n) => [n.field, number(s[n.field])])),\n  answers: fields.answers.map((f) => text(s[f])), status: (s._validation_status?.uid ?? '').replace('validation_status_', ''),\n})).sort((a, b) => a.id - b.id);\nreturn [{ json: {\n  now: new Date().toISOString(), submissions,\n  clusters: all('Read clusters', 'id').map((c) => ({ id: text(c.id), lat: c.latitude, lon: c.longitude, radiusM: c.radiusM, target: c.target })),\n  enumerators: all('Read enumerators', 'code').map((e) => ({ code: text(e.code), name: e.name, email: e.email })),\n  log: all('Read check log', 'submissionId').map((l) => ({ submissionId: Number(l.submissionId), uuid: l.uuid, enumerator: text(l.enumerator), status: l.status, loggedAt: l.loggedAt })),\n  backchecks: all('Read back-check results', 'submissionId').map((b) => ({ submissionId: Number(b.submissionId), uuid: b.uuid, result: text(b.result).toLowerCase() })),\n  more: Boolean(page.next), settings: rules,\n} }];"
+      },
+      "notes": "Turns form fields into one fixed shape",
+      "notesInFlow": true
+    },
+    {
+      "id": "3def4c01-2f6b-571f-810c-5dfa8dc91c1f",
+      "name": "Check interviews",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 0) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst minutes = (s) => (s.start && s.end ? (Date.parse(s.end) - Date.parse(s.start)) / 60000 : null);\n\nfunction median(list) {\n  const s = [...list].sort((a, b) => a - b);\n  const m = Math.floor(s.length / 2);\n  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;\n}\n\nfunction metres(a, b) {\n  const rad = Math.PI / 180;\n  const h = Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lon - a.lon) * rad) / 2) ** 2;\n  return 12742000 * Math.asin(Math.sqrt(h));\n}\n\n// FNV-1a. Gives every submission a fixed lot number, so the back-check sample cannot be influenced and a rerun draws the same one.\nfunction lot(text) {\n  let h = 2166136261;\n  for (const byte of new TextEncoder().encode(text)) h = Math.imul(h ^ byte, 16777619) >>> 0;\n  return h;\n}\n\n// What is normal in this survey: median duration, and median and spread of each number.\nfunction norms(all, settings) {\n  const spread = (values) => {\n    if (values.length < settings.minValues) return null;\n    const mid = median(values);\n    return { mid, mad: median(values.map((v) => Math.abs(v - mid))) };\n  };\n  return { duration: spread(all.map(minutes).filter((m) => m !== null && m > 0)), numbers: Object.fromEntries(settings.numbers.map((n) => [n.field, spread(all.map((s) => s.numbers[n.field]).filter((v) => v !== null))])) };\n}\n\n// Serious findings put a submission on hold. Two minor ones do the same, and one asks the enumerator.\nfunction inspect(s, all, clusters, normal, cfg) {\n  const found = [];\n  const add = (serious, text) => found.push({ serious, text });\n  const others = all.filter((o) => o.id !== s.id && o.status !== 'not_approved');\n  const mine = others.filter((o) => o.enumerator === s.enumerator);\n\n  const twins = others.filter((o) => o.household === s.household).map((o) => o.id);\n  if (!s.household) add(true, 'the household ID is empty');\n  else if (twins.length) add(true, `household ${s.household} was also submitted as ${twins.join(', ')}`);\n  const copy = mine.find((o) => o.household !== s.household && s.answers.length > 0 && s.answers.filter((a, i) => a === o.answers[i]).length / s.answers.length >= cfg.maxSameAnswers);\n  if (copy) add(true, `${s.answers.filter((a, i) => a === copy.answers[i]).length} of ${s.answers.length} answers are the same as in ${copy.id}`);\n\n  const cluster = clusters.find((c) => c.id === s.cluster);\n  if (!cluster) add(true, `cluster ${s.cluster || '(empty)'} is not in the plan`);\n  if (!s.gps) add(false, 'there is no GPS point');\n  else if (s.gps.lat === 0 && s.gps.lon === 0) add(true, 'the GPS point is 0, 0');\n  else {\n    if (s.gps.accuracy > cfg.maxAccuracyM) add(false, `GPS accuracy is ${round(s.gps.accuracy)} m (limit ${cfg.maxAccuracyM} m)`);\n    // The point may be off by its own accuracy, so only a clear miss counts.\n    const away = cluster ? metres(cluster, s.gps) - s.gps.accuracy : 0;\n    if (cluster && away > cluster.radiusM) add(true, `the GPS point is ${round(away / 1000, 1)} km or more from the centre of cluster ${cluster.id} (radius ${round(cluster.radiusM / 1000, 1)} km)`);\n    const here = mine.filter((o) => o.gps && o.household !== s.household && metres(o.gps, s.gps) <= cfg.sameSpotM).length;\n    if (here >= cfg.sameSpotOthers) add(false, `${here} other households were interviewed within ${cfg.sameSpotM} m of this point`);\n  }\n\n  const took = minutes(s);\n  const shortest = normal.duration ? Math.max(cfg.minMinutes, normal.duration.mid * cfg.shortShare) : cfg.minMinutes;\n  if (took === null || took <= 0) add(false, 'start and end time do not make sense');\n  else {\n    if (took < shortest) add(false, `it took ${round(took)} minutes (expected at least ${round(shortest)})`);\n    const hour = Number(s.start.slice(11, 13));\n    if (hour < cfg.dayStart || hour >= cfg.dayEnd) add(false, `it started at ${s.start.slice(11, 16)}`);\n    const clash = mine.find((o) => minutes(o) !== null && Date.parse(o.start) < Date.parse(s.end) && Date.parse(s.start) < Date.parse(o.end));\n    if (clash) add(false, `it overlaps in time with ${clash.id}`);\n  }\n\n  for (const n of cfg.numbers) {\n    const v = s.numbers[n.field];\n    const usual = normal.numbers[n.field];\n    if (v === null) add(false, `${n.field} is empty`);\n    else if (v < n.min || v > n.max) add(false, `${n.field} is ${v} (possible: ${n.min} to ${n.max})`);\n    else if (usual && usual.mad > 0 && Math.abs((0.6745 * (v - usual.mid)) / usual.mad) > cfg.maxZ) add(false, `${n.field} is ${v}, while ${usual.mid} is usual`);\n  }\n  return found;\n}\n\nmodule.exports = function run({ now, submissions, clusters, enumerators, log, backchecks, more, settings }) {\n  const normal = norms(submissions, settings);\n  const rows = [], approve = [], hold = [], waiting = [];\n  const note = (s, status, reasons) => rows.push({ submissionId: s.id, uuid: s.uuid, enumerator: s.enumerator, household: s.household, status, reasons, loggedAt: now });\n  const fresh = [];\n  for (const s of submissions.filter((x) => x.status !== 'approved' && x.status !== 'not_approved')) {\n    // An edit in KoboToolbox gives a submission a new uuid, so it is checked again.\n    const last = log.filter((l) => l.submissionId === s.id && l.uuid === s.uuid).at(-1);\n    const result = backchecks.filter((b) => b.submissionId === s.id && b.uuid === s.uuid).at(-1)?.result ?? '';\n    if (!last) fresh.push(s);\n    else if (last.status === 'clean' || (last.status === 'backcheck' && result === 'ok')) approve.push(s);\n    else if (last.status === 'backcheck' && result === 'mismatch') { hold.push(s); note(s, 'hold', 'the back-check did not match'); }\n    else waiting.push({ s, last });\n  }\n\n  const clean = [], asked = [];\n  for (const s of fresh) {\n    const found = inspect(s, submissions, clusters, normal, settings);\n    const text = found.map((f) => f.text).join('; ');\n    if (!found.length) clean.push(s);\n    else if (found.some((f) => f.serious) || found.length > 1) { hold.push(s); asked.push({ s, status: 'hold', text }); note(s, 'hold', text); }\n    else { asked.push({ s, status: 'query', text }); note(s, 'query', text); }\n  }\n\n  // A tenth of each enumerator's clean interviews, and at least one, are repeated by a supervisor.\n  const people = [...new Set(fresh.map((s) => s.enumerator))].sort();\n  const sample = [];\n  for (const code of people) {\n    const mine = clean.filter((s) => s.enumerator === code).sort((a, b) => lot(a.uuid) - lot(b.uuid));\n    const before = log.filter((l) => l.enumerator === code && (l.status === 'clean' || l.status === 'backcheck'));\n    const need = Math.ceil((before.length + mine.length) * settings.backcheckShare) - before.filter((l) => l.status === 'backcheck').length;\n    mine.forEach((s, i) => {\n      if (i < need) { sample.push(s); note(s, 'backcheck', 'drawn for a back-check'); } else { approve.push(s); note(s, 'clean', ''); }\n    });\n  }\n\n  const person = (code) => enumerators.find((e) => e.code === code);\n  const messages = people.flatMap((code) => {\n    const mine = asked.filter((a) => a.s.enumerator === code);\n    const e = person(code);\n    if (!mine.length || !e) return [];\n    return [{ to: e.email, subject: `${mine.length} interview(s) need your attention`, text: [`Hello ${e.name},`, '', 'Please look at these interviews. Correct the form in KoboToolbox if something is wrong, or reply with an explanation if it is right.', '', ...mine.map((a) => `- ${a.s.id}, household ${a.s.household || '(empty)'}: ${a.text}`)].join('\\n') }];\n  });\n  const patterns = people.flatMap((code) => {\n    const total = fresh.filter((s) => s.enumerator === code).length;\n    const bad = asked.filter((a) => a.s.enumerator === code).length;\n    return total >= settings.patternMin && bad / total >= settings.patternShare ? [`- ${person(code)?.name ?? code}: ${bad} of ${total} interviews flagged today`] : [];\n  });\n  const days = (t) => Math.floor((Date.parse(now) - Date.parse(t)) / 86400000);\n  const late = waiting.filter((w) => days(w.last.loggedAt) >= settings.answerDays);\n  const approved = (id) => submissions.filter((s) => s.cluster === id && s.status === 'approved').length;\n  const strangers = people.filter((code) => !person(code));\n\n  return {\n    rows, holdIds: hold.map((s) => s.id), approveIds: approve.map((s) => s.id), messages,\n    backchecks: sample.map((s) => ({ submissionId: s.id, uuid: s.uuid, enumerator: s.enumerator, household: s.household, cluster: s.cluster, drawnAt: now, result: '' })),\n    summary: [`Survey check: ${fresh.length} new, ${hold.length} on hold, ${asked.filter((a) => a.status === 'query').length} with a question, ${sample.length} for back-check, ${approve.length} ready to approve.`,\n      ...clusters.map((c) => `- Cluster ${c.id}: ${approved(c.id)} of ${c.target} approved`),\n      ...(strangers.length ? [`Unknown enumerator code: ${strangers.map((c) => c || '(empty)').join(', ')}. Add it to the Enumerators tab.`] : []),\n      ...(more ? [`Only the latest ${submissions.length} submissions were compared. Older ones were not checked for duplicates.`] : [])].join('\\n'),\n    question: approve.length ? `${approve.length} interview(s) passed every check. Approve them in KoboToolbox?\\n${approve.map((s) => s.id).join(', ')}` : '',\n    managerText: [...(patterns.length ? ['Many flags for one person. Talk to them before you draw a conclusion, because terrain, phones and training also cause flags.', ...patterns] : []),\n      ...(late.length ? [`Without an answer for ${settings.answerDays} days or more:`, ...late.map((w) => `- ${w.s.id}, ${person(w.s.enumerator)?.name ?? w.s.enumerator}, ${w.last.status === 'backcheck' ? 'back-check' : w.last.status}: ${days(w.last.loggedAt)} days`)] : [])].join('\\n'),\n    run: { runAt: now, submissions: submissions.length, checked: fresh.length, onHold: hold.length, queries: asked.filter((a) => a.status === 'query').length, backchecks: sample.length, readyToApprove: approve.length },\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "3d90bbc5-eef3-5104-855f-a73174422796",
+      "name": "Any to hold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b8e5e30a-5fe8-5c4e-be3b-9a4782e90022",
+              "leftValue": "={{ $json.holdIds.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "An empty list must never reach the bulk call",
+      "notesInFlow": true
+    },
+    {
+      "id": "91933a7a-3b31-5aae-b0bd-e13acd24b34f",
+      "name": "Set on hold",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Settings').first().json.koboUrl }}/api/v2/assets/{{ $('Settings').first().json.assetUid }}/data/validation_statuses/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ payload: { submission_ids: $json.holdIds, 'validation_status.uid': 'validation_status_on_hold' } }) }}"
+      },
+      "notes": "Can be undone in KoboToolbox at any time",
+      "notesInFlow": true
+    },
+    {
+      "id": "d1b104ff-bf28-5a25-a978-30e6d70dd0d8",
+      "name": "One row per decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Check interviews').first().json.rows.map((r) => ({ json: r }));"
+      },
+      "notes": "Runs after the hold so a failed call is repeated tomorrow",
+      "notesInFlow": true
+    },
+    {
+      "id": "8c1864be-9a6a-5b42-9721-46154b4cf36a",
+      "name": "Append to check log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Checks"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "6e344c18-bf1b-54fc-97d8-12d59c13e703",
+      "name": "One item per enumerator",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2280,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "messages",
+        "options": {}
+      }
+    },
+    {
+      "id": "caddaa18-568a-5dde-b661-e7fa920b17e0",
+      "name": "Email the enumerator",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2520,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      },
+      "notes": "One email a day with all questions",
+      "notesInFlow": true
+    },
+    {
+      "id": "6e8bef74-d1bd-549a-ab0d-e1562e5c2990",
+      "name": "One item per back-check",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2280,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "backchecks",
+        "options": {}
+      }
+    },
+    {
+      "id": "123f0f1a-59cd-5818-96e9-874248f4f081",
+      "name": "Queue the back-check",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2520,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Backchecks"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "d6d3f474-9be3-53d2-992a-5fe384743d56",
+      "name": "Post the summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "={{ $json.summary }}"
+      },
+      "notes": "No names and no answers",
+      "notesInFlow": true
+    },
+    {
+      "id": "6639b274-30ef-5a97-afd6-2f77c5f256bb",
+      "name": "Anything for the manager?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2820,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6bc94df9-1125-5d19-922e-8d6f86707700",
+              "leftValue": "={{ $json.managerText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3dc1e8f4-d1b1-5452-ac5c-4fabca575da8",
+      "name": "Email the survey manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3060,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.surveyManager }}",
+        "subject": "Survey quality needs your attention",
+        "emailType": "text",
+        "message": "={{ $json.managerText }}"
+      },
+      "notes": "Patterns by person stay out of the shared channel",
+      "notesInFlow": true
+    },
+    {
+      "id": "bb6d831a-cb3a-5025-afc5-241d71fc8527",
+      "name": "Log the run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2820,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "runAt": "={{ $json.run.runAt }}",
+            "submissions": "={{ $json.run.submissions }}",
+            "checked": "={{ $json.run.checked }}",
+            "onHold": "={{ $json.run.onHold }}",
+            "queries": "={{ $json.run.queries }}",
+            "backchecks": "={{ $json.run.backchecks }}",
+            "readyToApprove": "={{ $json.run.readyToApprove }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "bc7cbb32-ecb2-5f7b-b255-c6e4e3a5534c",
+      "name": "Any to approve?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1f8863aa-7a47-5294-bbc1-b8e5a45dbc92",
+              "leftValue": "={{ $json.approveIds.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c4ba0cde-ba1b-55d4-8067-90c9636ddc0e",
+      "name": "Ask the supervisor",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "message": "={{ $json.question }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 20,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "031c2fb9-9bf3-5d1f-9d60-f1d23d55716f",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2b5c5f6f-334d-579d-b8b2-aaeea8ac0d14",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2c7df99d-38cc-587e-9d2a-81d829c904e3",
+      "name": "Approve in KoboToolbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Settings').first().json.koboUrl }}/api/v2/assets/{{ $('Settings').first().json.assetUid }}/data/validation_statuses/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ payload: { submission_ids: $('Check interviews').first().json.approveIds, 'validation_status.uid': 'validation_status_approved' } }) }}"
+      }
+    },
+    {
+      "id": "5d4c24e5-7c18-5d3d-81ae-10b49f6305cc",
+      "name": "Say it is approved",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "={{ $('Check interviews').first().json.approveIds.length }} interview(s) are approved in KoboToolbox."
+      }
+    },
+    {
+      "id": "b609871e-cf4f-5378-9b40-fe710be19b10",
+      "name": "Say nothing was approved",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "={{ $('Check interviews').first().json.approveIds.length }} interview(s) stay unapproved. They are proposed again tomorrow unless you set a status in KoboToolbox."
+      }
+    }
+  ],
+  "connections": {
+    "Every evening": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Fetch submissions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch submissions": {
+      "main": [
+        [
+          {
+            "node": "Read clusters",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read enumerators",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read check log",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read back-check results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read clusters": {
+      "main": [
+        [
+          {
+            "node": "Wait for the sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read enumerators": {
+      "main": [
+        [
+          {
+            "node": "Wait for the sheets",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read check log": {
+      "main": [
+        [
+          {
+            "node": "Wait for the sheets",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read back-check results": {
+      "main": [
+        [
+          {
+            "node": "Wait for the sheets",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for the sheets": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Check interviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check interviews": {
+      "main": [
+        [
+          {
+            "node": "Any to hold?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per enumerator",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per back-check",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post the summary",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything for the manager?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log the run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any to approve?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any to hold?": {
+      "main": [
+        [
+          {
+            "node": "Set on hold",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "One row per decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set on hold": {
+      "main": [
+        [
+          {
+            "node": "One row per decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per decision": {
+      "main": [
+        [
+          {
+            "node": "Append to check log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per enumerator": {
+      "main": [
+        [
+          {
+            "node": "Email the enumerator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per back-check": {
+      "main": [
+        [
+          {
+            "node": "Queue the back-check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything for the manager?": {
+      "main": [
+        [
+          {
+            "node": "Email the survey manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any to approve?": {
+      "main": [
+        [
+          {
+            "node": "Ask the supervisor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the supervisor": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Approve in KoboToolbox",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say nothing was approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve in KoboToolbox": {
+      "main": [
+        [
+          {
+            "node": "Say it is approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every evening": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Fetch submissions": [
+      {
+        "json": {
+          "count": 28,
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "_id": 128,
+              "_uuid": "uuid-128",
+              "start": "2026-03-11T05:40:00.000+03:00",
+              "end": "2026-03-11T06:20:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-028",
+              "cluster": "K1",
+              "location": "-0.2975 36.1020 1850 7",
+              "members": 6,
+              "water_source": "piped",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "yes",
+              "toilet": "none",
+              "shared_toilet": "yes",
+              "handwashing": "soap",
+              "floor": "cement",
+              "income": "wage",
+              "_validation_status": {}
+            },
+            {
+              "_id": 127,
+              "_uuid": "uuid-127",
+              "start": "2026-03-11T16:10:00.000+03:00",
+              "end": "2026-03-11T16:50:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-027",
+              "cluster": "K1",
+              "location": "-0.2985 36.1010 1850 6",
+              "members": 5,
+              "water_source": "kiosk",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "no",
+              "toilet": "slab",
+              "shared_toilet": "no",
+              "handwashing": "soap",
+              "floor": "cement",
+              "income": "shop",
+              "_validation_status": {}
+            },
+            {
+              "_id": 126,
+              "_uuid": "uuid-126",
+              "start": "2026-03-11T14:10:00.000+03:00",
+              "end": "2026-03-11T14:46:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-026",
+              "cluster": "K1",
+              "members": 4,
+              "water_source": "river",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "yes",
+              "toilet": "pit",
+              "shared_toilet": "no",
+              "handwashing": "soap",
+              "floor": "cement",
+              "income": "farm",
+              "_validation_status": {}
+            },
+            {
+              "_id": 125,
+              "_uuid": "uuid-125",
+              "start": "2026-03-11T12:10:00.000+03:00",
+              "end": "2026-03-11T12:54:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-025",
+              "cluster": "K1",
+              "location": "-0.2945 36.1060 1850 4",
+              "members": 6,
+              "water_source": "well",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "no",
+              "toilet": "none",
+              "shared_toilet": "yes",
+              "handwashing": "water",
+              "floor": "cement",
+              "income": "shop",
+              "_validation_status": {}
+            },
+            {
+              "_id": 124,
+              "_uuid": "uuid-124",
+              "start": "2026-03-11T10:10:00.000+03:00",
+              "end": "2026-03-11T10:18:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-024",
+              "cluster": "K1",
+              "location": "-0.2955 36.1050 1850 8",
+              "members": 5,
+              "water_source": "piped",
+              "water_minutes": 240,
+              "litres_day": 80,
+              "treats_water": "yes",
+              "toilet": "bucket",
+              "shared_toilet": "yes",
+              "handwashing": "none",
+              "floor": "earth",
+              "income": "craft",
+              "_validation_status": {}
+            },
+            {
+              "_id": 123,
+              "_uuid": "uuid-123",
+              "start": "2026-03-11T12:10:00.000+03:00",
+              "end": "2026-03-11T12:46:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-023",
+              "cluster": "K2",
+              "location": "-0.3470 36.1540 1850 60",
+              "members": 4,
+              "water_source": "kiosk",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "no",
+              "toilet": "none",
+              "shared_toilet": "no",
+              "handwashing": "none",
+              "floor": "earth",
+              "income": "aid",
+              "_validation_status": {}
+            },
+            {
+              "_id": 122,
+              "_uuid": "uuid-122",
+              "start": "2026-03-11T10:10:00.000+03:00",
+              "end": "2026-03-11T10:54:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-022",
+              "cluster": "K2",
+              "location": "-0.3000 36.1500 1850 8",
+              "members": 6,
+              "water_source": "river",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "yes",
+              "toilet": "slab",
+              "shared_toilet": "no",
+              "handwashing": "water",
+              "floor": "earth",
+              "income": "none",
+              "_validation_status": {}
+            },
+            {
+              "_id": 121,
+              "_uuid": "uuid-121",
+              "start": "2026-03-11T14:10:00.000+03:00",
+              "end": "2026-03-11T14:50:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "h-003 ",
+              "cluster": "K1",
+              "location": "-0.2990 36.1020 1850 5",
+              "members": 5,
+              "water_source": "well",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "no",
+              "toilet": "pit",
+              "shared_toilet": "yes",
+              "handwashing": "water",
+              "floor": "earth",
+              "income": "wage",
+              "_validation_status": {}
+            },
+            {
+              "_id": 120,
+              "_uuid": "uuid-120",
+              "start": "2026-03-11T12:10:00.000+03:00",
+              "end": "2026-03-11T12:46:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-020",
+              "cluster": "K1",
+              "location": "-0.3000 36.1010 1850 4",
+              "members": 45,
+              "water_source": "piped",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "yes",
+              "toilet": "flush",
+              "shared_toilet": "yes",
+              "handwashing": "water",
+              "floor": "earth",
+              "income": "shop",
+              "_validation_status": {}
+            },
+            {
+              "_id": 119,
+              "_uuid": "uuid-119",
+              "start": "2026-03-11T10:10:00.000+03:00",
+              "end": "2026-03-11T10:54:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-019",
+              "cluster": "K1",
+              "location": "-0.2950 36.1000 1850 8",
+              "members": 6,
+              "water_source": "kiosk",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "no",
+              "toilet": "bucket",
+              "shared_toilet": "no",
+              "handwashing": "soap",
+              "floor": "tile",
+              "income": "farm",
+              "_validation_status": {}
+            },
+            {
+              "_id": 118,
+              "_uuid": "uuid-118",
+              "start": "2026-03-07T08:10:00.000+03:00",
+              "end": "2026-03-07T08:50:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-018",
+              "cluster": "K1",
+              "location": "-0.2955 36.1060 1850 7",
+              "members": 5,
+              "water_source": "river",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "yes",
+              "toilet": "none",
+              "shared_toilet": "no",
+              "handwashing": "soap",
+              "floor": "tile",
+              "income": "trade",
+              "_validation_status": {}
+            },
+            {
+              "_id": 117,
+              "_uuid": "uuid-117",
+              "start": "2026-03-10T08:10:00.000+03:00",
+              "end": "2026-03-10T08:46:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-017",
+              "cluster": "K2",
+              "location": "-0.3470 36.1550 1850 6",
+              "members": 4,
+              "water_source": "well",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "no",
+              "toilet": "slab",
+              "shared_toilet": "yes",
+              "handwashing": "soap",
+              "floor": "tile",
+              "income": "craft",
+              "_validation_status": {}
+            },
+            {
+              "_id": 116,
+              "_uuid": "uuid-116",
+              "start": "2026-03-10T08:10:00.000+03:00",
+              "end": "2026-03-10T08:54:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-016",
+              "cluster": "K1",
+              "location": "-0.2980 36.1040 1850 5",
+              "members": 6,
+              "water_source": "piped",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "yes",
+              "toilet": "pit",
+              "shared_toilet": "yes",
+              "handwashing": "none",
+              "floor": "tile",
+              "income": "aid",
+              "_validation_status": {}
+            },
+            {
+              "_id": 115,
+              "_uuid": "uuid-115",
+              "start": "2026-03-05T08:10:00.000+03:00",
+              "end": "2026-03-05T08:50:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-015",
+              "cluster": "K1",
+              "location": "-0.2985 36.1030 1850 4",
+              "members": 5,
+              "water_source": "kiosk",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "no",
+              "toilet": "flush",
+              "shared_toilet": "no",
+              "handwashing": "none",
+              "floor": "tile",
+              "income": "none",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 114,
+              "_uuid": "uuid-114",
+              "start": "2026-03-04T14:10:00.000+03:00",
+              "end": "2026-03-04T14:46:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-014",
+              "cluster": "K1",
+              "location": "-0.2995 36.1020 1850 8",
+              "members": 4,
+              "water_source": "river",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "yes",
+              "toilet": "bucket",
+              "shared_toilet": "no",
+              "handwashing": "none",
+              "floor": "cement",
+              "income": "wage",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 113,
+              "_uuid": "uuid-113",
+              "start": "2026-03-04T12:10:00.000+03:00",
+              "end": "2026-03-04T12:54:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-013",
+              "cluster": "K1",
+              "location": "-0.2945 36.1010 1850 7",
+              "members": 6,
+              "water_source": "well",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "no",
+              "toilet": "none",
+              "shared_toilet": "yes",
+              "handwashing": "water",
+              "floor": "cement",
+              "income": "shop",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 112,
+              "_uuid": "uuid-112",
+              "start": "2026-03-04T10:10:00.000+03:00",
+              "end": "2026-03-04T10:50:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-012",
+              "cluster": "K1",
+              "location": "-0.2955 36.1000 1850 6",
+              "members": 5,
+              "water_source": "piped",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "yes",
+              "toilet": "slab",
+              "shared_toilet": "yes",
+              "handwashing": "water",
+              "floor": "cement",
+              "income": "farm",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 111,
+              "_uuid": "uuid-111",
+              "start": "2026-03-04T08:10:00.000+03:00",
+              "end": "2026-03-04T08:46:00.000+03:00",
+              "enumerator": "E3",
+              "household_id": "H-011",
+              "cluster": "K1",
+              "location": "-0.2965 36.1060 1850 5",
+              "members": 4,
+              "water_source": "kiosk",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "no",
+              "toilet": "pit",
+              "shared_toilet": "no",
+              "handwashing": "water",
+              "floor": "cement",
+              "income": "trade",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 110,
+              "_uuid": "uuid-110",
+              "start": "2026-03-05T08:10:00.000+03:00",
+              "end": "2026-03-05T08:54:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-010",
+              "cluster": "K2",
+              "location": "-0.3480 36.1550 1850 4",
+              "members": 6,
+              "water_source": "river",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "yes",
+              "toilet": "flush",
+              "shared_toilet": "no",
+              "handwashing": "soap",
+              "floor": "cement",
+              "income": "craft",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 109,
+              "_uuid": "uuid-109",
+              "start": "2026-03-04T14:10:00.000+03:00",
+              "end": "2026-03-04T14:50:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-009",
+              "cluster": "K2",
+              "location": "-0.3490 36.1540 1850 8",
+              "members": 5,
+              "water_source": "well",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "no",
+              "toilet": "bucket",
+              "shared_toilet": "yes",
+              "handwashing": "soap",
+              "floor": "earth",
+              "income": "aid",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 108,
+              "_uuid": "uuid-108",
+              "start": "2026-03-04T12:10:00.000+03:00",
+              "end": "2026-03-04T12:46:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-008",
+              "cluster": "K2",
+              "location": "-0.3500 36.1530 1850 7",
+              "members": 4,
+              "water_source": "piped",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "yes",
+              "toilet": "none",
+              "shared_toilet": "yes",
+              "handwashing": "soap",
+              "floor": "earth",
+              "income": "none",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 107,
+              "_uuid": "uuid-107",
+              "start": "2026-03-04T10:10:00.000+03:00",
+              "end": "2026-03-04T10:54:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-007",
+              "cluster": "K2",
+              "location": "-0.3450 36.1520 1850 6",
+              "members": 6,
+              "water_source": "kiosk",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "no",
+              "toilet": "slab",
+              "shared_toilet": "no",
+              "handwashing": "none",
+              "floor": "earth",
+              "income": "wage",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 106,
+              "_uuid": "uuid-106",
+              "start": "2026-03-04T08:10:00.000+03:00",
+              "end": "2026-03-04T08:50:00.000+03:00",
+              "enumerator": "E2",
+              "household_id": "H-006",
+              "cluster": "K2",
+              "location": "-0.3460 36.1510 1850 5",
+              "members": 5,
+              "water_source": "river",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "yes",
+              "toilet": "pit",
+              "shared_toilet": "no",
+              "handwashing": "none",
+              "floor": "earth",
+              "income": "shop",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 105,
+              "_uuid": "uuid-105",
+              "start": "2026-03-05T08:10:00.000+03:00",
+              "end": "2026-03-05T08:46:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-005",
+              "cluster": "K1",
+              "location": "-0.2970 36.1000 1850 4",
+              "members": 4,
+              "water_source": "well",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "no",
+              "toilet": "flush",
+              "shared_toilet": "yes",
+              "handwashing": "none",
+              "floor": "earth",
+              "income": "farm",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 104,
+              "_uuid": "uuid-104",
+              "start": "2026-03-04T14:10:00.000+03:00",
+              "end": "2026-03-04T14:54:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-004",
+              "cluster": "K1",
+              "location": "-0.2980 36.1060 1850 8",
+              "members": 6,
+              "water_source": "piped",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "yes",
+              "toilet": "bucket",
+              "shared_toilet": "yes",
+              "handwashing": "water",
+              "floor": "tile",
+              "income": "trade",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 103,
+              "_uuid": "uuid-103",
+              "start": "2026-03-04T12:10:00.000+03:00",
+              "end": "2026-03-04T12:50:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-003",
+              "cluster": "K1",
+              "location": "-0.2990 36.1050 1850 7",
+              "members": 5,
+              "water_source": "kiosk",
+              "water_minutes": 30,
+              "litres_day": 80,
+              "treats_water": "no",
+              "toilet": "none",
+              "shared_toilet": "no",
+              "handwashing": "water",
+              "floor": "tile",
+              "income": "craft",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 102,
+              "_uuid": "uuid-102",
+              "start": "2026-03-04T10:10:00.000+03:00",
+              "end": "2026-03-04T10:46:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-002",
+              "cluster": "K1",
+              "location": "-0.3000 36.1040 1850 6",
+              "members": 4,
+              "water_source": "river",
+              "water_minutes": 20,
+              "litres_day": 60,
+              "treats_water": "yes",
+              "toilet": "slab",
+              "shared_toilet": "no",
+              "handwashing": "water",
+              "floor": "tile",
+              "income": "aid",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            },
+            {
+              "_id": 101,
+              "_uuid": "uuid-101",
+              "start": "2026-03-04T08:10:00.000+03:00",
+              "end": "2026-03-04T08:54:00.000+03:00",
+              "enumerator": "E1",
+              "household_id": "H-001",
+              "cluster": "K1",
+              "location": "-0.2950 36.1030 1850 5",
+              "members": 6,
+              "water_source": "well",
+              "water_minutes": 40,
+              "litres_day": 100,
+              "treats_water": "no",
+              "toilet": "pit",
+              "shared_toilet": "yes",
+              "handwashing": "soap",
+              "floor": "tile",
+              "income": "none",
+              "_validation_status": {
+                "uid": "validation_status_approved",
+                "label": "Approved"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Read clusters": [
+      {
+        "json": {
+          "id": "K1",
+          "name": "Upper Ridge",
+          "latitude": -0.3,
+          "longitude": 36.1,
+          "radiusM": 1500,
+          "target": 12
+        }
+      },
+      {
+        "json": {
+          "id": "K2",
+          "name": "Mill Valley",
+          "latitude": -0.35,
+          "longitude": 36.15,
+          "radiusM": 2000,
+          "target": 12
+        }
+      }
+    ],
+    "Read enumerators": [
+      {
+        "json": {
+          "code": "E1",
+          "name": "Asha",
+          "email": "asha@example.com"
+        }
+      },
+      {
+        "json": {
+          "code": "E2",
+          "name": "Brian",
+          "email": "brian@example.com"
+        }
+      },
+      {
+        "json": {
+          "code": "E3",
+          "name": "Chloe",
+          "email": "chloe@example.com"
+        }
+      }
+    ],
+    "Read check log": [
+      {
+        "json": {
+          "submissionId": 101,
+          "uuid": "uuid-101",
+          "enumerator": "E1",
+          "household": "H-001",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 102,
+          "uuid": "uuid-102",
+          "enumerator": "E1",
+          "household": "H-002",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 103,
+          "uuid": "uuid-103",
+          "enumerator": "E1",
+          "household": "H-003",
+          "status": "backcheck",
+          "reasons": "drawn for a back-check",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 104,
+          "uuid": "uuid-104",
+          "enumerator": "E1",
+          "household": "H-004",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 105,
+          "uuid": "uuid-105",
+          "enumerator": "E1",
+          "household": "H-005",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 106,
+          "uuid": "uuid-106",
+          "enumerator": "E2",
+          "household": "H-006",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 107,
+          "uuid": "uuid-107",
+          "enumerator": "E2",
+          "household": "H-007",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 108,
+          "uuid": "uuid-108",
+          "enumerator": "E2",
+          "household": "H-008",
+          "status": "backcheck",
+          "reasons": "drawn for a back-check",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 109,
+          "uuid": "uuid-109",
+          "enumerator": "E2",
+          "household": "H-009",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 110,
+          "uuid": "uuid-110",
+          "enumerator": "E2",
+          "household": "H-010",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 111,
+          "uuid": "uuid-111",
+          "enumerator": "E3",
+          "household": "H-011",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 112,
+          "uuid": "uuid-112",
+          "enumerator": "E3",
+          "household": "H-012",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 113,
+          "uuid": "uuid-113",
+          "enumerator": "E3",
+          "household": "H-013",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 114,
+          "uuid": "uuid-114",
+          "enumerator": "E3",
+          "household": "H-014",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 115,
+          "uuid": "uuid-115",
+          "enumerator": "E3",
+          "household": "H-015",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-06T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 118,
+          "uuid": "uuid-118",
+          "enumerator": "E3",
+          "household": "H-018",
+          "status": "query",
+          "reasons": "GPS accuracy is 48 m (limit 25 m)",
+          "loggedAt": "2026-03-07T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 116,
+          "uuid": "uuid-116",
+          "enumerator": "E1",
+          "household": "H-016",
+          "status": "clean",
+          "reasons": "",
+          "loggedAt": "2026-03-10T16:00:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 117,
+          "uuid": "uuid-117",
+          "enumerator": "E2",
+          "household": "H-017",
+          "status": "backcheck",
+          "reasons": "drawn for a back-check",
+          "loggedAt": "2026-03-10T16:00:00.000Z"
+        }
+      }
+    ],
+    "Read back-check results": [
+      {
+        "json": {
+          "submissionId": 103,
+          "uuid": "uuid-103",
+          "enumerator": "E1",
+          "household": "H-003",
+          "cluster": "K1",
+          "drawnAt": "2026-03-06T16:00:00.000Z",
+          "result": "ok"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 108,
+          "uuid": "uuid-108",
+          "enumerator": "E2",
+          "household": "H-008",
+          "cluster": "K2",
+          "drawnAt": "2026-03-06T16:00:00.000Z",
+          "result": "ok"
+        }
+      },
+      {
+        "json": {
+          "submissionId": 117,
+          "uuid": "uuid-117",
+          "enumerator": "E2",
+          "household": "H-017",
+          "cluster": "K2",
+          "drawnAt": "2026-03-10T16:00:00.000Z",
+          "result": "Mismatch"
+        }
+      }
+    ],
+    "Set on hold": [
+      {
+        "json": {
+          "detail": "5 submissions have been updated"
+        }
+      }
+    ],
+    "Append to check log": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email the enumerator": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Queue the back-check": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post the summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email the survey manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log the run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask the supervisor": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Approve in KoboToolbox": [
+      {
+        "json": {
+          "detail": "2 submissions have been updated"
+        }
+      }
+    ],
+    "Say it is approved": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Say nothing was approved": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

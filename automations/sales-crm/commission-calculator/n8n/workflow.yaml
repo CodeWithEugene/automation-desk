@@ -1,0 +1,189 @@
+nodes:
+  - name: Second of each month
+    section: 1. Choose the month
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: months, triggerAtDayOfMonth: 2, triggerAtHour: 6}]}}
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      channel: "#finance"
+      dealChannel: "#sales-ops"
+      rules: {currency: USD, clawbackDays: 365, lookbackDays: 90, unusualFactor: 2.5}
+  - name: Choose month
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const [year, month] = [Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1];
+      const date = (y, m) => new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+      const from = date(year, month - 1), to = date(year, month);
+      const first = Number(from.slice(5, 7)) - 1;
+      return [{ json: { now, period: from.slice(0, 7), from, to, quarterStart: date(Number(from.slice(0, 4)), first - (first % 3)), invoicesFrom: Date.parse(to) / 1000 - 365 * 86400, creditsFrom: Date.parse(to) / 1000 - 90 * 86400, until: Date.parse(to) / 1000 } }];
+  - name: Look for saved statements
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT entry_id FROM commission_ledger WHERE kind = 'statement' AND period = $1::text LIMIT 1"
+      options: {queryReplacement: "={{ [$json.period] }}"}
+  - {name: "Already saved?", type: if, when: $json.entry_id !== undefined}
+  - name: Say it is saved
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "=Commission for {{ $('Choose month').first().json.period }} is already saved, so nothing was calculated."}
+
+  - name: Read plans
+    section: 2. Collect plans, deals and cash
+    type: googleSheets
+    after: "Already saved?:false"
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Plans}}
+  - name: Find won deals
+    type: httpRequest
+    after: "Already saved?:false"
+    retry: true
+    note: The whole quarter, because tiers depend on it
+    params:
+      method: POST
+      url: https://api.hubapi.com/crm/objects/2026-09/deals/search
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'hs_is_closed_won', operator: 'EQ', value: 'true' }, { propertyName: 'closedate', operator: 'GTE', value: String(Date.parse($('Choose month').first().json.quarterStart)) }, { propertyName: 'closedate', operator: 'LT', value: String(Date.parse($('Choose month').first().json.to)) }] }], sorts: [{ propertyName: 'closedate', direction: 'ASCENDING' }], properties: ['dealname', 'amount', 'deal_currency_code', 'closedate', 'hubspot_owner_id', 'commission_split'], limit: 200 }) }}"
+  - name: List paid invoices
+    type: httpRequest
+    after: "Already saved?:false"
+    note: Follows has_more, one page after another
+    params:
+      url: https://api.stripe.com/v1/invoices
+      authentication: predefinedCredentialType
+      nodeCredentialType: stripeApi
+      sendQuery: true
+      queryParameters: {parameters: [{name: status, value: paid}, {name: "created[gte]", value: "={{ $('Choose month').first().json.invoicesFrom }}"}, {name: "created[lt]", value: "={{ $('Choose month').first().json.until }}"}, {name: limit, value: "100"}]}
+      options: {pagination: {pagination: {paginationMode: responseContainsNextURL, nextURL: "={{ typeof $response === 'undefined' ? '' : 'https://api.stripe.com/v1/invoices?starting_after=' + $response.body.data.at(-1)?.id }}", paginationCompleteWhen: other, completeExpression: "={{ typeof $response === 'undefined' || !$response.body.has_more }}"}}}
+  - name: List credit notes
+    type: httpRequest
+    after: "Already saved?:false"
+    params:
+      url: https://api.stripe.com/v1/credit_notes
+      authentication: predefinedCredentialType
+      nodeCredentialType: stripeApi
+      sendQuery: true
+      queryParameters: {parameters: [{name: "created[gte]", value: "={{ $('Choose month').first().json.creditsFrom }}"}, {name: "created[lt]", value: "={{ $('Choose month').first().json.until }}"}, {name: "expand[]", value: data.invoice}, {name: limit, value: "100"}]}
+      options: {pagination: {pagination: {paginationMode: responseContainsNextURL, nextURL: "={{ typeof $response === 'undefined' ? '' : 'https://api.stripe.com/v1/credit_notes?starting_after=' + $response.body.data.at(-1)?.id }}", paginationCompleteWhen: other, completeExpression: "={{ typeof $response === 'undefined' || !$response.body.has_more }}"}}}
+  - name: Wait for all sources
+    type: merge
+    after: [Read plans, Find won deals, List paid invoices, List credit notes]
+    params: {}
+
+  - name: Payments and credits
+    section: 3. Prepare the calculation
+    type: code
+    note: Amounts in cents, without tax
+    code: |
+      const { from, to } = $('Choose month').first().json;
+      const { lookbackDays } = $('Settings').first().json.rules;
+      const earliest = new Date(Date.parse(to) - lookbackDays * 864e5).toISOString().slice(0, 10);
+      const pages = (name) => $(name).all().flatMap((i) => i.json.data);
+      const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
+      const deal = (invoice) => String(invoice?.metadata?.deal_id ?? '').trim() || null;
+      const untaxed = (cents, x) => Math.floor((cents * (x.total_excluding_tax ?? x.total)) / x.total + 0.5);
+      const payments = pages('List paid invoices').filter((v) => v.amount_paid > 0 && v.status_transitions.paid_at)
+        .map((v) => ({ id: v.id, kind: 'payment', dealId: deal(v), on: day(v.status_transitions.paid_at), cash: untaxed(v.amount_paid, v), currency: v.currency.toUpperCase(), number: v.number ?? v.id }));
+      // A credit before payment only lowers the invoice, so there is no commission to take back.
+      const credits = pages('List credit notes').filter((c) => c.status === 'issued' && c.post_payment_amount > 0)
+        .map((c) => ({ id: c.id, kind: 'clawback', dealId: deal(c.invoice), on: day(c.created), cash: untaxed(c.post_payment_amount, c), currency: c.currency.toUpperCase(), number: c.number }));
+      const events = [...payments, ...credits].filter((e) => e.on >= earliest && e.on < to);
+      const page = $('Find won deals').first().json;
+      if (page.paging?.next) throw new Error('More than 200 won deals in this quarter. Add paging before you pay commission.');
+      const deals = page.results.map(({ id, properties: p }) => ({ id: String(id), name: p.dealname || `Deal ${id}`, amount: Number(p.amount || 0), currency: p.deal_currency_code || $('Settings').first().json.rules.currency, closedOn: p.closedate.slice(0, 10), ownerId: p.hubspot_owner_id || null, split: (p.commission_split ?? '').trim() }));
+      return [{ json: { events, deals, dealIds: [...new Set([...deals.map((d) => d.id), ...events.map((e) => e.dealId).filter(Boolean)])] } }];
+  - name: Read ledger
+    type: postgres
+    always: true
+    note: Fixed commissions, earlier payments and balances
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT entry_id AS "entryId", kind, rep_id AS "repId", deal_id AS "dealId", amount::int AS amount, basis::int AS basis, to_char(on_date, 'YYYY-MM-DD') AS "on", details
+        FROM commission_ledger
+        WHERE deal_id IN (SELECT jsonb_array_elements_text($1::jsonb)) OR (kind = 'rate' AND on_date >= $2::date) OR (kind = 'statement' AND on_date >= $2::date - 365)
+        ORDER BY on_date, entry_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.dealIds), $('Choose month').first().json.quarterStart] }}"}
+  - name: Build input
+    type: code
+    code: |
+      const { now, period, from, to, quarterStart } = $('Choose month').first().json;
+      const { events, deals } = $('Payments and credits').first().json;
+      return [{ json: {
+        now, period, from, to, quarterStart, deals, events,
+        plans: $('Read plans').all().map((i) => i.json).filter((p) => p.repId).map((p) => ({ repId: String(p.repId), name: p.name, email: String(p.email ?? '').trim(), quota: Number(p.quota || 0), tiers: String(p.tiers ?? '') })),
+        ledger: $input.all().map((i) => i.json).filter((r) => r.entryId),
+        rules: $('Settings').first().json.rules,
+      } }];
+  - {name: Calculate commission, type: logic}
+
+  - {name: "Anything to correct?", section: 4. Report what does not add up, type: if, when: $json.problemText !== ''}
+  - name: Report corrections
+    type: slack
+    after: "Anything to correct?:true"
+    note: These are left out of the amounts
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.dealChannel }}"}, text: "={{ $json.problemText }}"}
+
+  - {name: "Any statements?", section: 5. Approve the month, type: if, after: Calculate commission, when: $json.statements.length > 0}
+  - name: Say there is nothing
+    type: slack
+    after: "Any statements?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "=No commission for {{ $('Choose month').first().json.period }}."}
+  - name: Ask finance
+    type: slack
+    after: "Any statements?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      message: "={{ $json.approval }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Save and send, disapproveLabel: Stop}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 5, resumeUnit: days}}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Say nothing was saved
+    type: slack
+    after: "Approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "=Commission for {{ $('Choose month').first().json.period }} was not approved. Nothing was saved or sent. Correct the deals or plans, then run this workflow again."}
+
+  - name: Save the month
+    section: 6. Save and send
+    type: postgres
+    after: "Approved?:true"
+    always: true
+    note: One statement, so all or nothing
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO commission_ledger (entry_id, kind, period, rep_id, deal_id, amount, basis, on_date, details)
+        SELECT "entryId", kind, period, "repId", "dealId", amount, basis, "on", details
+        FROM jsonb_to_recordset($1::jsonb) AS r("entryId" text, kind text, period text, "repId" text, "dealId" text, amount bigint, basis bigint, "on" date, details jsonb)
+        ON CONFLICT (entry_id) DO NOTHING RETURNING entry_id
+      options: {queryReplacement: "={{ [JSON.stringify($('Calculate commission').first().json.entries)] }}"}
+  - name: Statements saved now
+    type: code
+    note: A second run saves nothing and sends nothing
+    code: |
+      const saved = new Set($input.all().map((i) => i.json.entry_id));
+      return $('Calculate commission').first().json.statements.filter((s) => saved.has(s.entryId)).map((json) => ({ json }));
+  - name: Email each statement
+    type: gmail
+    params: {sendTo: "={{ $json.email }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}", options: {appendAttribution: false}}
+  - name: Payroll rows
+    type: code
+    after: Statements saved now
+    code: |
+      const { period } = $('Choose month').first().json;
+      const { rules } = $('Settings').first().json;
+      return $input.all().map((i) => i.json).filter((s) => s.payable > 0).map((s) => ({ json: { period, repId: s.repId, name: s.name, amount: s.payable / 100, currency: rules.currency } }));
+  - name: Add to payroll sheet
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Payouts}
+      columns: {mappingMode: defineBelow, value: {period: "={{ $json.period }}", repId: "={{ $json.repId }}", name: "={{ $json.name }}", amount: "={{ $json.amount }}", currency: "={{ $json.currency }}"}}

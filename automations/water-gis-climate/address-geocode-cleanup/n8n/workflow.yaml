@@ -1,0 +1,190 @@
+nodes:
+  - name: Every night
+    section: 1. Collect the work
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 1, triggerAtMinute: 0}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, reviewChannel: "#address-review", dataManager: data-manager@example.com, contact: "address-cleanup (admin@example.com)", batchSize: 40, rules: {minRoadScore: 0.8, maxPostcodeKm: 25, sameSpotKm: 0.25, longStreetKm: 2, reviewDays: 7, maxFailedShare: 0.5}}
+  - name: Read addresses
+    type: googleSheets
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Addresses}
+  - name: Read earlier results
+    type: googleSheets
+    always: true
+    note: Also serves as the cache that the Nominatim policy asks for
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Located}
+      options: {}
+  - name: Read review decisions
+    type: googleSheets
+    always: true
+    note: People answer in the decision column
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Review}
+  - name: Plan the batch
+    type: code
+    code: |
+      const settings = $('Settings').first().json;
+      const text = (v) => String(v ?? '').trim();
+      const keyOf = (a) => [a.street, a.city, a.postcode, a.countryCode].map((v) => text(v).toLowerCase().split(' ').filter(Boolean).join(' ')).join('|');
+      // "Flat 3, 14 High Street" is looked up as "14 High Street".
+      const unit = ['flat', 'unit', 'apartment', 'apt', 'suite', 'floor'];
+      const withoutUnit = (street) => {
+        const parts = text(street).split(',').map((p) => p.trim()).filter(Boolean);
+        return parts.filter((p) => !unit.includes(p.split(' ')[0].toLowerCase())).join(', ') || parts.join(', ');
+      };
+      const results = $('Read earlier results').all().map((i) => i.json).filter((r) => r.key);
+      const reviews = $input.all().map((i) => i.json).filter((r) => r.key);
+      const plan = { now: new Date().toISOString(), lookups: [], confirmed: [], reuse: [], waiting: [], left: 0 };
+      const planned = new Set();
+      for (const a of $('Read addresses').all().map((i) => i.json).filter((r) => text(r.id) && text(r.street))) {
+        const id = text(a.id), key = keyOf(a);
+        if (results.some((r) => text(r.id) === id && r.key === key)) continue;
+        const review = reviews.filter((r) => text(r.id) === id && r.key === key).at(-1);
+        const decision = review ? text(review.decision).toLowerCase() : null;
+        if (decision === 'drop') continue;
+        if (decision === 'accept' && typeof review.proposedLat === 'number') { plan.confirmed.push({ id, key, lat: review.proposedLat, lon: review.proposedLon, label: text(review.proposedAddress) }); continue; }
+        if (review && decision !== 'retry') { plan.waiting.push({ id, queuedAt: review.queuedAt }); continue; }
+        const known = results.find((r) => r.key === key);
+        if (known) { plan.reuse.push({ id, key, lat: known.latitude, lon: known.longitude, label: known.matchedAddress, precision: known.precision, fromId: text(known.id) }); continue; }
+        if (planned.has(key)) continue; // the same address twice: the second row copies the result the next night
+        planned.add(key);
+        const source = review ?? a;
+        if (plan.lookups.length >= settings.batchSize) { plan.left += 1; continue; }
+        const [postcode, country] = [text(source.postcode), text(a.countryCode).toLowerCase()];
+        const area = country === 'gb' && postcode.split(' ').join('').length > 4 ? postcode.split(' ').join('').slice(0, -3) : postcode;
+        plan.lookups.push({ id, key, owner: text(a.owner), street: withoutUnit(source.street), city: text(source.city), postcode, country, area: area || 'none' });
+      }
+      return [{ json: plan }];
+  - {name: "Any address to look up?", type: if, when: "$json.lookups.length > 0"}
+
+  - name: One item per address
+    section: 2. Ask three services
+    type: splitOut
+    after: "Any address to look up?:true"
+    params: {fieldToSplitOut: lookups, options: {}}
+  - name: Ask Nominatim
+    type: httpRequest
+    onError: continue
+    note: Regular scripts may send 4 requests a minute
+    params:
+      url: https://nominatim.openstreetmap.org/search
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: street, value: "={{ $json.street }}"}
+          - {name: city, value: "={{ $json.city }}"}
+          - {name: postalcode, value: "={{ $json.postcode }}"}
+          - {name: countrycodes, value: "={{ $json.country }}"}
+          - {name: format, value: geojson}
+          - {name: addressdetails, value: "1"}
+          - {name: limit, value: "3"}
+      sendHeaders: true
+      headerParameters: {parameters: [{name: User-Agent, value: "={{ $('Settings').first().json.contact }}"}]}
+      options: {batching: {batch: {batchSize: 1, batchInterval: 15000}}}
+  - name: Ask Photon
+    type: httpRequest
+    after: One item per address
+    onError: continue
+    note: Finds misspelt streets that Nominatim misses
+    params:
+      url: https://photon.komoot.io/api/
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: q, value: "={{ [$json.street, $json.city, $json.postcode].filter(Boolean).join(', ') }}"}
+          - {name: limit, value: "3"}
+      options: {batching: {batch: {batchSize: 1, batchInterval: 2000}}}
+  - name: Ask for the postcode
+    type: httpRequest
+    after: One item per address
+    onError: continue
+    note: Independent of OpenStreetMap. An unknown country gives 404
+    params:
+      url: "=https://api.zippopotam.us/{{ $json.country }}/{{ encodeURIComponent($json.area) }}"
+      options: {batching: {batch: {batchSize: 1, batchInterval: 1000}}}
+  - name: Wait for all three
+    type: merge
+    after: [Ask Nominatim, Ask Photon, Ask for the postcode]
+    params: {}
+
+  - name: Build input
+    section: 3. Triage
+    type: code
+    after: [Wait for all three, "Any address to look up?:false"]
+    note: Brings the answers into one shape
+    code: |
+      const plan = $('Plan the batch').first().json;
+      // On a night without lookups these nodes have not run.
+      const all = (name) => { try { return $(name).all().map((i) => i.json); } catch { return []; } };
+      const [nominatim, photon, postcodes] = ['Ask Nominatim', 'Ask Photon', 'Ask for the postcode'].map(all);
+      const features = (answer, shape) => (Array.isArray(answer.features) ? answer.features.map((f) => ({ lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], ...shape(f.properties) })) : null);
+      const fromNominatim = ({ address: a, display_name: label }) => ({ source: 'Nominatim', number: a.house_number ?? '', road: a.road ?? '', settlement: a.town ?? a.village ?? a.hamlet ?? a.city ?? a.municipality ?? '', postcode: a.postcode ?? '', country: a.country_code ?? '', label });
+      const fromPhoton = (p) => {
+        const road = p.street ?? (p.type === 'street' ? p.name : undefined) ?? '';
+        return { source: 'Photon', number: p.housenumber ?? '', road, settlement: p.city ?? '', postcode: p.postcode ?? '', country: (p.countrycode ?? '').toLowerCase(), label: [`${p.housenumber ?? ''} ${road}`.trim(), p.city, p.postcode, p.country].filter(Boolean).join(', ') };
+      };
+      const lookups = plan.lookups.map(({ area, ...a }, i) => ({
+        ...a, nominatim: features(nominatim[i], fromNominatim), photon: features(photon[i], fromPhoton),
+        centroids: (postcodes[i].places ?? []).map((p) => ({ lat: Number(p.latitude), lon: Number(p.longitude) })).filter((p) => Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180), // some records have shifted columns
+      }));
+      return [{ json: { ...plan, lookups, settings: $('Settings').first().json.rules } }];
+  - {name: Triage, type: logic}
+  - {name: One item per result, type: splitOut, params: {fieldToSplitOut: results, options: {}}}
+  - {name: Route by result, type: switch, route: "['located', 'review', 'missing', 'retry'].indexOf($json.route)", outputs: 4, note: A retry is not written anywhere so the next night picks it up}
+
+  - name: Save location
+    section: 4. Store and queue
+    type: googleSheets
+    after: "Route by result:0"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Located}
+      columns: {mappingMode: defineBelow, value: {id: "={{ $json.row.id }}", key: "={{ $json.row.key }}", latitude: "={{ $json.row.latitude }}", longitude: "={{ $json.row.longitude }}", precision: "={{ $json.row.precision }}", source: "={{ $json.row.source }}", agreed: "={{ $json.row.agreed }}", matchedAddress: "={{ $json.row.matchedAddress }}", checkedAt: "={{ $json.row.checkedAt }}"}, schema: []}
+      options: {cellFormat: RAW}
+  - name: Queue for review
+    type: googleSheets
+    after: ["Route by result:1", "Route by result:2"]
+    note: Holds the proposal until a person fills in decision
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Review}
+      columns: {mappingMode: defineBelow, value: {id: "={{ $json.row.id }}", key: "={{ $json.row.key }}", queuedAt: "={{ $json.row.queuedAt }}", reason: "={{ $json.row.reason }}", street: "={{ $json.row.street }}", city: "={{ $json.row.city }}", postcode: "={{ $json.row.postcode }}", proposedLat: "={{ $json.row.proposedLat }}", proposedLon: "={{ $json.row.proposedLon }}", proposedAddress: "={{ $json.row.proposedAddress }}", mapLink: "={{ $json.row.mapLink }}", decision: "={{ $json.row.decision }}"}, schema: []}
+      options: {cellFormat: RAW}
+
+  - {name: "Anything to review?", section: 5. Ask people, type: if, after: Triage, when: "$json.reviewText !== ''"}
+  - name: Ask the reviewers
+    type: slack
+    after: "Anything to review?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.reviewChannel }}"}, text: "={{ $json.reviewText }}"}
+  - {name: One item per owner, type: splitOut, after: Triage, params: {fieldToSplitOut: owners, options: {}}}
+  - name: Ask the record owner
+    type: gmail
+    note: One email with all addresses that nobody can find
+    params: {sendTo: "={{ $json.owner }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - {name: "Any late decision?", type: if, after: Triage, when: "$json.lateText !== ''"}
+  - name: Email the data manager
+    type: gmail
+    after: "Any late decision?:true"
+    params: {sendTo: "={{ $('Settings').first().json.dataManager }}", subject: Address reviews are waiting, emailType: text, message: "={{ $json.lateText }}"}
+
+  - {name: "Services down?", section: 6. Watch the run, type: if, after: Triage, when: $json.outage}
+  - name: Report the outage
+    type: slack
+    after: "Services down?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.reviewChannel }}"}, text: "=:warning: {{ $json.outageText }}"}
+  - name: Log the run
+    type: googleSheets
+    after: Triage
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {runAt: "={{ $json.run.runAt }}", lookedUp: "={{ $json.run.lookedUp }}", located: "={{ $json.run.located }}", review: "={{ $json.run.review }}", missing: "={{ $json.run.missing }}", retry: "={{ $json.run.retry }}", left: "={{ $json.run.left }}"}, schema: []}

@@ -1,0 +1,2229 @@
+{
+  "name": "Failed payment recovery for Stripe subscriptions",
+  "nodes": [
+    {
+      "id": "141a8602-260e-53a8-b4ec-3758691947ff",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Failed payment recovery for Stripe subscriptions\nFinds out why a subscription payment failed, writes to the customer only when that helps, follows the invoice until it is settled, and lets a person decide before a subscription ends.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the table: CREATE TABLE payment_failures (event_id text PRIMARY KEY, invoice_id text NOT NULL, customer_id text NOT NULL, status text NOT NULL, route text, cause text, follow_up boolean, note text, received_at timestamptz NOT NULL, closed_at timestamptz).\n2. Create a Google Sheet with the tab Accounts: customerId (cus_...), owner.\n3. Add a webhook endpoint in Stripe for invoice.payment_failed only.\n4. In the Stripe billing settings, turn off the Stripe emails about failed payments, or customers get both. Let subscriptions stay past due after the last retry.\n5. Test in a Stripe sandbox with the test cards for declined payments before you use a live key.\n6. Connect Stripe, Google Sheets, Postgres, Gmail and Slack, and set the two channels and the support address.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 587
+      }
+    },
+    {
+      "id": "cd6aca55-2ae7-5093-8b10-570af8616a56",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive and prove",
+        "width": 1900,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "b5ea1b29-a5ad-5473-bc8a-4069e1e88cf4",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1910,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Look at the present state",
+        "width": 1180,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "d1bb8dbc-8987-513b-a6fb-08a034054570",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3170,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide who acts",
+        "width": 940,
+        "height": 690,
+        "color": 4
+      }
+    },
+    {
+      "id": "dba00887-16f0-5b4b-93fc-8aa10bb0d0f1",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Follow up when no retry can help",
+        "width": 2140,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "ec9a170d-37cd-53de-97b5-e823d0e97da4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6410,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. A person decides about the subscription",
+        "width": 1900,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "ddd4402e-ea0a-5b7a-a1c4-d0a126686579",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        8390,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Record the result",
+        "width": 700,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "31b1e0e8-f79e-5174-baae-a690571b2757",
+      "name": "Stripe event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stripe-payment-failed",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "8efb8939-b661-51e6-aacb-e66e82474a18"
+    },
+    {
+      "id": "e4b84487-9912-57e5-82d4-668e2105b0d5",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"teamChannel\": \"#billing\",\n  \"riskChannel\": \"#payment-risk\",\n  \"supportEmail\": \"billing@example.com\",\n  \"minDaysBetween\": 3,\n  \"followUpDays\": 4\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "25656a7d-3cd5-54d7-83f6-91337eae4975",
+      "name": "Check event id",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const body = $('Stripe event').first().json.body ?? {};\nconst eventId = String(body.id ?? '');\nreturn [{ json: { eventId, usable: /^evt_[A-Za-z0-9_]+$/.test(eventId) && body.type === 'invoice.payment_failed' } }];"
+      }
+    },
+    {
+      "id": "931a4373-d31b-5815-a410-dfcaaa760766",
+      "name": "Usable event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2f21e36b-48a7-5619-a6c6-b15bd7183dfa",
+              "leftValue": "={{ $json.usable }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "03d2e0f8-f5a1-59f5-b4dc-bdbcf4c26f42",
+      "name": "Answer bad request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'not a payment failure' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "6884b125-2796-5e30-af57-b92b6fa0c504",
+      "name": "Answer Stripe",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'received' } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "notes": "Stripe wants a fast answer and retries without one",
+      "notesInFlow": true
+    },
+    {
+      "id": "6c7cba9c-82f0-5793-8cef-6c5d914c0c0d",
+      "name": "Read event from Stripe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        400
+      ],
+      "parameters": {
+        "url": "=https://api.stripe.com/v1/events/{{ $json.eventId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A made-up event does not exist in Stripe. Nothing else in the webhook is used",
+      "notesInFlow": true
+    },
+    {
+      "id": "f3370f75-9e63-5e76-9788-8ef814291c1b",
+      "name": "Genuine failure?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "50284d29-c06f-5635-a232-1cd489515083",
+              "leftValue": "={{ $json.type === 'invoice.payment_failed' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4a73b67d-ee43-540c-bb18-cfd85a17142e",
+      "name": "Claim event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1440,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO payment_failures AS f (event_id, invoice_id, customer_id, status, received_at) VALUES ($1, $2, $3, 'received', now())\nON CONFLICT (event_id) DO UPDATE SET received_at = now() WHERE f.status = 'received' AND f.received_at < now() - interval '1 hour'\nRETURNING event_id AS \"eventId\"",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.data.object.id, $json.data.object.customer] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Stripe may send an event more than once",
+      "notesInFlow": true
+    },
+    {
+      "id": "02054cdc-1ec1-5c0f-a935-10f13c1e73f9",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3742e30a-2fcf-5b9e-9b55-df9bd1ea7c72",
+              "leftValue": "={{ Boolean($json.eventId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8ded912b-7b8e-54d6-b4cf-2223e96d9092",
+      "name": "Read invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.stripe.com/v1/invoices/{{ $('Read event from Stripe').first().json.data.object.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Events can arrive late or out of order",
+      "notesInFlow": true
+    },
+    {
+      "id": "2beb68b5-9caa-5a0f-b76a-c75cb661dbc7",
+      "name": "Still unpaid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "403f94bb-b08d-5665-a426-08fbde6a79b2",
+              "leftValue": "={{ $json.status === 'open' && $json.amount_remaining > 0 && $json.collection_method === 'charge_automatically' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dbb160a9-ad57-5552-8628-bcb666dadd25",
+      "name": "Read last payment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.stripe.com/v1/invoice_payments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "invoice",
+              "value": "={{ $json.id }}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "expand[]",
+              "value": "data.payment.payment_intent"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "ac83fbe9-1a43-57d4-92c1-e91eea0b70d9",
+      "name": "Read subscriptions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2460,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.stripe.com/v1/subscriptions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "customer",
+              "value": "={{ $json.customer }}"
+            },
+            {
+              "name": "status",
+              "value": "all"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "ef4e1298-7fc0-5451-97f2-5d6131200c10",
+      "name": "Read open invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2460,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.stripe.com/v1/invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "customer",
+              "value": "={{ $json.customer }}"
+            },
+            {
+              "name": "status",
+              "value": "open"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "6ecef637-6d6d-5a73-9a92-1760c9365ab9",
+      "name": "Read managed accounts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2460,
+        600
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Accounts"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Customers with an owner get a personal message",
+      "notesInFlow": true
+    },
+    {
+      "id": "b265ea8c-7bb1-5c1a-b1c2-ee0d88858481",
+      "name": "Read earlier notices",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2460,
+        800
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT invoice_id AS \"invoiceId\", follow_up AS \"followUp\", to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"sentAt\" FROM payment_failures\nWHERE customer_id = $1 AND event_id <> $2 AND route IN ('owner', 'customer') AND received_at > now() - interval '30 days' ORDER BY received_at",
+        "options": {
+          "queryReplacement": "={{ [$json.customer, $('Check event id').first().json.eventId] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "0d726325-8b54-5296-aa59-13b705d5caeb",
+      "name": "Wait for facts",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "6b937d3a-4553-53b0-a50e-9613f6747472",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst i = $('Read invoice').first().json;\nconst rows = (name, field) => $(name).all().map((r) => r.json).filter((r) => r[field]);\nconst payments = $('Read last payment').first().json.data.filter((p) => p.payment.type === 'payment_intent').sort((a, b) => b.created - a.created);\nconst error = (payments.find((p) => p.is_default) ?? payments[0])?.payment.payment_intent.last_payment_error;\nconst subscriptionId = i.parent?.subscription_details?.subscription;\nconst sub = $('Read subscriptions').first().json.data.find((x) => x.id === subscriptionId);\nconst account = rows('Read managed accounts', 'customerId').find((a) => a.customerId === i.customer);\nreturn [{ json: {\n  now: new Date().toISOString(), eventId: $('Check event id').first().json.eventId,\n  invoice: {\n    id: i.id, number: i.number ?? i.id, customerId: i.customer, email: i.customer_email ?? '', name: i.customer_name ?? '', currency: i.currency.toUpperCase(), amount: i.amount_remaining, attempt: i.attempt_count,\n    nextAttemptOn: i.next_payment_attempt ? new Date(i.next_payment_attempt * 1000).toISOString().slice(0, 10) : null, payUrl: i.hosted_invoice_url, reason: i.billing_reason,\n  },\n  failure: error ? { code: error.decline_code ?? error.code ?? 'unknown', advice: error.advice_code ?? '' } : null,\n  subscription: sub ? { id: sub.id, status: sub.status, ending: sub.cancel_at_period_end || sub.cancel_at !== null } : null,\n  others: $('Read open invoices').first().json.data.filter((o) => o.id !== i.id && o.amount_remaining > 0).map((o) => ({ number: o.number ?? o.id, amount: o.amount_remaining, currency: o.currency.toUpperCase() })),\n  account: account ? { owner: account.owner } : null,\n  notices: rows('Read earlier notices', 'invoiceId'),\n  settings: { minDaysBetween: s.minDaysBetween, followUpDays: s.followUpDays, supportEmail: s.supportEmail },\n} }];"
+      }
+    },
+    {
+      "id": "aa7b8a36-0c8e-5bbe-af94-c1d08dd8c78c",
+      "name": "Classify failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\n// Decline codes from the Stripe documentation, grouped by who can solve the problem.\nconst RISK = ['fraudulent', 'merchant_blacklist'];\nconst SECRET = ['lost_card', 'stolen_card', 'pickup_card', 'restricted_card', 'lost_or_stolen_card'];\nconst CONFIRM = ['authentication_required', 'authentication_not_handled'];\nconst CARD = ['expired_card', 'incorrect_number', 'invalid_number', 'incorrect_cvc', 'invalid_cvc', 'invalid_expiry_month', 'invalid_expiry_year', 'incorrect_zip', 'incorrect_address'];\nconst TECHNICAL = ['processing_error', 'issuer_not_available', 'reenter_transaction', 'approve_with_id', 'try_again_later'];\nconst FUNDS = ['insufficient_funds', 'card_velocity_exceeded', 'withdrawal_count_limit_exceeded'];\n// After these, Stripe retries only when there is a new payment method.\nconst HARD = ['incorrect_number', 'lost_card', 'pickup_card', 'stolen_card', 'revocation_of_authorization', 'revocation_of_all_authorizations', 'authentication_required', 'highest_risk_level', 'transaction_not_allowed'];\nconst NO_CENTS = ['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'];\nconst THOUSANDTHS = ['BHD', 'JOD', 'KWD', 'OMR', 'TND'];\n\nfunction money(minor, currency) {\n  const places = NO_CENTS.includes(currency) ? 0 : THOUSANDTHS.includes(currency) ? 3 : 2;\n  return `${currency} ${(minor / 10 ** places).toFixed(places)}`;\n}\n\nfunction causeOf(failure) {\n  if (!failure) return 'missing';\n  const groups = { risk: RISK, secret: SECRET, confirm: CONFIRM, card: CARD, technical: TECHNICAL, funds: FUNDS };\n  const cause = Object.keys(groups).find((g) => groups[g].includes(failure.code)) ?? 'bank';\n  return cause === 'bank' && failure.advice === 'confirm_card_data' ? 'card' : cause;\n}\n\nconst REASON = {\n  missing: 'There is no working payment method on file.',\n  confirm: 'Your bank asks you to confirm this payment.',\n  card: 'The card details on file need an update.',\n  technical: 'There was a technical problem between the banks.',\n  funds: 'Your bank did not approve the payment this time.',\n  // The same words for a stolen card and for an unknown reason, so that nobody learns more than they should.\n  bank: 'Your bank did not accept the payment. Please use another payment method, or ask your bank.',\n};\nREASON.secret = REASON.bank;\nREASON.risk = REASON.bank;\n\nmodule.exports = function run({ now, invoice, failure, subscription, others, account, notices, settings }) {\n  const days = (iso) => (Date.parse(now) - Date.parse(iso)) / 86400000;\n  const cause = causeOf(failure);\n  const hard = !failure || HARD.includes(failure.code) || failure.advice === 'do_not_try_again';\n  const retryOn = hard ? null : invoice.nextAttemptOn;\n  const amount = money(invoice.amount, invoice.currency);\n  const running = notices.some((n) => n.invoiceId === invoice.id && n.followUp && days(n.sentAt) < 2 * settings.followUpDays);\n  const recent = notices.some((n) => days(n.sentAt) < settings.minDaysBetween);\n\n  let [route, note] = [account || !invoice.email ? 'owner' : 'customer', ''];\n  if (cause === 'risk') [route, note] = ['review', 'possible fraud, so nobody writes to the customer before a person has looked'];\n  else if (invoice.reason === 'subscription_create') [route, note] = ['quiet', 'first payment of a new subscription, the checkout page shows the error'];\n  else if (running) [route, note] = ['quiet', 'a follow-up for this invoice is already running'];\n  else if (retryOn && cause === 'technical') [route, note] = ['quiet', `technical problem, Stripe tries again on ${retryOn}`];\n  else if (retryOn && recent) [route, note] = ['quiet', `the customer had a message less than ${settings.minDaysBetween} days ago`];\n\n  const othersText = others.map((o) => `${o.number} (${money(o.amount, o.currency)})`).join(', ');\n  const alsoOpen = others.length ? `\\n\\nAlso open: ${othersText}.` : '';\n  const hello = `Hello${invoice.name ? ` ${invoice.name}` : ''},`;\n  const bye = `If you have paid in the meantime, you can ignore this message. If you have a question, write to ${settings.supportEmail}.`;\n  const next = retryOn ? `We will try again on ${retryOn}. You can also pay now or change the payment method here:` : 'We will not try this payment method again. Please pay here:';\n  const code = failure ? `${failure.code}${failure.advice ? `, advice ${failure.advice}` : ''}` : 'no payment method';\n  const facts = [`${invoice.name || invoice.email || invoice.customerId}: ${amount} for invoice ${invoice.number} failed (attempt ${invoice.attempt}).`,\n    `Reason: ${code}. ${retryOn ? `Stripe tries again on ${retryOn}.` : 'No automatic retry can solve this.'}`,\n    ...(others.length ? [`Also open: ${othersText}.`] : []), ...(SECRET.includes(failure?.code) || cause === 'risk' ? ['Do not tell the customer the reason.'] : []), `Payment page: ${invoice.payUrl}`].join('\\n');\n  const toOwner = account ? `${account.owner}, please contact your customer.` : 'There is no email address for this customer. Please find a contact.';\n  const followUp = ['owner', 'customer'].includes(route) && retryOn === null;\n  return {\n    route, cause, retryOn, followUp, note, amountText: amount,\n    canEnd: followUp && subscription !== null && !subscription.ending && ['active', 'past_due', 'unpaid'].includes(subscription.status),\n    subject: `Your payment of ${amount} did not go through`,\n    customerText: `${hello}\\n\\nwe could not collect ${amount} for invoice ${invoice.number}. ${REASON[cause]}\\n\\n${next}\\n${invoice.payUrl}${alsoOpen}\\n\\n${bye}`,\n    reminderText: `${hello}\\n\\ninvoice ${invoice.number} for ${amount} is still open. We cannot collect it with the payment method on file. Please pay here:\\n${invoice.payUrl}\\n\\n${bye}`,\n    teamText: route === 'review' ? `Please check this payment for fraud.\\n${facts}` : `${toOwner}\\n${facts}`,\n    askText: `${invoice.name || invoice.customerId} has not paid ${amount} for invoice ${invoice.number}. ${2 * settings.followUpDays} days and two messages have passed.\\nEnd subscription ${subscription?.id ?? ''} when its current period ends?`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "a5df50c4-fb38-502e-8cc5-dfc83357d95e",
+      "name": "Save decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE payment_failures SET status = $2, route = $3, cause = $4, follow_up = $5::boolean, note = $6 WHERE event_id = $1 RETURNING event_id",
+        "options": {
+          "queryReplacement": "={{ [$('Check event id').first().json.eventId, 'decided', $json.route, $json.cause, $json.followUp, $json.note] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "a8aa4510-701f-575d-89d6-ca74a8114db9",
+      "name": "Who acts",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['review', 'owner', 'customer', 'quiet'].indexOf($('Classify failure').first().json.route) }}"
+      }
+    },
+    {
+      "id": "4fd375a4-2600-57de-b95e-a22ded6b8ed4",
+      "name": "Ask risk team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.riskChannel }}"
+        },
+        "text": "={{ $('Classify failure').first().json.teamText }}"
+      },
+      "notes": "The customer hears nothing about a suspicion",
+      "notesInFlow": true
+    },
+    {
+      "id": "996bfe3f-67a1-5e19-b3df-95fa40b6e8cd",
+      "name": "Tell account owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3960,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "={{ $('Classify failure').first().json.teamText }}"
+      }
+    },
+    {
+      "id": "44e43836-90c6-55ea-bb02-fb63d55a8b27",
+      "name": "Email customer",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3960,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Build input').first().json.invoice.email }}",
+        "subject": "={{ $('Classify failure').first().json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('Classify failure').first().json.customerText }}"
+      }
+    },
+    {
+      "id": "ce66a7a6-7c4a-5123-b39f-aade1966adc0",
+      "name": "Needs follow-up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0dc23384-9286-5cef-b083-8474de16d993",
+              "leftValue": "={{ $('Classify failure').first().json.followUp }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f1da0493-2cf4-53f3-a820-7667f4b1ce96",
+      "name": "Give time to pay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "amount": "={{ $('Settings').first().json.followUpDays }}",
+        "unit": "days"
+      },
+      "webhookId": "1595d289-87d9-59df-8012-6496be329c8a"
+    },
+    {
+      "id": "e122c3eb-a39b-5160-88fa-0b8f136c800f",
+      "name": "Read invoice after notice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.stripe.com/v1/invoices/{{ $('Build input').first().json.invoice.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "79dabfa4-2e8d-5cf3-9e59-ed05a8b2681f",
+      "name": "Settled after notice?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6ef02ab4-4ade-5d3f-90f5-b7972dae8ca1",
+              "leftValue": "={{ $json.status !== 'open' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "56fbac64-cae0-51bb-8acb-1b08c233a7ff",
+      "name": "Customer has owner?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5220,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f7c69216-4427-571f-8e68-a832d1c7e544",
+              "leftValue": "={{ $('Classify failure').first().json.route === 'owner' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ced4ee0b-acc3-581c-9a5a-959f18c0b909",
+      "name": "Remind owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5460,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "=Still open after {{ $('Settings').first().json.followUpDays }} days.\n{{ $('Classify failure').first().json.teamText }}"
+      }
+    },
+    {
+      "id": "470137ab-ec41-5894-98cb-d030f8a404db",
+      "name": "Email reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5460,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Build input').first().json.invoice.email }}",
+        "subject": "=Reminder: invoice {{ $('Build input').first().json.invoice.number }} is still open",
+        "emailType": "text",
+        "message": "={{ $('Classify failure').first().json.reminderText }}"
+      }
+    },
+    {
+      "id": "d654a2bf-4d3d-59f6-b46a-d60a8b0a971a",
+      "name": "Give more time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5700,
+        0
+      ],
+      "parameters": {
+        "amount": "={{ $('Settings').first().json.followUpDays }}",
+        "unit": "days"
+      },
+      "webhookId": "ece8acc4-e3e7-57f9-a7cd-951c4f05c6c4"
+    },
+    {
+      "id": "0ff00b1f-d00d-5173-841e-c0640180c54e",
+      "name": "Read invoice after reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5940,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.stripe.com/v1/invoices/{{ $('Build input').first().json.invoice.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "137113d0-afbe-57d3-85c6-cd1d93d842a1",
+      "name": "Settled after reminder?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6180,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7831516d-a6b0-5b4f-b34a-86db45d99c8a",
+              "leftValue": "={{ $json.status !== 'open' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a2f05baa-4a7b-58da-baa2-2c915b12af81",
+      "name": "Subscription to end?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "11365556-544e-5c48-9c3d-a2e2367b7954",
+              "leftValue": "={{ $('Classify failure').first().json.canEnd }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8eb66001-f441-5825-8918-ffafed3a57f9",
+      "name": "Ask to end subscription",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "message": "={{ $('Classify failure').first().json.askText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 3,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "cdd59e91-03c3-599e-913a-6e5f8f637236",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f2c6f1f8-3b6a-5fe6-84b7-fea74cf4b805",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "74327265-7b22-5c3e-a8c9-ad3aaf02519b",
+      "name": "Read invoice before ending",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7200,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.stripe.com/v1/invoices/{{ $('Build input').first().json.invoice.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "The customer may have paid while the question was open",
+      "notesInFlow": true
+    },
+    {
+      "id": "a427846e-1d08-5119-b257-03f1ad2b9829",
+      "name": "Settled at the last moment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "90ac6392-3b1e-5203-87bb-a1e064680cd5",
+              "leftValue": "={{ $json.status !== 'open' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c247abe4-06a5-5a4d-be17-dfe813b870fa",
+      "name": "End subscription at period close",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7680,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.stripe.com/v1/subscriptions/{{ $('Build input').first().json.subscription.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "stripe-version",
+              "value": "2026-12-16.endive"
+            }
+          ]
+        },
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "cancel_at_period_end",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "notes": "Can be undone in Stripe until the period ends",
+      "notesInFlow": true
+    },
+    {
+      "id": "e53363f8-fb0e-5af8-a9e1-f7a5761de478",
+      "name": "Report ending",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7920,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "=Subscription {{ $('Build input').first().json.subscription.id }} ends with its current period. Please tell the customer. If the invoice is paid before, take the cancellation back in Stripe."
+      }
+    },
+    {
+      "id": "7861fb02-5955-5781-b2a6-087c7576ed3c",
+      "name": "Save as ending",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        8160,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id",
+        "options": {
+          "queryReplacement": "={{ [$('Check event id').first().json.eventId, 'subscription ending'] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "66ebd150-731e-5514-97c0-94afc1900f10",
+      "name": "Hand over open debt",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7200,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "=The subscription was not changed and this invoice stays open. Somebody has to decide what happens next.\n{{ $('Classify failure').first().json.teamText }}"
+      }
+    },
+    {
+      "id": "95d2ec97-70f6-5017-9bf5-865698b261a4",
+      "name": "Save as open debt",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        7440,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id",
+        "options": {
+          "queryReplacement": "={{ [$('Check event id').first().json.eventId, 'open debt'] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "a0bc027d-37e0-59f1-b9cb-d4f769426f78",
+      "name": "Is it paid",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8460,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { result: $input.first().json.status === 'paid' ? 'recovered' : 'closed without payment' } }]; // void and uncollectible are settled too"
+      }
+    },
+    {
+      "id": "cd649973-149c-58a9-9cac-49ac61c28239",
+      "name": "Save result",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        8700,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE payment_failures SET status = $2, closed_at = now() WHERE event_id = $1 RETURNING event_id",
+        "options": {
+          "queryReplacement": "={{ [$('Check event id').first().json.eventId, $json.result] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "974824db-bbe3-50c8-928a-298e6f296245",
+      "name": "Report result",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        8940,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "=Invoice {{ $('Build input').first().json.invoice.number }} of {{ $('Build input').first().json.invoice.name || $('Build input').first().json.invoice.customerId }} ({{ $('Classify failure').first().json.amountText }}): {{ $('Is it paid').first().json.result }}."
+      }
+    }
+  ],
+  "connections": {
+    "Stripe event": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check event id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check event id": {
+      "main": [
+        [
+          {
+            "node": "Usable event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usable event?": {
+      "main": [
+        [
+          {
+            "node": "Answer Stripe",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read event from Stripe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer bad request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read event from Stripe": {
+      "main": [
+        [
+          {
+            "node": "Genuine failure?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Genuine failure?": {
+      "main": [
+        [
+          {
+            "node": "Claim event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim event": {
+      "main": [
+        [
+          {
+            "node": "First delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First delivery?": {
+      "main": [
+        [
+          {
+            "node": "Read invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read invoice": {
+      "main": [
+        [
+          {
+            "node": "Still unpaid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still unpaid?": {
+      "main": [
+        [
+          {
+            "node": "Read last payment",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read subscriptions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read open invoices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read managed accounts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read earlier notices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read last payment": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read subscriptions": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read open invoices": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read managed accounts": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read earlier notices": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for facts": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Classify failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify failure": {
+      "main": [
+        [
+          {
+            "node": "Save decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save decision": {
+      "main": [
+        [
+          {
+            "node": "Who acts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who acts": {
+      "main": [
+        [
+          {
+            "node": "Ask risk team",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tell account owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell account owner": {
+      "main": [
+        [
+          {
+            "node": "Needs follow-up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email customer": {
+      "main": [
+        [
+          {
+            "node": "Needs follow-up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs follow-up?": {
+      "main": [
+        [
+          {
+            "node": "Give time to pay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Give time to pay": {
+      "main": [
+        [
+          {
+            "node": "Read invoice after notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read invoice after notice": {
+      "main": [
+        [
+          {
+            "node": "Settled after notice?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settled after notice?": {
+      "main": [
+        [
+          {
+            "node": "Is it paid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Customer has owner?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Customer has owner?": {
+      "main": [
+        [
+          {
+            "node": "Remind owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remind owner": {
+      "main": [
+        [
+          {
+            "node": "Give more time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email reminder": {
+      "main": [
+        [
+          {
+            "node": "Give more time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Give more time": {
+      "main": [
+        [
+          {
+            "node": "Read invoice after reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read invoice after reminder": {
+      "main": [
+        [
+          {
+            "node": "Settled after reminder?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settled after reminder?": {
+      "main": [
+        [
+          {
+            "node": "Is it paid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Subscription to end?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Subscription to end?": {
+      "main": [
+        [
+          {
+            "node": "Ask to end subscription",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hand over open debt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to end subscription": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Read invoice before ending",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hand over open debt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read invoice before ending": {
+      "main": [
+        [
+          {
+            "node": "Settled at the last moment?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settled at the last moment?": {
+      "main": [
+        [
+          {
+            "node": "Is it paid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "End subscription at period close",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "End subscription at period close": {
+      "main": [
+        [
+          {
+            "node": "Report ending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report ending": {
+      "main": [
+        [
+          {
+            "node": "Save as ending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hand over open debt": {
+      "main": [
+        [
+          {
+            "node": "Save as open debt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is it paid": {
+      "main": [
+        [
+          {
+            "node": "Save result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save result": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Stripe event": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "id": "evt_1001",
+            "object": "event",
+            "type": "invoice.payment_failed",
+            "data": {
+              "object": {
+                "id": "in_ignored"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Read event from Stripe": [
+      {
+        "json": {
+          "id": "evt_1001",
+          "object": "event",
+          "type": "invoice.payment_failed",
+          "data": {
+            "object": {
+              "id": "in_501",
+              "customer": "cus_77"
+            }
+          }
+        }
+      }
+    ],
+    "Claim event": [
+      {
+        "json": {
+          "eventId": "evt_1001"
+        }
+      }
+    ],
+    "Read invoice": [
+      {
+        "json": {
+          "id": "in_501",
+          "object": "invoice",
+          "number": "NW-0042",
+          "customer": "cus_77",
+          "customer_email": "mira.lang@example.com",
+          "customer_name": "Mira Lang",
+          "currency": "eur",
+          "amount_remaining": 4900,
+          "attempt_count": 1,
+          "next_payment_attempt": 1773388800,
+          "hosted_invoice_url": "https://invoice.stripe.com/i/acct_example/in_501",
+          "billing_reason": "subscription_cycle",
+          "status": "open",
+          "collection_method": "charge_automatically",
+          "parent": {
+            "type": "subscription_details",
+            "subscription_details": {
+              "subscription": "sub_9"
+            }
+          }
+        }
+      }
+    ],
+    "Read last payment": [
+      {
+        "json": {
+          "object": "list",
+          "has_more": false,
+          "data": [
+            {
+              "id": "inpay_1",
+              "created": 1773133200,
+              "is_default": true,
+              "payment": {
+                "type": "payment_intent",
+                "payment_intent": {
+                  "id": "pi_1",
+                  "last_payment_error": {
+                    "code": "card_declined",
+                    "decline_code": "expired_card",
+                    "advice_code": "do_not_try_again"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Read subscriptions": [
+      {
+        "json": {
+          "data": [
+            {
+              "id": "sub_8",
+              "status": "canceled",
+              "cancel_at_period_end": false,
+              "cancel_at": null
+            },
+            {
+              "id": "sub_9",
+              "status": "past_due",
+              "cancel_at_period_end": false,
+              "cancel_at": null
+            }
+          ]
+        }
+      }
+    ],
+    "Read open invoices": [
+      {
+        "json": {
+          "data": [
+            {
+              "id": "in_501",
+              "object": "invoice",
+              "number": "NW-0042",
+              "customer": "cus_77",
+              "customer_email": "mira.lang@example.com",
+              "customer_name": "Mira Lang",
+              "currency": "eur",
+              "amount_remaining": 4900,
+              "attempt_count": 1,
+              "next_payment_attempt": 1773388800,
+              "hosted_invoice_url": "https://invoice.stripe.com/i/acct_example/in_501",
+              "billing_reason": "subscription_cycle",
+              "status": "open",
+              "collection_method": "charge_automatically",
+              "parent": {
+                "type": "subscription_details",
+                "subscription_details": {
+                  "subscription": "sub_9"
+                }
+              }
+            },
+            {
+              "id": "in_480",
+              "object": "invoice",
+              "number": "NW-0031",
+              "customer": "cus_77",
+              "customer_email": "mira.lang@example.com",
+              "customer_name": "Mira Lang",
+              "currency": "eur",
+              "amount_remaining": 1250,
+              "attempt_count": 1,
+              "next_payment_attempt": 1773388800,
+              "hosted_invoice_url": "https://invoice.stripe.com/i/acct_example/in_501",
+              "billing_reason": "subscription_cycle",
+              "status": "open",
+              "collection_method": "charge_automatically",
+              "parent": {
+                "type": "subscription_details",
+                "subscription_details": {
+                  "subscription": "sub_9"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Read managed accounts": [
+      {
+        "json": {
+          "customerId": "cus_12",
+          "owner": "Ines"
+        }
+      }
+    ],
+    "Read earlier notices": [
+      {
+        "json": {
+          "invoiceId": "in_480",
+          "followUp": false,
+          "sentAt": "2026-02-20T10:00:00Z"
+        }
+      }
+    ],
+    "Save decision": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask risk team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell account owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email customer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Give time to pay": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read invoice after notice": [
+      {
+        "json": {
+          "id": "in_501",
+          "object": "invoice",
+          "number": "NW-0042",
+          "customer": "cus_77",
+          "customer_email": "mira.lang@example.com",
+          "customer_name": "Mira Lang",
+          "currency": "eur",
+          "amount_remaining": 4900,
+          "attempt_count": 1,
+          "next_payment_attempt": 1773388800,
+          "hosted_invoice_url": "https://invoice.stripe.com/i/acct_example/in_501",
+          "billing_reason": "subscription_cycle",
+          "status": "open",
+          "collection_method": "charge_automatically",
+          "parent": {
+            "type": "subscription_details",
+            "subscription_details": {
+              "subscription": "sub_9"
+            }
+          }
+        }
+      }
+    ],
+    "Remind owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email reminder": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Give more time": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read invoice after reminder": [
+      {
+        "json": {
+          "id": "in_501",
+          "object": "invoice",
+          "number": "NW-0042",
+          "customer": "cus_77",
+          "customer_email": "mira.lang@example.com",
+          "customer_name": "Mira Lang",
+          "currency": "eur",
+          "amount_remaining": 4900,
+          "attempt_count": 1,
+          "next_payment_attempt": 1773388800,
+          "hosted_invoice_url": "https://invoice.stripe.com/i/acct_example/in_501",
+          "billing_reason": "subscription_cycle",
+          "status": "open",
+          "collection_method": "charge_automatically",
+          "parent": {
+            "type": "subscription_details",
+            "subscription_details": {
+              "subscription": "sub_9"
+            }
+          }
+        }
+      }
+    ],
+    "Ask to end subscription": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Read invoice before ending": [
+      {
+        "json": {
+          "id": "in_501",
+          "object": "invoice",
+          "number": "NW-0042",
+          "customer": "cus_77",
+          "customer_email": "mira.lang@example.com",
+          "customer_name": "Mira Lang",
+          "currency": "eur",
+          "amount_remaining": 4900,
+          "attempt_count": 1,
+          "next_payment_attempt": 1773388800,
+          "hosted_invoice_url": "https://invoice.stripe.com/i/acct_example/in_501",
+          "billing_reason": "subscription_cycle",
+          "status": "open",
+          "collection_method": "charge_automatically",
+          "parent": {
+            "type": "subscription_details",
+            "subscription_details": {
+              "subscription": "sub_9"
+            }
+          }
+        }
+      }
+    ],
+    "End subscription at period close": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report ending": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save as ending": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Hand over open debt": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save as open debt": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save result": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report result": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

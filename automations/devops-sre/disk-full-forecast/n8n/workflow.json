@@ -1,0 +1,1534 @@
+{
+  "name": "Disk-full forecast with one ticket per volume",
+  "nodes": [
+    {
+      "id": "34ac271a-cef4-5296-a800-76bf2c34b76e",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Disk-full forecast with one ticket per volume\nWorks out every hour how long each volume has before it runs out of space or inodes, pages only for the urgent ones, keeps one Jira ticket per volume and says when monitoring itself is blind.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with tabs Volumes (instance, mountpoint, owner, pageable, muteUntil) and Findings (key, level, issueKey, hoursLeft, loggedAt).\n2. Set the Prometheus address, sheet ID, Slack channel and Jira project in Settings. Add the Prometheus token as a header credential.\n3. Store the PagerDuty Events API v2 key in a Custom Auth credential as {\"body\": {\"routing_key\": \"...\"}}. The programs read PAGERDUTY_ROUTING_KEY and PROMETHEUS_TOKEN.\n4. Run it for a few days against your own volumes and mute the ones with known sawtooth patterns.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 499
+      }
+    },
+    {
+      "id": "50c689a4-9ab7-5a4f-89ab-bc46b84909a4",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "e9f881ae-7016-5d25-b6bf-6b585e7bb710",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read Prometheus",
+        "width": 460,
+        "height": 890,
+        "color": 3
+      }
+    },
+    {
+      "id": "6bfb6e47-83e8-5361-846c-75075b9c8785",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1730,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Forecast",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "ac6254e0-14a8-56f1-a0c2-d826084e50a8",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Page and clear",
+        "width": 460,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "02d3361d-ec6e-5f53-a46d-20d3c52d66b3",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Track in Jira",
+        "width": 700,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "0c7ddf7d-d488-5056-9257-bfaafa576cdf",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4070,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Summarise",
+        "width": 460,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "fc06846c-9e4a-5821-8b47-5a3884650f53",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fe7c7796-dfd0-5027-ae6f-7bda067a053c",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"prometheusUrl\": \"https://prometheus.example.com\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#infra-alerts\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "9d95deca-9402-5183-92bd-d7c04a5bdfdc",
+      "name": "Read volume register",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Volumes"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "842da5bb-95d7-5ee0-bb06-46c1f625b9c1",
+      "name": "Read open findings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "f627cbeb-b22f-5927-b4a1-58b35e4cbd54",
+      "name": "Set query window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// The last 24 hours, one sample an hour.\nconst now = new Date().toISOString();\nconst end = Math.floor(Date.parse(now) / 1000);\nreturn [{ json: { now, end, start: end - 86400, filter: '{fstype!~\"tmpfs|overlay|squashfs|ramfs\"}' } }];"
+      }
+    },
+    {
+      "id": "6147e132-5eaf-5bf9-ad70-fd2ddb11f1d1",
+      "name": "Fetch free space",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query_range",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=node_filesystem_avail_bytes{{ $json.filter }}"
+            },
+            {
+              "name": "start",
+              "value": "={{ $json.start }}"
+            },
+            {
+              "name": "end",
+              "value": "={{ $json.end }}"
+            },
+            {
+              "name": "step",
+              "value": "3600"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "ff059719-8565-5b22-8a8d-709825c37294",
+      "name": "Fetch volume size",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=node_filesystem_size_bytes{{ $json.filter }}"
+            },
+            {
+              "name": "time",
+              "value": "={{ $json.end }}"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "142cbdb5-7eca-58f6-aa25-12d5b59fc942",
+      "name": "Fetch free inodes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query_range",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=node_filesystem_files_free{{ $json.filter }}"
+            },
+            {
+              "name": "start",
+              "value": "={{ $json.start }}"
+            },
+            {
+              "name": "end",
+              "value": "={{ $json.end }}"
+            },
+            {
+              "name": "step",
+              "value": "3600"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A volume can run out of inodes with space to spare",
+      "notesInFlow": true
+    },
+    {
+      "id": "03951368-4deb-59e3-a2bd-82e2063bd346",
+      "name": "Fetch inode total",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        600
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.prometheusUrl }}/api/v1/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=node_filesystem_files{{ $json.filter }}"
+            },
+            {
+              "name": "time",
+              "value": "={{ $json.end }}"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "b61a745c-067a-5285-b0af-dfa9781f2c28",
+      "name": "Wait for all metrics",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "e14eaa27-5382-5ce2-982d-8b13d2e10e63",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const names = ['Fetch free space', 'Fetch volume size', 'Fetch free inodes', 'Fetch inode total'];\nconst replies = names.map((n) => $(n).first().json);\nconst bad = replies.findIndex((r) => r.status !== 'success');\nconst metricsError = bad < 0 ? null : `${names[bad]}: ${String(replies[bad].error?.message ?? replies[bad].error ?? 'unexpected answer')}`;\nconst [free, size, inodesFree, inodes] = replies.map((r) => (bad < 0 ? r.data.result : []));\nconst key = (s) => `${s.metric.instance} ${s.metric.mountpoint}`;\nconst find = (list, k) => list.find((s) => key(s) === k);\nconst points = (s) => (s ? s.values.map(([t, v]) => [Number(t), Number(v)]) : []);\nconst rows = (name) => $(name).all().map((i) => i.json);\n\nconst volumes = free.map((s) => ({\n  instance: s.metric.instance, mountpoint: s.metric.mountpoint,\n  sizeBytes: Number(find(size, key(s))?.value[1] ?? 0), free: points(s),\n  inodesTotal: Number(find(inodes, key(s))?.value[1] ?? 0), inodesFree: points(find(inodesFree, key(s))),\n}));\nconst registered = rows('Read volume register').filter((r) => r.instance).map((r) => ({\n  key: `${r.instance} ${r.mountpoint}`, owner: String(r.owner ?? ''), pageable: String(r.pageable).toLowerCase() !== 'no', muteUntil: String(r.muteUntil ?? ''),\n}));\n// The log is append-only: the last row for a volume is its state.\nconst latest = new Map(rows('Read open findings').filter((r) => r.key).map((r) => [r.key, r]));\nconst findings = [...latest.values()].filter((r) => r.level !== 'ok').map((r) => ({ key: r.key, level: r.level, issueKey: r.issueKey }));\nreturn [{ json: { now: $('Set query window').first().json.now, metricsError, volumes, registered, findings } }];"
+      }
+    },
+    {
+      "id": "875a6990-4ab8-5d99-af5f-5b9985854cf8",
+      "name": "Forecast volumes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst RANK = { ok: 0, ticket: 1, page: 2 };\nconst within = (hours, limit) => hours !== null && hours <= limit;\n\n// A jump of more than 5% of the volume is a clean-up or a resize. Only the data after it describes the current trend.\nfunction segment(points, total) {\n  let from = 0;\n  for (let i = 1; i < points.length; i += 1) if (points[i][1] - points[i - 1][1] > 0.05 * total) from = i;\n  return points.slice(from);\n}\n\n// Hours until zero, from a least-squares line. Null when there is too little data or the free amount is not falling.\nfunction hoursLeft(points, now, least) {\n  if (points.length < least) return null;\n  const x = points.map((p) => (p[0] - now) / 3600);\n  const mx = x.reduce((s, v) => s + v, 0) / x.length;\n  const my = points.reduce((s, p) => s + p[1], 0) / points.length;\n  const top = x.reduce((s, v, i) => s + (v - mx) * (points[i][1] - my), 0);\n  const bottom = x.reduce((s, v) => s + (v - mx) ** 2, 0);\n  return bottom > 0 && top < 0 ? round(points.at(-1)[1] / (-top / bottom)) : null;\n}\n\nfunction assess(points, total, now) {\n  const data = segment(points, total);\n  const recentHours = hoursLeft(data.filter((p) => p[0] >= now - 6 * 3600), now, 3);\n  const dayHours = hoursLeft(data, now, 4);\n  const freePct = round((data.at(-1)[1] / total) * 100);\n  const known = data.length >= 4;\n  const page = freePct < 3 || within(recentHours, 4) || (within(recentHours, 24) && within(dayHours, 48) && freePct <= 40);\n  const ticket = freePct < 10 || within(dayHours, 336) || within(recentHours, 24);\n  return {\n    level: page ? 'page' : ticket ? 'ticket' : 'ok', freePct, recentHours, dayHours,\n    holdsPage: !(known && freePct >= 5 && !within(recentHours, 48)),\n    holdsTicket: !(known && freePct >= 12 && !within(dayHours, 504)),\n  };\n}\n\nmodule.exports = function run({ now, metricsError, volumes, registered, findings }) {\n  const empty = { pages: [], resolves: [], tickets: [], updates: [], recoveries: [], missing: [], muted: [], volumes: [] };\n  if (metricsError) return { status: 'blind', ...empty, message: `:warning: Disk forecast could not read Prometheus, so no volume was checked: ${metricsError}` };\n\n  const at = Date.parse(now) / 1000;\n  const out = { status: 'ok', ...empty, message: '' };\n  const seen = new Set();\n  const lines = [];\n  for (const v of volumes) {\n    const key = `${v.instance} ${v.mountpoint}`;\n    if (!(v.sizeBytes > 0) || !v.free.length) continue;\n    seen.add(key);\n    const space = { cause: 'space', ...assess(v.free, v.sizeBytes, at) };\n    const inodes = v.inodesTotal > 0 && v.inodesFree.length ? { cause: 'inodes', ...assess(v.inodesFree, v.inodesTotal, at) } : null;\n    const worst = inodes && RANK[inodes.level] > RANK[space.level] ? inodes : space;\n    const parts = [space, ...(inodes ? [inodes] : [])];\n    const info = registered.find((r) => r.key === key) ?? {};\n    const open = findings.find((f) => f.key === key);\n    const before = open ? open.level : 'ok';\n\n    let level = worst.level;\n    // Hysteresis: an alert clears only when the trend is clearly safe again, so it does not flap.\n    if (before === 'page' && level !== 'page' && parts.some((p) => p.holdsPage)) level = 'page';\n    if (before !== 'ok' && level === 'ok' && parts.some((p) => p.holdsTicket)) level = 'ticket';\n    const noPager = level === 'page' && info.pageable === false;\n    if (noPager) level = 'ticket';\n    const muted = level === 'ticket' && before === 'ok' && Boolean(info.muteUntil) && info.muteUntil >= now.slice(0, 10);\n    if (muted) { out.muted.push(key); level = 'ok'; }\n\n    const hours = worst.recentHours ?? worst.dayHours;\n    const eta = hours === null ? 'no downward trend' : `full in about ${hours} h`;\n    const text = `${v.instance} ${v.mountpoint}: ${worst.freePct}% ${worst.cause === 'space' ? 'space' : 'inodes'} free, ${eta}`;\n    const owner = info.owner || 'no owner registered';\n    const dedupKey = `disk:${v.instance}:${v.mountpoint}`;\n    out.volumes.push({ key, level, cause: worst.cause, freePct: worst.freePct, hoursLeft: hours });\n\n    if (level === 'page' && before !== 'page') out.pages.push({ dedupKey, summary: text, source: v.instance, owner });\n    if (before === 'page' && level !== 'page') out.resolves.push({ dedupKey });\n    if (level !== 'ok' && !open) {\n      out.tickets.push({ key, level, hoursLeft: hours, summary: `Disk filling up: ${v.instance} ${v.mountpoint}`,\n        description: [text, `Owner: ${owner}`, `Last 6 hours: ${worst.recentHours ?? 'flat'} h left. Last 24 hours: ${worst.dayHours ?? 'flat'} h left.`,\n          noPager ? 'Urgent, but this volume is marked as not pageable.' : 'Free space or grow the volume before it fills.'].join('\\n') });\n      lines.push(`• ${level === 'page' ? 'PAGE' : 'ticket'} ${text} (${owner})`);\n    } else if (level !== 'ok' && level !== before) {\n      out.updates.push({ key, level, hoursLeft: hours, issueKey: open.issueKey, comment: `${level === 'page' ? 'Now urgent' : 'No longer urgent'}: ${text}` });\n      lines.push(`• ${level === 'page' ? 'now PAGE' : 'calmer'} ${text} (${open.issueKey})`);\n    } else if (level === 'ok' && open) {\n      out.recoveries.push({ key, issueKey: open.issueKey, comment: `Recovered: ${text}. Check the cause before closing.` });\n      lines.push(`• recovered ${text} (${open.issueKey})`);\n    }\n  }\n  out.missing = registered.map((r) => r.key).filter((k) => !seen.has(k));\n  // Silent volumes are repeated once a day, not every hour.\n  if (out.missing.length && (lines.length || now.slice(11, 13) === '08')) lines.push(`• no metrics from: ${out.missing.join(', ')}`);\n  if (lines.length) out.message = [`Disk forecast, ${out.volumes.length} volume(s) checked:`, ...lines].join('\\n');\n  return out;\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "c80f7406-61bf-5a21-acb5-aea62496d28d",
+      "name": "Metrics readable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "67e24efd-1f5a-5b82-a0ba-ff3deb24ce46",
+              "leftValue": "={{ $json.status === 'ok' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "363b6b51-4770-5619-8863-49c70cdf2b98",
+      "name": "Warn that monitoring is blind",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.message }}"
+      }
+    },
+    {
+      "id": "bdc938a8-12ce-5753-84f0-7a6bd5324b85",
+      "name": "One item per page",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "pages",
+        "options": {}
+      }
+    },
+    {
+      "id": "d8238236-eb18-54f2-80a9-6fbe3bd67131",
+      "name": "Page on-call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'trigger', dedup_key: $json.dedupKey, payload: { summary: $json.summary, source: $json.source, severity: 'critical', custom_details: { owner: $json.owner } } }) }}",
+        "options": {}
+      },
+      "notes": "The credential adds routing_key to the body",
+      "notesInFlow": true
+    },
+    {
+      "id": "23207a68-0d2b-5754-80b6-d089f5e99810",
+      "name": "One item per cleared page",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2820,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "resolves",
+        "options": {}
+      }
+    },
+    {
+      "id": "62771de9-941b-5245-8bc2-8666ff136c76",
+      "name": "Resolve page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3060,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'resolve', dedup_key: $json.dedupKey }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "10736582-0173-50f5-9813-6ab857567fc0",
+      "name": "One item per new ticket",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "tickets",
+        "options": {}
+      }
+    },
+    {
+      "id": "535b3adc-4917-5ecc-9cc5-60cd4926e5f5",
+      "name": "Open ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.summary }}",
+        "additionalFields": {
+          "description": "={{ $json.description }}"
+        }
+      }
+    },
+    {
+      "id": "ce7817f1-d1fa-5c15-b476-eb3be57ca19c",
+      "name": "Record ticket",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "={{ $('One item per new ticket').item.json.key }}",
+            "level": "={{ $('One item per new ticket').item.json.level }}",
+            "issueKey": "={{ $json.key }}",
+            "hoursLeft": "={{ $('One item per new ticket').item.json.hoursLeft }}",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "34da92a6-e368-59ad-805b-8c99b5e57e04",
+      "name": "One item per changed ticket",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3360,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "updates",
+        "options": {}
+      }
+    },
+    {
+      "id": "5eefe983-c137-5f7b-99bb-9cff4381f1a6",
+      "name": "Comment change",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        200
+      ],
+      "parameters": {
+        "resource": "issueComment",
+        "operation": "add",
+        "issueKey": "={{ $json.issueKey }}",
+        "comment": "={{ $json.comment }}"
+      }
+    },
+    {
+      "id": "0c595871-6110-5237-b4e9-16bd36431458",
+      "name": "Record change",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "={{ $('One item per changed ticket').item.json.key }}",
+            "level": "={{ $('One item per changed ticket').item.json.level }}",
+            "issueKey": "={{ $('One item per changed ticket').item.json.issueKey }}",
+            "hoursLeft": "={{ $('One item per changed ticket').item.json.hoursLeft }}",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "9545ecf9-8f4d-5a71-a922-3e26e8689323",
+      "name": "One item per recovery",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3360,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "recoveries",
+        "options": {}
+      }
+    },
+    {
+      "id": "7b54c5eb-aa30-5e7a-a7dc-727f8b4a4f41",
+      "name": "Comment recovery",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        400
+      ],
+      "parameters": {
+        "resource": "issueComment",
+        "operation": "add",
+        "issueKey": "={{ $json.issueKey }}",
+        "comment": "={{ $json.comment }}"
+      }
+    },
+    {
+      "id": "947b99d5-2157-53e0-b38a-d836b18e2e37",
+      "name": "Record recovery",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3840,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Findings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "={{ $('One item per recovery').item.json.key }}",
+            "level": "ok",
+            "issueKey": "={{ $('One item per recovery').item.json.issueKey }}",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "A person closes the ticket",
+      "notesInFlow": true
+    },
+    {
+      "id": "644453b8-1cae-505c-ae8a-b4b42158f8f8",
+      "name": "Anything changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "619ccf64-cd6c-54ef-9a68-eaa9b71efcdb",
+              "leftValue": "={{ $json.message !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ca8a82d7-f0c5-5b22-ac76-da2e884ba1f8",
+      "name": "Post summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.message }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read volume register",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read volume register": {
+      "main": [
+        [
+          {
+            "node": "Read open findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open findings": {
+      "main": [
+        [
+          {
+            "node": "Set query window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set query window": {
+      "main": [
+        [
+          {
+            "node": "Fetch free space",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch volume size",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch free inodes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch inode total",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch free space": {
+      "main": [
+        [
+          {
+            "node": "Wait for all metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch volume size": {
+      "main": [
+        [
+          {
+            "node": "Wait for all metrics",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch free inodes": {
+      "main": [
+        [
+          {
+            "node": "Wait for all metrics",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Fetch inode total": {
+      "main": [
+        [
+          {
+            "node": "Wait for all metrics",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for all metrics": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Forecast volumes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forecast volumes": {
+      "main": [
+        [
+          {
+            "node": "Metrics readable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Metrics readable?": {
+      "main": [
+        [
+          {
+            "node": "One item per page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per cleared page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per new ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per changed ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per recovery",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything changed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warn that monitoring is blind",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per page": {
+      "main": [
+        [
+          {
+            "node": "Page on-call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per cleared page": {
+      "main": [
+        [
+          {
+            "node": "Resolve page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per new ticket": {
+      "main": [
+        [
+          {
+            "node": "Open ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open ticket": {
+      "main": [
+        [
+          {
+            "node": "Record ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per changed ticket": {
+      "main": [
+        [
+          {
+            "node": "Comment change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Comment change": {
+      "main": [
+        [
+          {
+            "node": "Record change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per recovery": {
+      "main": [
+        [
+          {
+            "node": "Comment recovery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Comment recovery": {
+      "main": [
+        [
+          {
+            "node": "Record recovery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything changed?": {
+      "main": [
+        [
+          {
+            "node": "Post summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every hour": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read volume register": [
+      {
+        "json": {
+          "instance": "db-01:9100",
+          "mountpoint": "/var/lib/postgresql",
+          "owner": "dana@example.com",
+          "pageable": "yes",
+          "muteUntil": ""
+        }
+      },
+      {
+        "json": {
+          "instance": "web-01:9100",
+          "mountpoint": "/var/log",
+          "owner": "sam@example.com",
+          "pageable": "yes",
+          "muteUntil": ""
+        }
+      },
+      {
+        "json": {
+          "instance": "backup-01:9100",
+          "mountpoint": "/backup",
+          "owner": "lee@example.com",
+          "pageable": "no",
+          "muteUntil": ""
+        }
+      }
+    ],
+    "Read open findings": [
+      {
+        "json": {
+          "key": "app-01:9100 /",
+          "level": "ticket",
+          "issueKey": "OPS-90",
+          "hoursLeft": 200,
+          "loggedAt": "2026-01-02T08:00:00.000Z"
+        }
+      }
+    ],
+    "Fetch free space": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "matrix",
+            "result": [
+              {
+                "metric": {
+                  "instance": "db-01:9100",
+                  "mountpoint": "/var/lib/postgresql"
+                },
+                "values": [
+                  [
+                    1767513600,
+                    "180000000000"
+                  ],
+                  [
+                    1767535200,
+                    "150000000000"
+                  ],
+                  [
+                    1767556800,
+                    "120000000000"
+                  ],
+                  [
+                    1767578400,
+                    "90000000000"
+                  ],
+                  [
+                    1767582000,
+                    "85000000000"
+                  ],
+                  [
+                    1767585600,
+                    "80000000000"
+                  ],
+                  [
+                    1767589200,
+                    "75000000000"
+                  ],
+                  [
+                    1767592800,
+                    "70000000000"
+                  ],
+                  [
+                    1767596400,
+                    "65000000000"
+                  ],
+                  [
+                    1767600000,
+                    "60000000000"
+                  ]
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "web-01:9100",
+                  "mountpoint": "/var/log"
+                },
+                "values": [
+                  [
+                    1767513600,
+                    "46000000000"
+                  ],
+                  [
+                    1767535200,
+                    "44500000000"
+                  ],
+                  [
+                    1767556800,
+                    "43000000000"
+                  ],
+                  [
+                    1767578400,
+                    "41500000000"
+                  ],
+                  [
+                    1767582000,
+                    "41250000000"
+                  ],
+                  [
+                    1767585600,
+                    "41000000000"
+                  ],
+                  [
+                    1767589200,
+                    "40750000000"
+                  ],
+                  [
+                    1767592800,
+                    "40500000000"
+                  ],
+                  [
+                    1767596400,
+                    "40250000000"
+                  ],
+                  [
+                    1767600000,
+                    "40000000000"
+                  ]
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "app-01:9100",
+                  "mountpoint": "/"
+                },
+                "values": [
+                  [
+                    1767513600,
+                    "55000000000"
+                  ],
+                  [
+                    1767535200,
+                    "55000000000"
+                  ],
+                  [
+                    1767556800,
+                    "55000000000"
+                  ],
+                  [
+                    1767578400,
+                    "55000000000"
+                  ],
+                  [
+                    1767582000,
+                    "55000000000"
+                  ],
+                  [
+                    1767585600,
+                    "55000000000"
+                  ],
+                  [
+                    1767589200,
+                    "55000000000"
+                  ],
+                  [
+                    1767592800,
+                    "55000000000"
+                  ],
+                  [
+                    1767596400,
+                    "55000000000"
+                  ],
+                  [
+                    1767600000,
+                    "55000000000"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Fetch volume size": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "instance": "db-01:9100",
+                  "mountpoint": "/var/lib/postgresql"
+                },
+                "value": [
+                  1767600000,
+                  "500000000000"
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "web-01:9100",
+                  "mountpoint": "/var/log"
+                },
+                "value": [
+                  1767600000,
+                  "100000000000"
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "app-01:9100",
+                  "mountpoint": "/"
+                },
+                "value": [
+                  1767600000,
+                  "100000000000"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Fetch free inodes": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "matrix",
+            "result": [
+              {
+                "metric": {
+                  "instance": "db-01:9100",
+                  "mountpoint": "/var/lib/postgresql"
+                },
+                "values": [
+                  [
+                    1767513600,
+                    "30000000"
+                  ],
+                  [
+                    1767535200,
+                    "30000000"
+                  ],
+                  [
+                    1767556800,
+                    "30000000"
+                  ],
+                  [
+                    1767578400,
+                    "30000000"
+                  ],
+                  [
+                    1767582000,
+                    "30000000"
+                  ],
+                  [
+                    1767585600,
+                    "30000000"
+                  ],
+                  [
+                    1767589200,
+                    "30000000"
+                  ],
+                  [
+                    1767592800,
+                    "30000000"
+                  ],
+                  [
+                    1767596400,
+                    "30000000"
+                  ],
+                  [
+                    1767600000,
+                    "30000000"
+                  ]
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "web-01:9100",
+                  "mountpoint": "/var/log"
+                },
+                "values": [
+                  [
+                    1767513600,
+                    "6000000"
+                  ],
+                  [
+                    1767535200,
+                    "6000000"
+                  ],
+                  [
+                    1767556800,
+                    "6000000"
+                  ],
+                  [
+                    1767578400,
+                    "6000000"
+                  ],
+                  [
+                    1767582000,
+                    "6000000"
+                  ],
+                  [
+                    1767585600,
+                    "6000000"
+                  ],
+                  [
+                    1767589200,
+                    "6000000"
+                  ],
+                  [
+                    1767592800,
+                    "6000000"
+                  ],
+                  [
+                    1767596400,
+                    "6000000"
+                  ],
+                  [
+                    1767600000,
+                    "6000000"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Fetch inode total": [
+      {
+        "json": {
+          "status": "success",
+          "data": {
+            "resultType": "vector",
+            "result": [
+              {
+                "metric": {
+                  "instance": "db-01:9100",
+                  "mountpoint": "/var/lib/postgresql"
+                },
+                "value": [
+                  1767600000,
+                  "32768000"
+                ]
+              },
+              {
+                "metric": {
+                  "instance": "web-01:9100",
+                  "mountpoint": "/var/log"
+                },
+                "value": [
+                  1767600000,
+                  "6553600"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Warn that monitoring is blind": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page on-call": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Resolve page": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open ticket": [
+      {
+        "json": {
+          "id": "10501",
+          "key": "OPS-101"
+        }
+      },
+      {
+        "json": {
+          "id": "10502",
+          "key": "OPS-102"
+        }
+      }
+    ],
+    "Record ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Comment change": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record change": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Comment recovery": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record recovery": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

@@ -1,0 +1,68 @@
+title: Month-end close tracker that checks the ledger
+summary: Works out each morning which close tasks can be done now, checks finished tasks against Xero, forecasts the closing day, and follows the period until it is really locked.
+effort: L
+tags: [month-end, close, xero, checklist, controller]
+problem: >
+  Most finance teams run the close from a checklist in a spreadsheet. The list shows what is ticked, not what is true. A task is marked done while bills are still in draft.
+  Someone waits two days for a colleague who did not know that anyone was waiting. The controller learns on workday 5 that the books will close on workday 8.
+  A reminder to everybody about everything does not help, because most people on the list cannot start yet.
+who: [Controllers, Finance managers, Accounting firms that close books for clients]
+bottlenecks:
+  - {before: Everyone gets the same reminder, after: "Only people who can start today get an email, with the names of those who wait for them"}
+  - {before: A tick in the list is believed, after: "Bank, drafts, suspense and trial balance are checked in Xero, and a task that does not hold is reopened"}
+  - {before: The delay is noticed on the target day, after: The closing day is forecast every morning from the chain of open tasks}
+  - {before: The period is signed off but never locked, after: The lock date is read back from Xero before the period counts as closed}
+trigger: {type: schedule, detail: "08:00 on weekdays. It stops on public holidays and once the period is closed."}
+inputs:
+  - {name: tasks, type: "array of {id, name, owner, dueWorkday, days, dependsOn, check, status}", source: Tasks and Status tabs, required: true, notes: "days may be a fraction. check is bank, drafts, suspense, balance or empty"}
+  - {name: evidence, type: "{suspense, difference, drafts, unreconciled}", source: Xero, required: true, notes: State of the ledger for the period}
+  - {name: "workday, targetWorkday", type: number, source: Public holidays and Settings, required: true, notes: Working days since the start of the month}
+  - {name: "period, periodEnd", type: text, source: Date of the run, required: true, notes: The month before the run}
+  - {name: lockDate, type: date or null, source: Xero organisation, required: true}
+  - {name: previous, type: "{outcome, forecast} or null", source: Runs tab, required: true}
+outputs:
+  - {name: stage, type: "working, signoff, lock, closed or plan", destination: Routing}
+  - {name: "forecast, critical", type: "number, array of task ids", destination: Slack and Runs tab, notes: The expected closing workday and the tasks that set it}
+  - {name: reopened, type: "array of {taskId, name, owner, reason}", destination: Status tab}
+  - {name: owners, type: "array of {owner, taskIds, text}", destination: Gmail, notes: One email for each person who can work today}
+  - {name: "escalate, escalation", type: "boolean, text", destination: Email to the controller}
+  - {name: board, type: text, destination: Slack}
+steps:
+  - {name: Every weekday, kind: trigger, detail: Starts at 08:00., make: Scheduler, zapier: Schedule}
+  - {name: Work out the day, kind: logic, detail: "Counts working days with the public holidays of your region.", make: "HTTP, Tools", zapier: "Webhooks, Code"}
+  - {name: Read tasks and status, kind: fetch, detail: "Reads the plan, the last status of each task and earlier runs.", make: Google Sheets, zapier: Google Sheets}
+  - {name: Read evidence from Xero, kind: fetch, detail: "Trial balance, unapproved invoices, unreconciled bank lines and the lock date.", make: Xero, zapier: Webhooks by Zapier}
+  - {name: Weigh the close, kind: logic, detail: "Checks the plan, reopens tasks, finds what can start and forecasts the closing day.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route by stage, kind: decision, detail: "Five paths, from work in progress to closed.", make: Router, zapier: Paths}
+  - {name: Email owner, kind: action, detail: One email for each person who can start now., make: Gmail, zapier: Gmail}
+  - {name: Email controller, kind: action, detail: Only when the forecast moves past the target or a decisive task is 2 days late., make: Gmail, zapier: Gmail}
+  - {name: Ask for sign-off, kind: human, detail: The controller signs off when all tasks hold., make: Slack, zapier: Slack}
+  - {name: Log the run, kind: store, detail: Keeps the forecast and outcome of each day., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "A task can start when every task it depends on is done and holds."
+  - "A done task is reopened when its check fails: unreconciled bank lines, draft or submitted invoices, a suspense balance, or a trial balance that does not add up. It is also reopened when it was ticked before a task it depends on."
+  - "The forecast follows the longest chain of open tasks from today. It assumes that a person can work on several tasks at once."
+  - "The controller hears about it when the forecast is past the target and differs from the last run, or when a task that sets the date can start and is 2 or more workdays late."
+  - "The target of 5 workdays comes from a common close checklist. Change it to your own."
+  - "A period is closed only when Xero shows a lock date on or after its last day. A sign-off alone is not enough."
+  - "A plan with a loop, a missing owner or an unknown dependency stops the tracking, and the controller gets the list of errors."
+failure_modes:
+  - {what: Xero or the holiday service does not answer, handling: "The run stops before anything is sent. Set an error workflow in n8n so that somebody sees it"}
+  - {what: The controller does not answer, handling: "After 20 hours it counts as no, and the question returns on the next working day"}
+  - {what: Somebody posts into the period after sign-off, handling: "The checks run again until the lock date is set. If one fails, the task is reopened"}
+  - {what: The books were locked while tasks are open, handling: The board in Slack says so in its second line}
+idempotency: "Each run reads the last status and the last run of the period. A second run on the same day sends the emails again but does not reopen a task twice, because a reopened task is no longer done."
+security: "The Xero connection only needs read scopes. The channel shows account balances only when the suspense or trial balance check fails. Sign-off is a button in Slack, so keep the channel to people who may press it."
+limits: "The Xero API shows the lock date but offers no way to set it, so a person does that. Manual journals in draft are not checked. The forecast knows nothing about holidays of staff. On the first day of a new month the tracker moves to the next period, even if the old one was never locked. Tasks without a check are taken on trust."
+metrics: [Workday on which each period was locked, Tasks reopened by a check, Difference between the first forecast and the real closing day]
+setup:
+  - "Create a Google Sheet. Tasks: id, name, owner, dueWorkday, days, dependsOn, check. Status: period, taskId, status, by, on, note. Runs: period, on, workday, done, tasks, forecast, outcome."
+  - "Fill Tasks with your own close. Put the ids of earlier tasks in dependsOn, separated by commas. The owner is an email address."
+  - "Finish a task by adding a row to Status with the period (such as 2026-03), the task id and the word done."
+  - "Set the country, the region, the target day and the code of your suspense account in Settings."
+  - "Connect Xero with read access to reports, transactions and settings, and connect Google Sheets, Slack and Gmail."
+sources:
+  - {title: "Numeric: the month-end close process", url: "https://www.numeric.io/blog/month-end-close-process", note: How teams order the close and where it stalls}
+  - {title: "Rework: month-end close checklist", url: "https://resources.rework.com/guides/controller-playbooks/month-end-close-checklist", note: "A day by day plan with a lock on day 5, and benchmark closing times"}
+  - {title: "Xero OpenAPI description", url: "https://raw.githubusercontent.com/XeroAPI/Xero-OpenAPI/master/xero_accounting.yaml", note: "Trial balance layout, invoice filters and PeriodLockDate"}
+  - {title: "Nager.Date public holidays", url: "https://date.nager.at/api/v3/PublicHolidays/2026/GB", note: "Holidays by country and region, without a key"}

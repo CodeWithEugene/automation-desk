@@ -1,0 +1,1374 @@
+{
+  "name": "Pull request reviewer assignment by ownership and load",
+  "nodes": [
+    {
+      "id": "e2d159c8-cb79-5f4a-b257-9054236fe10f",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Pull request reviewer assignment by ownership and load\nPicks reviewers for a new pull request from CODEOWNERS, open review load, holidays and risk, explains the choice, and tells a lead when nobody suitable is free.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet. Tab Team: login, slackId, teams, senior (yes or empty), maxOpen, awayUntil (YYYY-MM-DD). Tab Assignments: loggedAt, repo, prNumber, outcome, reviewers, detail.\n2. Add a repository webhook for pull request events pointing at the webhook URL, with the secret header.\n3. Connect GitHub, Slack and Google Sheets, then set the sheet ID, channels and risk paths in Settings.\n4. Turn off automatic team review assignment in GitHub if it is on, so people are not asked twice.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 484
+      }
+    },
+    {
+      "id": "06d93b8c-cfe8-505c-8735-59b0c87b19bf",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Event",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "f6cc57ce-a1df-59ee-a848-eb14fd097821",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Who owns this change",
+        "width": 1180,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "1ab5e98c-eded-509d-a7fb-df0dd11d35be",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Who is free",
+        "width": 1180,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "2e3164bc-5499-5ec8-99e7-45940add20b1",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 700,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "7745c4d6-1981-55db-9373-a55f792498b4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4490,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Assign and explain",
+        "width": 1660,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "bd017e99-35b6-59a2-a1c2-b26b05d5583b",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. When it cannot be assigned",
+        "width": 700,
+        "height": 690,
+        "color": 7
+      }
+    },
+    {
+      "id": "7af259ad-a62c-5121-9d2b-31fd269b5438",
+      "name": "PR opened or updated",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pr-reviewer-assignment",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "webhookId": "23e255ca-80c0-5186-8d53-fcd6a9a50bfe",
+      "notes": "GitHub pull_request events",
+      "notesInFlow": true
+    },
+    {
+      "id": "0fa57e3f-6107-5deb-ba37-cb0004f9d246",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#code-review\",\n  \"leadChannel\": \"#eng-leads\",\n  \"largeLines\": 400,\n  \"maxOpenDefault\": 4,\n  \"riskPaths\": [\n    \"infra/\",\n    \"db/migrations/\",\n    \"src/auth/\"\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "22c00a9a-da07-5e96-b92c-069f3e3f6904",
+      "name": "Read event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const event = $('PR opened or updated').first().json.body;\nconst pr = event.pull_request;\nconst open = ['opened', 'ready_for_review', 'reopened'].includes(event.action);\nconst skip = pr.draft ? 'draft' : open ? null : `action ${event.action}`;\nreturn [{ json: { skip, now: new Date().toISOString(), repo: event.repository.full_name, number: pr.number, base: `https://api.github.com/repos/${event.repository.full_name}`, ref: pr.base.ref } }];"
+      }
+    },
+    {
+      "id": "b9f94a14-5071-5d1e-bfff-4f7642748d52",
+      "name": "Ready for review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5c886a96-7549-5060-9d15-297b9be3a421",
+              "leftValue": "={{ $json.skip === null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5dea43df-232b-52d3-9a33-4a62c266e8b3",
+      "name": "Log ignored event",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Assignments"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $json.now }}",
+            "repo": "={{ $json.repo }}",
+            "prNumber": "={{ $json.number }}",
+            "outcome": "ignored",
+            "reviewers": "",
+            "detail": "={{ $json.skip }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "c565693e-4787-5a75-bf1f-9b3fd26b14b6",
+      "name": "Fetch changed files",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/files?per_page=100",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "ce831779-8388-5439-90a1-8dc3e256c29e",
+      "name": "One item after files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { files: $input.all().flatMap((i) => [i.json.filename, i.json.previous_filename]).filter(Boolean) } }];"
+      }
+    },
+    {
+      "id": "a15804fb-677a-58c7-a8a4-5598878d35f1",
+      "name": "Fetch CODEOWNERS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Read event').first().json.base }}/contents/.github/CODEOWNERS?ref={{ $('Read event').first().json.ref }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "accept",
+              "value": "application/vnd.github.raw+json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A missing file means load decides alone",
+      "notesInFlow": true
+    },
+    {
+      "id": "72bbcd14-20d9-515d-84db-c0937ae6a12a",
+      "name": "Fetch open PRs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Read event').first().json.base }}/pulls?state=open&per_page=100",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "notes": "Current review load",
+      "notesInFlow": true
+    },
+    {
+      "id": "2f497420-1e10-5830-9740-55cc5928187a",
+      "name": "One item after PRs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { openPrs: $input.all().map((i) => i.json).filter((p) => p.number).map((p) => ({ number: p.number, requested: p.requested_reviewers.map((u) => u.login) })) } }];"
+      }
+    },
+    {
+      "id": "34e88952-2a3a-547c-a4b1-dc5178629223",
+      "name": "Fetch reviews",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Read event').first().json.base }}/pulls/{{ $('Read event').first().json.number }}/reviews?per_page=100",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "4ea752d6-72ec-5f62-b2a8-c444852f40de",
+      "name": "One item after reviews",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { reviews: $input.all().map((i) => i.json).filter((r) => r.user).map((r) => ({ login: r.user.login, state: r.state })) } }];"
+      }
+    },
+    {
+      "id": "04797e40-eeae-5690-b027-27c6aff537e3",
+      "name": "Read team roster",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Team"
+        }
+      }
+    },
+    {
+      "id": "95c132b8-cfd7-5085-81fd-fd5f7a93da5b",
+      "name": "One item after roster",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { rows: $input.all().map((i) => i.json) } }];"
+      }
+    },
+    {
+      "id": "7c4338ed-b04b-52ec-91fe-02d56b54471e",
+      "name": "Read assignment log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Assignments"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "740b1936-16a3-57ce-843e-df78aff00451",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const event = $('PR opened or updated').first().json.body;\nconst pr = event.pull_request;\nconst s = $('Settings').first().json;\nconst split = (v) => String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean);\nreturn [{ json: {\n  now: $('Read event').first().json.now,\n  pr: { repo: event.repository.full_name, number: pr.number, title: pr.title, url: pr.html_url, author: pr.user.login, additions: pr.additions, deletions: pr.deletions },\n  files: $('One item after files').first().json.files,\n  codeowners: $('Fetch CODEOWNERS').first().json.data ?? null,\n  openPrs: $('One item after PRs').first().json.openPrs,\n  reviews: $('One item after reviews').first().json.reviews,\n  requested: pr.requested_reviewers.map((u) => u.login),\n  roster: $('One item after roster').first().json.rows.map((m) => ({ login: m.login, slackId: m.slackId, teams: split(m.teams), senior: m.senior === 'yes', maxOpen: m.maxOpen === '' || m.maxOpen === undefined ? null : Number(m.maxOpen), awayUntil: m.awayUntil ?? '' })),\n  history: $input.all().map((i) => i.json).filter((r) => r.outcome === 'assigned').map((r) => ({ reviewers: split(r.reviewers), assignedAt: r.loggedAt })),\n  settings: { largeLines: s.largeLines, maxOpenDefault: s.maxOpenDefault, riskPaths: s.riskPaths },\n} }];"
+      }
+    },
+    {
+      "id": "648216d1-aab6-5f06-bd5b-cd6082e7b633",
+      "name": "Choose reviewers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\n// One * matches inside a path segment.\nfunction segment(p, s) {\n  if (p === '') return s === '';\n  if (p[0] === '*') return segment(p.slice(1), s) || (s !== '' && segment(p, s.slice(1)));\n  return s !== '' && p[0] === s[0] && segment(p.slice(1), s.slice(1));\n}\n\n// CODEOWNERS follows .gitignore rules: a directory match covers everything below it, \"docs/*\" only direct children.\nfunction matches(pattern, file) {\n  const dirOnly = pattern.endsWith('/');\n  let p = dirOnly ? pattern.slice(0, -1) : pattern;\n  const anchored = p.includes('/');\n  if (p.startsWith('/')) p = p.slice(1);\n  const pat = anchored ? p.split('/') : ['**', ...p.split('/')];\n  const path = file.split('/');\n  const walk = (i, j) => {\n    if (i === pat.length) {\n      if (j === path.length) return !dirOnly;\n      return pat[i - 1] !== '*' || dirOnly;\n    }\n    if (pat[i] === '**') return walk(i + 1, j) || (j < path.length && walk(i, j + 1));\n    return j < path.length && segment(pat[i], path[j]) && walk(i + 1, j + 1);\n  };\n  return walk(0, 0);\n}\n\nfunction rules(text) {\n  return (text ?? '').split('\\n').map((l) => l.split('#')[0].trim()).filter(Boolean)\n    .map((l) => { const [pattern, ...owners] = l.split(/\\s+/); return { pattern, owners }; });\n}\n\nmodule.exports = function run({ now, pr, files, codeowners, openPrs, reviews, requested, roster, history, settings }) {\n  const table = rules(codeowners);\n  const today = now.slice(0, 10);\n  const author = pr.author.toLowerCase();\n  const owned = new Map();\n  let unowned = 0;\n  for (const file of files) {\n    const rule = table.filter((r) => matches(r.pattern, file)).at(-1);\n    const logins = new Set();\n    for (const owner of rule?.owners ?? []) {\n      if (!owner.startsWith('@')) continue;\n      const name = owner.slice(1).toLowerCase();\n      if (name.includes('/')) roster.filter((m) => m.teams.includes(name.split('/')[1])).forEach((m) => logins.add(m.login.toLowerCase()));\n      else logins.add(name);\n    }\n    if (!logins.size) unowned += 1;\n    logins.forEach((l) => owned.set(l, (owned.get(l) ?? 0) + 1));\n  }\n\n  const riskyFiles = files.filter((f) => settings.riskPaths.some((p) => f.startsWith(p)));\n  const lines = pr.additions + pr.deletions;\n  const needed = riskyFiles.length || lines > settings.largeLines ? 2 : 1;\n  const already = [...new Set([...requested, ...reviews.filter((r) => r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED').map((r) => r.login)].map((l) => l.toLowerCase()))].filter((l) => l !== author).sort();\n\n  const excluded = [];\n  const eligible = [];\n  for (const member of roster) {\n    const login = member.login.toLowerCase();\n    if (login === author || already.includes(login)) continue;\n    const load = openPrs.filter((o) => o.number !== pr.number && o.requested.some((r) => r.toLowerCase() === login)).length;\n    const max = member.maxOpen ?? settings.maxOpenDefault;\n    if (member.awayUntil && member.awayUntil >= today) excluded.push({ login, why: `away until ${member.awayUntil}` });\n    else if (load >= max) excluded.push({ login, why: `already has ${load} open review requests (limit ${max})` });\n    else {\n      const last = history.filter((h) => h.reviewers.includes(login)).map((h) => h.assignedAt).sort().at(-1) ?? '';\n      eligible.push({ login, load, last, owns: owned.get(login) ?? 0, senior: member.senior, slackId: member.slackId });\n    }\n  }\n  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);\n  eligible.sort((a, b) => b.owns - a.owns || a.load - b.load || cmp(a.last, b.last) || cmp(a.login, b.login));\n\n  const base = { prNumber: pr.number, needed, risky: riskyFiles.length > 0, unownedFiles: unowned, excluded };\n  const head = `${pr.repo}#${pr.number} \"${pr.title}\" by ${pr.author} (${lines} changed lines) ${pr.url}`;\n  if (already.length >= needed) {\n    return { ...base, status: 'covered', reviewers: [], message: `${head}\\nAlready covered by ${already.join(', ')}.`, comment: '', detail: `covered by ${already.join(', ')}` };\n  }\n\n  const picks = eligible.slice(0, needed - already.length);\n  const seniorLogins = new Set(roster.filter((m) => m.senior).map((m) => m.login.toLowerCase()));\n  let seniorMissing = false;\n  if (riskyFiles.length && picks.length && !already.some((l) => seniorLogins.has(l)) && !picks.some((p) => p.senior)) {\n    const senior = eligible.find((p) => p.senior);\n    if (senior) picks[picks.length - 1] = senior;\n    else seniorMissing = true;\n  }\n\n  const excludedText = excluded.length ? ` Skipped: ${excluded.map((e) => `${e.login} ${e.why}`).join('; ')}.` : '';\n  if (!picks.length || seniorMissing) {\n    const why = seniorMissing ? `It touches ${riskyFiles[0]} and no senior reviewer is free.` : 'No one on the roster is free to review it.';\n    return { ...base, status: 'no_reviewer', reviewers: [], message: `:warning: ${head}\\n${why}${excludedText}`, comment: '', detail: why };\n  }\n\n  const reason = (p) => (p.owns ? `owns ${p.owns} of ${files.length} changed files` : 'no owner was free, picked by lowest load') + `, ${p.load} open review requests` + (riskyFiles.length && p.senior ? ', senior for a risky path' : '');\n  const list = picks.map((p) => `- @${p.login}: ${reason(p)}`).join('\\n');\n  const short = picks.length < needed - already.length ? `\\nOnly ${already.length + picks.length} of ${needed} reviewers could be found.` : '';\n  return {\n    ...base, status: 'assign', reviewers: picks.map((p) => p.login),\n    comment: `Review requested automatically (${needed} needed).\\n${list}${short}${excludedText}`,\n    message: `${picks.map((p) => (p.slackId ? `<@${p.slackId}>` : p.login)).join(' ')} please review ${head}\\n${list}${short}`,\n    detail: picks.map((p) => `${p.login}: ${reason(p)}`).join('; '),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "083848e9-b1d9-56cf-907f-cc9aa2d03b63",
+      "name": "Route by result",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['assign', 'no_reviewer', 'covered'].indexOf($json.status) }}"
+      }
+    },
+    {
+      "id": "bbe70251-e8d6-5a9d-b3af-7aca68003b1a",
+      "name": "Request reviewers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Read event').first().json.base }}/pulls/{{ $json.prNumber }}/requested_reviewers",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reviewers: $json.reviewers }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5c0e9796-b739-523b-b186-2a4692c0704c",
+      "name": "Request accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "41408ccf-08fb-53bd-9899-8231c51368ec",
+              "leftValue": "={{ Boolean($json.number) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "23748f7c-7757-5602-a042-d0fd69afe611",
+      "name": "Explain on the PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Read event').first().json.base }}/issues/{{ $('Read event').first().json.number }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $('Choose reviewers').first().json.comment }) }}"
+      }
+    },
+    {
+      "id": "10ced2cc-b500-5444-b9d9-a29bd1079ce7",
+      "name": "Notify reviewers",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $('Choose reviewers').first().json.message }}"
+      }
+    },
+    {
+      "id": "a2377abf-b3a4-5811-a5d1-ffd34d7e048c",
+      "name": "Risky paths?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6ad4f2d0-df28-59d4-9323-47fb775fe5d1",
+              "leftValue": "={{ $('Choose reviewers').first().json.risky }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "64279ea1-aa0f-547e-84d5-bea12df78cbd",
+      "name": "Flag risky change",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "text": "=Risky paths in {{ $('Build input').first().json.pr.url }}. Reviewers: {{ $('Choose reviewers').first().json.reviewers.join(', ') }}."
+      }
+    },
+    {
+      "id": "54cc2ddf-10f2-5155-8a36-31f886ad160a",
+      "name": "Log assignment",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Assignments"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "repo": "={{ $('Build input').first().json.pr.repo }}",
+            "prNumber": "={{ $('Build input').first().json.pr.number }}",
+            "outcome": "assigned",
+            "reviewers": "={{ $('Choose reviewers').first().json.reviewers.join(', ') }}",
+            "detail": "={{ $('Choose reviewers').first().json.detail }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Used for round robin next time",
+      "notesInFlow": true
+    },
+    {
+      "id": "e6a3cf7d-6ed9-5add-bdeb-edd5f5b9e1c2",
+      "name": "Report refused request",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "text": "=:warning: GitHub refused the review request for {{ $('Build input').first().json.pr.url }}. Check that {{ $('Choose reviewers').first().json.reviewers.join(', ') }} can access the repository."
+      }
+    },
+    {
+      "id": "a438103d-92e3-5dcd-ab49-23c7bdc222de",
+      "name": "Log refused request",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Assignments"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "repo": "={{ $('Build input').first().json.pr.repo }}",
+            "prNumber": "={{ $('Build input').first().json.pr.number }}",
+            "outcome": "refused",
+            "reviewers": "={{ $('Choose reviewers').first().json.reviewers.join(', ') }}",
+            "detail": "GitHub refused the request"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "2e8d9599-c53f-5ccc-a3ed-236274b140ee",
+      "name": "Label needs-reviewer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6300,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Read event').first().json.base }}/issues/{{ $json.prNumber }}/labels",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ labels: ['needs-reviewer'] }) }}"
+      }
+    },
+    {
+      "id": "72f5ea12-8415-5743-86df-c0a9bda9dd93",
+      "name": "Tell the lead",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6540,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "text": "={{ $('Choose reviewers').first().json.message }}"
+      }
+    },
+    {
+      "id": "f3f8adc9-04dd-5395-a0e9-82b230545aa7",
+      "name": "Log no reviewer",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6780,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Assignments"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "repo": "={{ $('Build input').first().json.pr.repo }}",
+            "prNumber": "={{ $('Build input').first().json.pr.number }}",
+            "outcome": "no_reviewer",
+            "reviewers": "",
+            "detail": "={{ $('Choose reviewers').first().json.detail }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "98c227cc-7e75-5a21-9057-af48670b7fce",
+      "name": "Log already covered",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        6300,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Assignments"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "repo": "={{ $('Build input').first().json.pr.repo }}",
+            "prNumber": "={{ $json.prNumber }}",
+            "outcome": "covered",
+            "reviewers": "",
+            "detail": "={{ $json.detail }}"
+          },
+          "schema": []
+        }
+      }
+    }
+  ],
+  "connections": {
+    "PR opened or updated": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read event": {
+      "main": [
+        [
+          {
+            "node": "Ready for review?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready for review?": {
+      "main": [
+        [
+          {
+            "node": "Fetch changed files",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log ignored event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch changed files": {
+      "main": [
+        [
+          {
+            "node": "One item after files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item after files": {
+      "main": [
+        [
+          {
+            "node": "Fetch CODEOWNERS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CODEOWNERS": {
+      "main": [
+        [
+          {
+            "node": "Fetch open PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch open PRs": {
+      "main": [
+        [
+          {
+            "node": "One item after PRs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item after PRs": {
+      "main": [
+        [
+          {
+            "node": "Fetch reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch reviews": {
+      "main": [
+        [
+          {
+            "node": "One item after reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item after reviews": {
+      "main": [
+        [
+          {
+            "node": "Read team roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read team roster": {
+      "main": [
+        [
+          {
+            "node": "One item after roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item after roster": {
+      "main": [
+        [
+          {
+            "node": "Read assignment log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read assignment log": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Choose reviewers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose reviewers": {
+      "main": [
+        [
+          {
+            "node": "Route by result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by result": {
+      "main": [
+        [
+          {
+            "node": "Request reviewers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label needs-reviewer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log already covered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request reviewers": {
+      "main": [
+        [
+          {
+            "node": "Request accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request accepted?": {
+      "main": [
+        [
+          {
+            "node": "Explain on the PR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report refused request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Explain on the PR": {
+      "main": [
+        [
+          {
+            "node": "Notify reviewers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify reviewers": {
+      "main": [
+        [
+          {
+            "node": "Risky paths?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risky paths?": {
+      "main": [
+        [
+          {
+            "node": "Flag risky change",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log assignment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag risky change": {
+      "main": [
+        [
+          {
+            "node": "Log assignment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report refused request": {
+      "main": [
+        [
+          {
+            "node": "Log refused request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label needs-reviewer": {
+      "main": [
+        [
+          {
+            "node": "Tell the lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell the lead": {
+      "main": [
+        [
+          {
+            "node": "Log no reviewer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "PR opened or updated": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "action": "opened",
+            "repository": {
+              "full_name": "example-org/shop"
+            },
+            "pull_request": {
+              "number": 42,
+              "draft": false,
+              "title": "Add refund retries",
+              "html_url": "https://github.com/example-org/shop/pull/42",
+              "user": {
+                "login": "amara"
+              },
+              "base": {
+                "ref": "main"
+              },
+              "additions": 120,
+              "deletions": 30,
+              "requested_reviewers": []
+            }
+          }
+        }
+      }
+    ],
+    "Log ignored event": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Fetch changed files": [
+      {
+        "json": {
+          "filename": "src/payments/refund.ts"
+        }
+      },
+      {
+        "json": {
+          "filename": "src/payments/retry.ts"
+        }
+      },
+      {
+        "json": {
+          "filename": "db/migrations/007_retry.sql"
+        }
+      }
+    ],
+    "Fetch CODEOWNERS": [
+      {
+        "json": {
+          "data": "# owners\n*                 @example-org/platform\n/src/payments/    @example-org/payments\n/db/migrations/   @dana\n*.md              docs@example.com\n"
+        }
+      }
+    ],
+    "Fetch open PRs": [
+      {
+        "json": {
+          "number": 42,
+          "requested_reviewers": []
+        }
+      },
+      {
+        "json": {
+          "number": 40,
+          "requested_reviewers": [
+            {
+              "login": "bo"
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "number": 39,
+          "requested_reviewers": [
+            {
+              "login": "bo"
+            },
+            {
+              "login": "eli"
+            }
+          ]
+        }
+      }
+    ],
+    "Fetch reviews": [],
+    "Read team roster": [
+      {
+        "json": {
+          "login": "amara",
+          "slackId": "U01",
+          "teams": "payments",
+          "senior": "",
+          "maxOpen": "",
+          "awayUntil": ""
+        }
+      },
+      {
+        "json": {
+          "login": "bo",
+          "slackId": "U02",
+          "teams": "payments",
+          "senior": "",
+          "maxOpen": "",
+          "awayUntil": ""
+        }
+      },
+      {
+        "json": {
+          "login": "chen",
+          "slackId": "U03",
+          "teams": "payments",
+          "senior": "",
+          "maxOpen": "",
+          "awayUntil": "2026-01-09"
+        }
+      },
+      {
+        "json": {
+          "login": "dana",
+          "slackId": "U04",
+          "teams": "platform",
+          "senior": "yes",
+          "maxOpen": 3,
+          "awayUntil": ""
+        }
+      },
+      {
+        "json": {
+          "login": "eli",
+          "slackId": "U05",
+          "teams": "platform",
+          "senior": "",
+          "maxOpen": "",
+          "awayUntil": ""
+        }
+      }
+    ],
+    "Read assignment log": [
+      {
+        "json": {
+          "loggedAt": "2026-01-02T10:00:00.000Z",
+          "repo": "example-org/shop",
+          "prNumber": 38,
+          "outcome": "assigned",
+          "reviewers": "bo",
+          "detail": ""
+        }
+      }
+    ],
+    "Request reviewers": [
+      {
+        "json": {
+          "number": 42
+        }
+      }
+    ],
+    "Explain on the PR": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Notify reviewers": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Flag risky change": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log assignment": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report refused request": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log refused request": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Label needs-reviewer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell the lead": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log no reviewer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log already covered": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

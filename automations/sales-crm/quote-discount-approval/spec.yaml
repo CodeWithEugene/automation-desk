@@ -1,0 +1,73 @@
+title: Quote discount approval
+summary: Works out the real discount and margin of a HubSpot quote, asks the right one or two people in Slack, and releases the quote only if its prices did not change in the meantime.
+effort: L
+tags: [hubspot, quotes, approvals, pricing]
+problem: >
+  A rep needs an answer on a discount today. They ask in chat, the manager says yes without seeing the margin, and nobody writes it down.
+  The discount on the quote is not always the real one: the rep can type over the list price, or split one deal into two quotes that both stay under the limit.
+  When the quote changes after the yes, the approval covers something nobody saw.
+who: [Sales managers, Deal desk, Finance, Account executives]
+bottlenecks:
+  - {before: "The rep looks up who may approve and asks in chat", after: "The discount, margin and deal size decide who is asked"}
+  - {before: The manager opens the quote and a price list, after: "One message shows list price, offer, margin, the rules that apply and the rep's reason"}
+  - {before: Finance hears about a low margin after signing, after: Low margins always go to finance or the CFO first}
+  - {before: Nobody knows which discount was approved, after: Every decision is logged with the exact prices it covers}
+trigger: {type: webhook, detail: "A HubSpot workflow or button sends the quote number and the rep's reason."}
+inputs:
+  - {name: reason, type: text, source: Webhook, required: true, notes: Why the customer should get the discount}
+  - {name: quote, type: "object {id, title, status, expires, total, currency, ownerId, dealId}", source: HubSpot, required: true, notes: Read fresh. The webhook only names it}
+  - {name: lines, type: "array of {id, name, productId, quantity, price, amount}", source: HubSpot line items, required: true, notes: amount is the price after discount}
+  - {name: products, type: "array of {id, price, cost}", source: HubSpot product library, required: true, notes: List price and cost price}
+  - {name: people, type: "array of {ownerId, name, slackId, role, managerId, deputyId, awayUntil}", source: People tab, required: true, notes: "Roles are rep, manager, finance and cfo"}
+  - {name: decisions, type: array, source: Decisions tab, required: true, notes: Earlier decisions}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Limits, margins and exchange rates"}
+outputs:
+  - {name: action, type: "free, return, stuck or ask", destination: Next step, notes: What happens with the quote}
+  - {name: level, type: "rep, manager, finance or cfo", destination: Decisions tab, notes: The highest approval that is needed}
+  - {name: discount and margin, type: number or null, destination: Slack and Decisions tab, notes: Percent with one decimal. The margin is null without cost prices}
+  - {name: approvers, type: "array of {name, slackId}", destination: Slack, notes: "One or two people, asked one after the other"}
+  - {name: card, type: text or null, destination: Slack, notes: What the approvers see}
+  - {name: repMessage and opsMessage, type: text or null, destination: Slack, notes: The result for the rep or the deal desk}
+  - {name: fingerprint, type: text, destination: Decisions tab, notes: The exact prices that were approved}
+  - {name: row, type: object or null, destination: Decisions tab, notes: The decision}
+steps:
+  - {name: Receive the quote, kind: trigger, detail: "Takes the quote number from the webhook and nothing else. All prices are read from HubSpot.", make: Custom webhook, zapier: Webhooks by Zapier}
+  - {name: Load prices, kind: fetch, detail: "Reads the quote, its line items and the list and cost prices of each product.", make: HubSpot CRM, zapier: Webhooks by Zapier}
+  - {name: Work out the approval, kind: logic, detail: "Calculates the real discount and margin, and picks the level and the people.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Choose the route, kind: decision, detail: "Publish without approval, fix something first, nobody can approve, or ask.", make: Router, zapier: Paths by Zapier}
+  - {name: Ask, kind: human, detail: "The manager answers first. Finance or the CFO is asked only after the manager says yes. No answer in 3 days counts as no.", make: Slack and Webhooks, zapier: Human in the Loop}
+  - {name: Check again, kind: decision, detail: Reads the quote and lines again. Changed prices cancel the approval., make: HubSpot CRM, zapier: Webhooks by Zapier}
+  - {name: Set the status, kind: action, detail: "Pending while people decide, then back to draft, or rejected.", make: HubSpot CRM, zapier: Webhooks by Zapier}
+  - {name: Log and tell the rep, kind: store, detail: Writes the decision with its exact prices and sends the rep the result., make: Google Sheets and Slack, zapier: Google Sheets and Slack}
+decision_rules:
+  - "The discount is measured from the higher of the library price and the price on the quote, over all lines."
+  - "Up to 10% a rep decides alone. Up to 20% the manager, up to 30% the manager and finance, above that the manager and the CFO."
+  - "From 50,000 USD the limits are 5, 15 and 25%, because a few percent of a large deal is real money."
+  - "Other quotes for the same deal from the last 30 days are added to its size. Splitting a deal does not lower the approver."
+  - "A margin below 40% needs finance, and below 20% the CFO, whatever the discount is."
+  - "More than 40% off a single line, or a discount with an unknown cost price, needs at least the manager."
+  - "Nobody approves their own quote. A person who is away is replaced by their deputy. If that fails, the deal desk is told."
+  - "The same prices that were approved in the last 30 days need no new approval. The same prices that were refused are sent back."
+  - "A request that needs approval must have a reason of at least 15 characters."
+failure_modes:
+  - {what: The quote changes while people decide, handling: "The approval is dropped, the quote returns to draft and the rep is told to send it again"}
+  - {what: Nobody answers, handling: "After 3 days the quote is rejected and the rep is told who to talk to"}
+  - {what: The run stops while a quote is waiting, handling: The quote stays at pending. Set it back to draft in HubSpot and send it again}
+  - {what: The same request arrives twice, handling: The second one finds the quote waiting and stops}
+  - {what: A product has no library price or cost, handling: The approver sees that in the message. A missing cost needs at least the manager}
+idempotency: "The status in HubSpot blocks a second request while the first is open. After that, the logged prices decide: the same prices get the same answer without asking again."
+security: "Protect the webhook with a secret header. It accepts only a number and a reason, so a false call cannot change a price. Cost prices and margins appear in the messages to approvers, so do not post them in a shared channel. The People tab decides who can approve: let only the deal desk edit it."
+limits: "HubSpot does not stop a rep from publishing without approval. Remove the right to publish, or use the approval tool in Sales Hub, if you need a hard lock. The discount compares prices per billing period, not the length of the contract. A discount on the whole quote is seen only when the quote total is below the sum of its lines. Tax in the total can hide it."
+metrics: [Hours from request to answer, Average discount per rep, Share of quotes within the limit, Approvals cancelled by a changed price]
+setup:
+  - "Create a Google Sheet with the tabs People (ownerId, name, slackId, role, managerId, deputyId, awayUntil) and Decisions (loggedAt, quoteId, dealId, title, owner, discount, margin, netBase, level, outcome, approvedBy, reason, fingerprint)."
+  - "Give each person one row. The owner ID is in HubSpot under Settings, Users. Enter one person each with the role finance and cfo."
+  - "Fill in the unit price and unit cost of your products in the HubSpot library."
+  - "Create a private app that can read and write quotes, and read line items, products and deals."
+  - "Create a HubSpot workflow or button that sends quoteId and reason to the webhook, with the secret header."
+  - "Change the limits, margins and exchange rates to match your policy. Test with a quote for a company you made up."
+sources:
+  - {title: "Rework: discount governance", url: "https://resources.rework.com/libraries/deal-closing/discount-governance", note: "How sales teams set approval levels: 10, 20 and 30%, with lower limits for deals above 50,000 dollars"}
+  - {title: "Umbrex: approval thresholds", url: "https://umbrex.com/resources/frameworks/pricing-frameworks/approval-threshold-frameworks/", note: "Why thresholds use margin as well as discount"}
+  - {title: "HubSpot API: quotes", url: "https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/quotes/guide", note: "Quote states and fields. The approved state publishes the quote"}
+  - {title: "HubSpot API: line items", url: "https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/line-items/guide", note: "Line item properties and the link to products"}

@@ -1,0 +1,74 @@
+title: SaaS spend audit
+summary: Compares card payments, contracts, sign-ins and staff accounts once a month, and reports unused seats, overlapping tools, cancelled tools that still charge, unknown tools and notice dates.
+effort: M
+tags: [saas, spend-management, ramp, google-workspace, claude]
+problem: >
+  Software is bought by many people on many cards. The facts needed to cut the bill sit in four places: the card statement, the contract list, the sign-in log and the staff directory.
+  Somebody joins them in a spreadsheet once a year, often after the largest contract has already renewed.
+  Merchant names on statements rarely match product names, which is where most of the hours go.
+who: [Finance managers, IT managers without a SaaS management tool, Operations leads in growing companies]
+bottlenecks:
+  - {before: Merchant names are decoded by hand, after: "Claude matches new names to the contract register, and a name it cannot place goes to a person"}
+  - {before: Licences are renewed for people who never sign in, after: "Paid seats are compared with the people who signed in during the last 90 days"}
+  - {before: Notice dates are found after they have passed, after: Owners get an email up to 60 days before the last day to give notice}
+  - {before: Cancelled tools keep charging a forgotten card, after: Every payment after the cancellation date is reported}
+trigger: {type: schedule, detail: "On the first day of each month at 06:00."}
+inputs:
+  - {name: subscriptions, type: "array of {vendor, function, owner, seats, yearlyCost, renewalDate, noticeDays, signIn, status, cancelledOn}", source: Subscriptions tab, required: true, notes: signIn is the app name as Google shows it}
+  - {name: charges, type: "array of {merchant, amount, date, holder}", source: Ramp card payments, required: true, notes: "12 months, limited to software merchant codes and names already in the Merchants tab"}
+  - {name: merchants, type: "array of {merchant, vendor}", source: Merchants tab, required: false, notes: "A dash as vendor means it is not software"}
+  - {name: logins, type: "array of {app, user}", source: Google Workspace SAML log, required: true}
+  - {name: people, type: array of email addresses, source: Google Workspace directory, required: true}
+  - {name: earlier, type: "array of {key, reportedOn}", source: Findings tab, required: false}
+  - {name: guesses, type: "array of {merchant, kind, vendor}", source: Claude, required: false}
+  - {name: claudeError, type: text or null, source: Claude, required: false}
+  - {name: settings, type: object, source: Settings, required: true, notes: "90 days of sign-ins, 30% unused, 500 minimum saving, 20% over contract, 60 days notice, 90 days before a repeat"}
+outputs:
+  - {name: findings, type: "array of {key, kind, subject, owner, saving, text, reportedOn}", destination: Slack report and Findings tab}
+  - {name: emails, type: "array of {to, subject, body}", destination: Subscription owners}
+  - {name: proposals, type: array of findings with a saving, destination: Slack approval and Asana}
+  - {name: learned, type: "array of {merchant, vendor, source, addedOn}", destination: Merchants tab}
+  - {name: unclear, type: "array of {merchant, paid}", destination: Asana task}
+  - {name: problems, type: array of text, destination: Slack report}
+steps:
+  - {name: Start the month, kind: trigger, detail: Runs on the first day of the month., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Collect the facts, kind: fetch, detail: "Reads the register, 12 months of card payments, 90 days of sign-ins and all active accounts.", make: "Google Sheets, HTTP to Ramp and Google", zapier: "Google Sheets, Webhooks to Ramp and Google"}
+  - {name: Name the merchants, kind: ai, detail: Matches merchant names that are not in the Merchants tab to a vendor in the register., make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Audit subscriptions, kind: logic, detail: "Checks each match, then looks for eight kinds of findings and drops those reported in the last 90 days.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Report, kind: action, detail: "Posts all new findings with their yearly value, and says which checks could not run.", make: Slack, zapier: Slack}
+  - {name: Email owners, kind: action, detail: Sends each owner one email about their own subscriptions., make: Gmail, zapier: Gmail}
+  - {name: Decide on savings, kind: human, detail: The budget owner approves or refuses the list of savings., make: Slack, zapier: Slack}
+  - {name: Open tasks, kind: action, detail: "Creates one task per approved saving, and one for merchants nobody could name.", make: Asana, zapier: Asana}
+  - {name: Remember, kind: store, detail: Saves findings and confirmed merchant names., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Unused seats: at least 30% of paid seats had no sign-in for 90 days, and the unused part costs 500 or more a year. No sign-in at all is reported as idle."
+  - "Overlap: two or more active tools with the same function. The one with the most users stays, and the cost of the others is the possible saving."
+  - "Over contract: cards paid more than 120% of the yearly cost in the register within 12 months."
+  - "Notice: the last day to give notice is within 60 days, or has passed while the renewal is still ahead."
+  - Any payment dated after the cancellation date is reported, whatever the amount.
+  - "Unlisted: a software product that is not in the register was paid 500 or more in 12 months. The report names the card holders."
+  - "A subscription whose owner has no active Google account has no owner."
+failure_modes:
+  - {what: Claude is down or refuses, handling: The audit runs without new names. All unnamed merchants go to finance as a task and the report says why}
+  - {what: Claude names a vendor that does not exist in the register, handling: A match counts only if the register has that vendor. Otherwise a person names the merchant}
+  - {what: Google returns no sign-ins, handling: Seat checks are skipped and the report says so. Nobody is told that a tool is unused}
+  - {what: People sign in with a password instead of Google, handling: "The tool looks idle. The text says that nobody signed in through Google, and a person decides"}
+  - {what: One source cannot be read, handling: Three tries and then the run fails before any message is sent}
+idempotency: "Findings have a key such as unused:Vendor and are not repeated for 90 days. A renewal key includes its date. The Findings tab is written last in Python and Rust, so a crashed run is repeated in full and can send a message twice."
+security: "Sign-in data is personal data. The report shows only counts, but tell staff that it is used. Use read-only scopes for the Google log and directory and a Ramp token that can only read transactions. Claude sees merchant and vendor names, never people or amounts."
+limits: "Seat checks work only for apps that use Google SAML sign-in. Card payments cover Ramp only, so tools paid by invoice show no overspending. Savings can overlap when a tool is both unused and a duplicate. The merchant codes catch common software sellers, not all. All thresholds are starting values."
+ai:
+  role: Matches merchant names on card statements to vendors in the register.
+  guardrail: "The answer must fit a schema, and a match to the register counts only if that vendor is there. New products are only reported, never stored. Uncertain names go to a person."
+metrics: [Yearly value of approved savings, Share of seats used, Renewals decided before the notice date, Merchants named without a person]
+setup:
+  - "Create a sheet with dates as plain text. Subscriptions: vendor, function, owner, seats, yearlyCost, renewalDate, noticeDays, signIn, status, cancelledOn. Merchants: merchant, vendor, source, addedOn. Findings: key, kind, subject, owner, saving, text, reportedOn."
+  - "Use the same word for tools that do the same job in the function column. The overlap check depends on it."
+  - "Create a Google OAuth credential with the scopes admin.reports.audit.readonly and admin.directory.user.readonly, authorised by an administrator."
+  - "Create a Ramp developer app with the scope transactions:read."
+  - "Connect Slack, Gmail, Asana and Anthropic, and set the IDs in Settings."
+  - "Read the first report with IT before owners get emails. Turn off the Email the owner node until then."
+sources:
+  - {title: "Torii: How to find duplicate SaaS subscriptions", url: "https://www.toriihq.com/articles/find-duplicate-saas-subscriptions", note: "The manual method this automates, with the 90 days, 30%, 20% and 60 days used as starting values"}
+  - {title: "Google: SAML log events", url: "https://developers.google.com/workspace/admin/reports/v1/appendix/activity/saml", note: "The login_success event and its application_name"}
+  - {title: "Ramp: Pagination", url: "https://docs.ramp.com/llms-guides/pagination.txt", note: "How to follow page.next for transactions"}

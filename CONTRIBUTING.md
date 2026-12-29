@@ -82,6 +82,7 @@ A list of `nodes`. Keep a section to about 5 nodes across, so that the picture s
 - A fixture that is a list becomes one item per entry. Action nodes without a fixture answer `{"ok": true}`.
 - Schemas for Claude need `additionalProperties: false` and `required` on every object. Number ranges and text lengths are not enforced, so check them in the logic.
 - GET requests are retried. Add `retry: true` to an `httpRequest` that only reads but uses POST, such as a search.
+- Postgres: pass values as an array, `options: {queryReplacement: "={{ [$json.id, $json.name] }}"}`. Cast timestamps to text and bigints to numbers in the SQL, so that all versions read the same types. The kits need psql 14 or later and do not accept a write inside a `WITH`.
 - For approval use Slack `sendAndWait`; its fixture is `{"data": {"approved": true}}`. No answer before a time limit is `{"data": {}}` and counts as no: test it with `$json.data?.approved === true`.
 - `onError: continue` on a fetch passes `{error}` on instead of stopping the run. Pair it with `soft` in the kits, and handle the error in the logic.
 - In a code node use `$input`, not `$json`. A merge passes on every item it receives, so read what you need with `$('Node name')`.

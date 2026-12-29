@@ -1,0 +1,195 @@
+nodes:
+  - name: Monday and Thursday
+    section: 1. Read the farm records
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 5 * * 1,4"}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, slackChannel: "#agronomy", agronomistEmail: agronomist@example.com, managerEmail: farm-manager@example.com, smsFrom: "+15005550006", visitFormUrl: "https://forms.example.com/field-visit", minClearPct: 70, minSeasons: 2, stressZ: -1.5, severeZ: -2.5, stressDrop: 0.08, severeDrop: 0.15, sdFloor: 0.04, answerDays: 4, muteDays: 21}
+  - name: Read fields
+    type: googleSheets
+    always: true
+    params: {documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Fields}}
+  - name: Read earlier seasons
+    type: googleSheets
+    always: true
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Seasons}}
+  - name: Read alert log
+    type: googleSheets
+    always: true
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Alerts}}
+  - name: Read scout visits
+    type: googleSheets
+    always: true
+    note: Filled by the form that scouts open from the text message
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Visits}}
+
+  - name: Plan image windows
+    section: 2. Measure this season and earlier ones
+    type: code
+    code: |
+      const now = new Date().toISOString(), today = now.slice(0, 10);
+      const { minSeasons } = $('Settings').first().json;
+      const dayOf = (sown, date) => (Date.parse(date) - Date.parse(sown)) / 86400000;
+      const plus = (date, days) => new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
+      const seasons = $('Read earlier seasons').all().map((i) => i.json);
+      const fields = [], windows = [], skipped = [];
+      for (const { json: f } of $('Read fields').all()) {
+        if (!f.id || f.harvestedOn) continue;
+        const skip = (reason) => skipped.push({ name: f.name, reason });
+        let geometry = null;
+        try { geometry = JSON.parse(f.polygon); } catch { /* reported below */ }
+        if (geometry?.type !== 'Polygon') { skip('the outline is not a GeoJSON polygon'); continue; }
+        const day = dayOf(f.sownOn, today);
+        if (!(day >= f.judgeFromDay && day <= f.judgeToDay)) { skip(`day ${day}, judged from day ${f.judgeFromDay} to ${f.judgeToDay}`); continue; }
+        // The same crop in the same field, compared at the same number of days after sowing.
+        const same = seasons.filter((s) => s.fieldId === f.id && s.crop === f.crop && s.sownOn < f.sownOn).map((s) => s.sownOn).sort().slice(-5);
+        if (same.length < minSeasons) { skip(`${same.length} earlier ${f.crop} season(s) on record, ${minSeasons} needed`); continue; }
+        fields.push({ id: f.id, name: f.name, crop: f.crop, latitude: f.latitude, longitude: f.longitude, sownOn: f.sownOn, day, scoutPhone: f.scoutPhone });
+        windows.push({ fieldId: f.id, sownOn: f.sownOn, from: plus(today, -25), to: plus(today, 1), geometry });
+        for (const sown of same) windows.push({ fieldId: f.id, sownOn: sown, from: plus(sown, day - 33), to: plus(sown, day + 9), geometry });
+      }
+      return [{ json: { now, fields, windows, skipped } }];
+  - {name: "Fields to judge?", type: if, when: "$json.fields.length > 0"}
+  - name: One item per window
+    type: splitOut
+    after: "Fields to judge?:true"
+    params: {fieldToSplitOut: windows, options: {}}
+  - name: Measure greenness
+    type: httpRequest
+    retry: true
+    onError: continue
+    note: Daily NDVI inside the field outline, cloud masked
+    params:
+      method: POST
+      url: https://sh.dataspace.copernicus.eu/statistics/v1
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: |-
+        ={{ JSON.stringify({
+          input: { bounds: { geometry: $json.geometry }, data: [{ type: 'sentinel-2-l2a', dataFilter: { mosaickingOrder: 'leastCC' } }] },
+          aggregation: { timeRange: { from: $json.from + 'T00:00:00Z', to: $json.to + 'T00:00:00Z' }, aggregationInterval: { of: 'P1D' }, resx: 0.00009, resy: 0.00009, evalscript: [
+            '//VERSION=3',
+            'function setup() { return { input: ["B04", "B08", "SCL", "dataMask"], output: [{ id: "green", bands: 1 }, { id: "clear", bands: 1 }, { id: "dataMask", bands: 1 }] }; }',
+            'function evaluatePixel(s) {',
+            '  const clear = [4, 5, 7].includes(s.SCL) && s.B08 + s.B04 > 0 ? 1 : 0;',
+            '  return { green: [clear ? (s.B08 - s.B04) / (s.B08 + s.B04) : 0], clear: [clear], dataMask: [s.dataMask] };',
+            '}'].join('\n') },
+        }) }}
+      options: {batching: {batch: {batchSize: 2, batchInterval: 1000}}}
+  - name: Fetch rain and water demand
+    type: httpRequest
+    after: "Fields to judge?:true"
+    onError: continue
+    note: Last 21 days, one request for all fields
+    params:
+      url: https://api.open-meteo.com/v1/forecast
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: latitude, value: "={{ $json.fields.map((f) => f.latitude).join(',') }}"}
+          - {name: longitude, value: "={{ $json.fields.map((f) => f.longitude).join(',') }}"}
+          - {name: daily, value: "precipitation_sum,et0_fao_evapotranspiration"}
+          - {name: past_days, value: "21"}
+          - {name: forecast_days, value: "0"}
+          - {name: timezone, value: UTC}
+  - name: Wait for images and weather
+    type: merge
+    after: [Measure greenness, Fetch rain and water demand]
+    params: {}
+
+  - name: Build input
+    section: 3. Judge every field
+    type: code
+    after: [Wait for images and weather, "Fields to judge?:false"]
+    code: |
+      const plan = $('Plan image windows').first().json, all = (name) => $(name).all().map((i) => i.json);
+      const round = (n, d) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;
+      const { sheetId, slackChannel, agronomistEmail, managerEmail, smsFrom, ...settings } = $('Settings').first().json;
+      const [images, weather] = plan.fields.length ? [all('Measure greenness'), all('Fetch rain and water demand')] : [[], []];
+      const [events, visits] = [all('Read alert log'), all('Read scout visits')];
+      const read = (w, reply) => reply.data.flatMap(({ interval, outputs }) => {
+        const mean = (id) => outputs[id].bands.B0.stats.mean, clear = mean('clear'), date = interval.from.slice(0, 10);
+        if (typeof clear !== 'number' || !(clear > 0)) return []; // "NaN" when the field was outside the image
+        return [{ date, day: (Date.parse(date) - Date.parse(w.sownOn)) / 86400000, ndvi: round(mean('green') / clear, 3), clearPct: round(clear * 100, 0) }];
+      });
+      const water = (d) => {
+        if (!d?.daily) return null;
+        const total = (list) => (list.includes(null) ? null : round(list.reduce((s, v) => s + v, 0), 1));
+        const [rainMm, demandMm] = [total(d.daily.precipitation_sum), total(d.daily.et0_fao_evapotranspiration)];
+        return rainMm === null || demandMm === null ? null : { rainMm, demandMm };
+      };
+      const fields = plan.fields.map(({ latitude, longitude, ...f }, i) => {
+        const mine = plan.windows.map((w, j) => ({ w, reply: images[j] })).filter(({ w }) => w.fieldId === f.id);
+        const failed = mine.some(({ reply }) => reply.error);
+        return { ...f, failed, current: failed ? [] : read(mine[0].w, mine[0].reply), seasons: failed ? [] : mine.slice(1).map(({ w, reply }) => ({ sownOn: w.sownOn, images: read(w, reply) })), weather: water(weather[i]),
+          events: events.filter((e) => e.fieldId === f.id && e.sownOn === f.sownOn).map((e) => ({ loggedAt: e.loggedAt, event: e.event, level: e.level, drop: e.drop })),
+          visits: visits.filter((v) => v.fieldId === f.id && v.visitedOn >= f.sownOn).map((v) => ({ visitedOn: v.visitedOn, outcome: v.outcome })) };
+      });
+      return [{ json: { now: plan.now, fields, skipped: plan.skipped, settings } }];
+  - {name: Judge fields, type: logic}
+
+  - name: One item per action
+    section: 4. Act on each field
+    type: splitOut
+    params: {fieldToSplitOut: actions, options: {}}
+  - {name: Route by action, type: switch, route: "['visit', 'worse', 'escalate', 'recovered', 'cleared'].indexOf($json.action)", outputs: 5}
+  - name: Text the scout
+    type: twilio
+    after: "Route by action:0"
+    params: {resource: sms, operation: send, from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $json.phone }}", message: "={{ $json.sms }}"}
+  - name: Post new visit
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:seedling: {{ $('One item per action').item.json.text }}"}
+  - name: Text the scout again
+    type: twilio
+    after: "Route by action:1"
+    params: {resource: sms, operation: send, from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $json.phone }}", message: "={{ $json.sms }}"}
+  - name: Email agronomist
+    type: gmail
+    params: {sendTo: "={{ $('Settings').first().json.agronomistEmail }}", subject: "=Getting worse: {{ $('One item per action').item.json.name }}", emailType: text, message: "={{ $('One item per action').item.json.text }}"}
+  - name: Email farm manager
+    type: gmail
+    after: "Route by action:2"
+    params: {sendTo: "={{ $('Settings').first().json.managerEmail }}", subject: "=No visit yet: {{ $json.name }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Post recovery
+    type: slack
+    after: "Route by action:3"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:white_check_mark: {{ $json.text }}"}
+  - name: Ask if it was harvested
+    type: twilio
+    after: "Route by action:4"
+    params: {resource: sms, operation: send, from: "={{ $('Settings').first().json.smsFrom }}", to: "={{ $json.phone }}", message: "={{ $json.sms }}"}
+
+  - name: One item per affected crop
+    section: 5. Report the bigger picture
+    type: splitOut
+    after: Judge fields
+    params: {fieldToSplitOut: shared, options: {}}
+  - name: Email shared cause
+    type: gmail
+    note: Many fields at once point to weather or a supply problem
+    params: {sendTo: "={{ $('Settings').first().json.agronomistEmail }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Post summary
+    type: slack
+    after: Judge fields
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.summary }}"}
+
+  - name: Wait for messages
+    section: 6. Remember
+    type: merge
+    after: [Post new visit, Email agronomist, Email farm manager, Post recovery, Ask if it was harvested, Email shared cause, Post summary]
+    params: {}
+  - name: Rows to log
+    type: code
+    code: "return $('Judge fields').first().json.rows.map((r) => ({ json: { loggedAt: $('Build input').first().json.now, ...r } }));"
+  - name: Append alert log
+    type: googleSheets
+    note: Written after the messages, so a failed run tells people again
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Alerts}
+      columns: {mappingMode: autoMapInputData, value: {}}

@@ -1,0 +1,1404 @@
+{
+  "name": "CRM duplicate review and merge",
+  "nodes": [
+    {
+      "id": "52139d58-f5c8-5df3-ba8b-b2d4c40f3cd4",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## CRM duplicate review and merge\nFinds likely duplicate HubSpot contacts, puts each pair in a review list with the evidence, and merges only the pairs that a person approved and that have not changed since.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with three tabs. Review: addedAt, pairKey, confidence, score, keepId, mergeId, keep, merge, evidence, warnings, lost, keepLink, mergeLink, fingerprint, decision, decidedBy. Results: loggedAt, pairKey, outcome, keepId, mergeId, decidedBy, detail. Backup: loggedAt, pairKey, mergeId, values.\n2. Add a dropdown with merge, swap and keep both to the decision column, and protect the other columns.\n3. In HubSpot create a contact text property customer_number, or put the name of your billing ID property in its place.\n4. Create a private app that can read and write contacts, and connect HubSpot, Google Sheets and Slack.\n5. Fill in the sheet ID, portal ID and channel. For the first week set maxMerges to 1 and check each result in HubSpot.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 536
+      }
+    },
+    {
+      "id": "1810a370-7f3d-56fe-bb3e-7f10d7d67cef",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Read what people decided",
+        "width": 1180,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "10c513e0-9b91-5722-9a9a-c63ae8bd3a15",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Read the records again",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "4d5a8e44-11be-5055-bd8e-990fdca9d382",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Look for new duplicates",
+        "width": 1420,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "64f9bec2-eae8-589b-97db-50bccf4b5db9",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Judge",
+        "width": 220,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "a45dd341-84f4-5ae8-89d5-9c4731a796a8",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Merge what a person approved",
+        "width": 1180,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "c89a67dd-2a3e-5d3a-925a-8725ef066a07",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Update the lists and report",
+        "width": 460,
+        "height": 690,
+        "color": 7
+      }
+    },
+    {
+      "id": "fe6d0d16-a39f-5f2c-9d5e-481ad0db645d",
+      "name": "Every weekday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 5 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "54b818cb-1073-5de5-a390-a864e98c488f",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"channel\": \"#crm-cleanup\",\n  \"lookBackDays\": 7,\n  \"rules\": {\n    \"portalId\": \"123456\",\n    \"likelyScore\": 65,\n    \"possibleScore\": 45,\n    \"maxMerges\": 20,\n    \"maxProposals\": 25,\n    \"mergeLimit\": 250,\n    \"remindDays\": 7,\n    \"gmailDomains\": [\n      \"gmail.com\",\n      \"googlemail.com\"\n    ],\n    \"freeDomains\": [\n      \"gmail.com\",\n      \"googlemail.com\",\n      \"outlook.com\",\n      \"hotmail.com\",\n      \"live.com\",\n      \"yahoo.com\",\n      \"icloud.com\",\n      \"proton.me\"\n    ],\n    \"nicknames\": {\n      \"bob\": \"robert\",\n      \"rob\": \"robert\",\n      \"bill\": \"william\",\n      \"will\": \"william\",\n      \"liz\": \"elizabeth\",\n      \"beth\": \"elizabeth\",\n      \"mike\": \"michael\",\n      \"jim\": \"james\",\n      \"kate\": \"katherine\",\n      \"tom\": \"thomas\",\n      \"dan\": \"daniel\",\n      \"sam\": \"samuel\",\n      \"alex\": \"alexander\"\n    }\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "98eb37c8-992a-50e1-b4cf-858466074619",
+      "name": "Read review list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Review"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "People fill in decision and decidedBy",
+      "notesInFlow": true
+    },
+    {
+      "id": "dd7ac743-6b56-5b87-ad3c-0181c04d7ce2",
+      "name": "Read results",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Results"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "b54697d7-f8b3-5e97-8a0e-b3226103eb2e",
+      "name": "Wait for both tabs",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "8c4e7fb6-eb80-542e-a59a-5b36bb58c550",
+      "name": "Find open pairs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// A row is open until a result is logged at or after the time it was listed.\nconst text = (v) => String(v ?? '').trim();\nconst results = $('Read results').all().map((i) => i.json).filter((r) => r.pairKey).map((r) => ({ loggedAt: r.loggedAt, pairKey: text(r.pairKey), outcome: text(r.outcome) }));\nconst queue = $('Read review list').all().map((i) => i.json).filter((r) => r.pairKey).map((r) => ({ addedAt: r.addedAt, pairKey: text(r.pairKey), keepId: text(r.keepId), mergeId: text(r.mergeId), fingerprint: text(r.fingerprint), decision: text(r.decision).toLowerCase(), decidedBy: text(r.decidedBy) }))\n  .filter((q) => !results.some((r) => r.pairKey === q.pairKey && Date.parse(r.loggedAt) >= Date.parse(q.addedAt)));\nconst ids = [...new Set(queue.filter((q) => ['merge', 'swap'].includes(q.decision) && q.decidedBy).flatMap((q) => [q.keepId, q.mergeId]))];\nreturn [{ json: { now: new Date().toISOString(), queue, results, ids: ids.map((id) => ({ id })) } }];"
+      }
+    },
+    {
+      "id": "6a9b83bf-8de7-5568-bdf1-a673ae303918",
+      "name": "Merges approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0a5cd1f7-59dc-5b9e-9317-22ce3d0520c4",
+              "leftValue": "={{ $json.ids.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "aae71840-82c2-5c5d-a0e8-ea3ad185410d",
+      "name": "One item per record",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "ids",
+        "options": {}
+      }
+    },
+    {
+      "id": "e4890b7e-4b9e-55d1-92fe-42c84ebc38ab",
+      "name": "Read record again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ encodeURIComponent($json.id) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "properties",
+              "value": "email,firstname,lastname,phone,company,jobtitle,hubspot_owner_id,lifecyclestage,createdate,num_associated_deals,hs_email_optout,hs_merged_object_ids,customer_number"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "It may have changed since the review",
+      "notesInFlow": true
+    },
+    {
+      "id": "57d3d3ab-2e44-5016-89e6-6274fbf7a3ee",
+      "name": "Records checked",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Only \"not found\" means that a record is gone. Any other failure must stop the run.\nconst { ids } = $('Find open pairs').first().json;\nconst answers = ids.length ? $('Read record again').all().map((i) => i.json) : [];\nconst failed = answers.find((a) => !a.properties && a.category !== 'OBJECT_NOT_FOUND');\nif (failed) throw new Error(`HubSpot: ${failed.message}`);\nreturn [{ json: { records: ids.map(({ id }, i) => ({ askedId: id, contact: answers[i].properties ? answers[i] : null })) } }];"
+      }
+    },
+    {
+      "id": "0b500ae8-b970-56a4-8544-4493661b59cf",
+      "name": "Find new contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'createdate', operator: 'GTE', value: String(Date.parse($('Find open pairs').first().json.now) - $('Settings').first().json.lookBackDays * 86400000) }] }], sorts: [{ propertyName: 'createdate', direction: 'DESCENDING' }], properties: ['email', 'firstname', 'lastname', 'phone', 'company', 'jobtitle', 'hubspot_owner_id', 'lifecyclestage', 'createdate', 'num_associated_deals', 'hs_email_optout', 'hs_merged_object_ids', 'customer_number'], limit: 100 }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "2cc70dfd-99fd-528b-9716-c2bf7ff341aa",
+      "name": "Plan searches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Up to three ways to find the same person. HubSpot joins the groups with OR.\nconst { freeDomains } = $('Settings').first().json.rules;\nconst text = (v) => String(v ?? '').trim();\nconst searches = [];\nfor (const { id, properties: p } of $input.first().json.results) {\n  const [first, last, domain, phone] = [text(p.firstname), text(p.lastname), text(p.email).toLowerCase().split('@')[1] ?? '', text(p.phone).replace(/[^0-9]/g, '').slice(-9)];\n  const is = (propertyName, value) => ({ propertyName, operator: 'EQ', value });\n  const has = (propertyName, value) => ({ propertyName, operator: 'CONTAINS_TOKEN', value });\n  const groups = [];\n  if (first && last) groups.push({ filters: [is('firstname', first), is('lastname', last)] });\n  if (last && domain && !freeDomains.includes(domain)) groups.push({ filters: [is('lastname', last), has('email', `*@${domain}`)] });\n  if (phone.length === 9) groups.push({ filters: [has('hs_searchable_calculated_phone_number', `*${phone}`)] });\n  if (groups.length) searches.push({ id, filterGroups: groups });\n}\nreturn [{ json: { searches } }];"
+      }
+    },
+    {
+      "id": "8b688817-35a1-5e3a-a0ac-e32ec9cc3e24",
+      "name": "Anyone to compare?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "59764e69-fdec-5336-adc5-6e588fcefb0e",
+              "leftValue": "={{ $json.searches.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "694dfd42-7d3a-5b4a-ac57-f600e3a75c2d",
+      "name": "One item per new contact",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "searches",
+        "options": {}
+      }
+    },
+    {
+      "id": "e090b0dc-fbb1-520c-95a9-1633e4ba13ee",
+      "name": "Search for lookalikes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: $json.filterGroups, properties: ['email', 'firstname', 'lastname', 'phone', 'company', 'jobtitle', 'hubspot_owner_id', 'lifecyclestage', 'createdate', 'num_associated_deals', 'hs_email_optout', 'hs_merged_object_ids', 'customer_number'], limit: 10 }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 4,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "HubSpot allows 5 searches a second",
+      "notesInFlow": true
+    },
+    {
+      "id": "4bd161f8-6dfa-5c15-8bc2-1e8ec47d7010",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, queue, results } = $('Find open pairs').first().json;\nconst text = (v) => String(v ?? '').trim();\nconst contact = ({ id, properties: p }) => ({\n  id: String(id), email: text(p.email).toLowerCase(), firstName: text(p.firstname), lastName: text(p.lastname), phone: text(p.phone), company: text(p.company), jobTitle: text(p.jobtitle), ownerId: text(p.hubspot_owner_id),\n  stage: text(p.lifecyclestage), createdAt: p.createdate, deals: Number(p.num_associated_deals || 0), optedOut: p.hs_email_optout === 'true', mergeCount: text(p.hs_merged_object_ids).split(';').filter(Boolean).length, customerId: text(p.customer_number),\n});\nconst { searches } = $('Plan searches').first().json;\nconst found = searches.length ? $('Search for lookalikes').all().map((i) => i.json.results) : [];\nconst people = $('Find new contacts').first().json.results;\nreturn [{ json: {\n  now, queue, results,\n  records: $('Records checked').first().json.records.map((r) => ({ askedId: r.askedId, contact: r.contact ? contact(r.contact) : null })),\n  candidates: searches.map((s, i) => ({ contact: contact(people.find((c) => c.id === s.id)), lookalikes: found[i].filter((c) => c.id !== s.id).map(contact) })),\n  settings: $('Settings').first().json.rules,\n} }];"
+      }
+    },
+    {
+      "id": "60e31141-d294-52df-880a-7b3de0e8acf8",
+      "name": "Judge pairs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst DAY = 86400000;\nconst STAGES = ['subscriber', 'lead', 'marketingqualifiedlead', 'salesqualifiedlead', 'opportunity', 'customer', 'evangelist'];\nconst slackSafe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst pairKey = (a, b) => [a, b].sort().join('|');\nconst digits = (s) => s.replace(/[^0-9]/g, '').slice(-9);\nconst domainOf = (email) => email.split('@')[1] ?? '';\nconst fullName = (c) => [c.firstName, c.lastName].filter(Boolean).join(' ');\nconst label = (c) => `${fullName(c) || 'no name'} <${c.email || 'no email'}>`;\nconst fields = (c) => ({ email: c.email, name: fullName(c), phone: c.phone, 'job title': c.jobTitle, company: c.company, owner: c.ownerId, 'customer number': c.customerId });\nconst print = (c) => `${c.id}: ${Object.values(fields(c)).join(' / ')}`;\nconst fingerprint = (a, b) => (a.id < b.id ? [a, b] : [b, a]).map(print).join(' || ').trim(); // a sheet drops trailing spaces\n\n// The same mailbox written differently: a \"+tag\" everywhere, and dots at Gmail.\nfunction mailbox(email, gmail) {\n  const domain = domainOf(email);\n  if (!domain) return '';\n  const base = email.split('@')[0].split('+')[0];\n  return gmail.includes(domain) ? `${base.replace(/[.]/g, '')}@gmail.com` : `${base}@${domain}`;\n}\n\nfunction compare(a, b, s) {\n  const found = [];\n  const add = (points, note) => found.push({ points, note });\n  if (a.email && b.email && mailbox(a.email, s.gmailDomains) === mailbox(b.email, s.gmailDomains)) add(60, 'same mailbox');\n  if (digits(a.phone).length === 9 && digits(a.phone) === digits(b.phone)) add(35, 'same phone number');\n  const [f1, l1, f2, l2] = [a.firstName, a.lastName, b.firstName, b.lastName].map((x) => x.toLowerCase());\n  const initial = (p, q) => p.replace('.', '').length === 1 && q.startsWith(p[0]);\n  if (l1 && l2 && l1 !== l2) add(-40, 'different last names');\n  else if (l1 && l2 && f1 && f2) {\n    if (f1 === f2) add(30, 'same name');\n    else if ((s.nicknames[f1] ?? f1) === (s.nicknames[f2] ?? f2) || initial(f1, f2) || initial(f2, f1)) add(20, 'same last name and a matching short first name');\n    else add(-30, 'different first names');\n  }\n  const [d1, d2] = [a, b].map((c) => domainOf(c.email)).map((d) => (s.freeDomains.includes(d) ? '' : d));\n  if (d1 && d1 === d2) add(20, 'same company domain');\n  else if (d1 && d2) add(-10, 'different company domains');\n  return { score: found.reduce((t, x) => t + x.points, 0), evidence: found.map((x) => `${x.note} (${x.points > 0 ? '+' : ''}${x.points})`).join(', ') };\n}\n\nfunction blockedBecause(a, b, s) {\n  if (a.customerId && b.customerId && a.customerId !== b.customerId) return `they are two billing customers, ${[a.customerId, b.customerId].sort().join(' and ')}`;\n  return a.mergeCount + b.mergeCount + 1 > s.mergeLimit ? `HubSpot allows ${s.mergeLimit} merges for one record` : null;\n}\n\n// Keep the record with the most to lose. The oldest wins a tie.\nfunction order(a, b) {\n  const value = (c) => [c.customerId ? 1 : 0, STAGES.indexOf(c.stage), c.deals, -Date.parse(c.createdAt)];\n  const [x, y] = [value(a), value(b)];\n  const i = x.findIndex((v, n) => v !== y[n]);\n  return (i === -1 ? a.id < b.id : x[i] > y[i]) ? [a, b] : [b, a];\n}\n\nfunction propose(a, b, now, s) {\n  const { score, evidence } = compare(a, b, s);\n  const [keep, gone] = order(a, b);\n  const [k, g] = [fields(keep), fields(gone)];\n  const lost = Object.keys(k).filter((f) => f !== 'email' && g[f] && k[f] && k[f].toLowerCase() !== g[f].toLowerCase()).map((f) => `${f}: ${g[f]}`);\n  const warnings = [\n    ...(keep.ownerId && gone.ownerId && keep.ownerId !== gone.ownerId ? ['they have different owners'] : []),\n    ...(keep.optedOut !== gone.optedOut ? [`${label(keep.optedOut ? keep : gone)} opted out of email, so check consent after the merge`] : []),\n    ...(keep.deals && gone.deals ? [`both have deals (${keep.deals} and ${gone.deals})`] : []),\n  ];\n  const link = (c) => `https://app.hubspot.com/contacts/${s.portalId}/record/0-1/${c.id}`;\n  return { addedAt: now, pairKey: pairKey(a.id, b.id), confidence: score >= s.likelyScore ? 'likely' : 'possible', score, keepId: keep.id, mergeId: gone.id, keep: label(keep), merge: label(gone), evidence,\n    warnings: warnings.join('; '), lost: lost.join('; '), keepLink: link(keep), mergeLink: link(gone), fingerprint: fingerprint(a, b), decision: '', decidedBy: '' };\n}\n\nmodule.exports = function run({ now, queue, results, records, candidates, settings: s }) {\n  const merges = [], outcomes = [], problems = [], proposals = [], pairs = [];\n  const used = new Set();\n  let waiting = 0;\n  const live = (id) => records.find((r) => r.askedId === id)?.contact ?? null;\n\n  for (const q of queue.filter((x) => x.decision)) {\n    const close = (outcome, detail) => outcomes.push({ loggedAt: now, pairKey: q.pairKey, outcome, keepId: q.keepId, mergeId: q.mergeId, decidedBy: q.decidedBy, detail });\n    if (!['merge', 'swap', 'keep both'].includes(q.decision)) { problems.push(`${q.pairKey}: \"${q.decision}\" is not merge, swap or keep both`); continue; }\n    if (!q.decidedBy) { problems.push(`${q.pairKey}: decidedBy is empty`); continue; }\n    if (q.decision === 'keep both') { close('kept separate', ''); continue; }\n    const [keep, gone] = (q.decision === 'swap' ? [q.mergeId, q.keepId] : [q.keepId, q.mergeId]).map(live);\n    if (!keep || !gone) { close('changed', 'one of the records no longer exists'); continue; }\n    if (keep.id === gone.id) { close('changed', `both are already record ${keep.id}`); continue; }\n    if (pairKey(keep.id, gone.id) !== q.pairKey || fingerprint(keep, gone) !== q.fingerprint) {\n      close('changed', 'a record changed after the pair was listed, so it needs a new look');\n      pairs.push([keep, gone]);\n      continue;\n    }\n    const block = blockedBecause(keep, gone, s);\n    if (block) { close('blocked', block); continue; }\n    // A merge can give the surviving record a new ID, so each record takes part in one merge per run.\n    if (merges.length >= s.maxMerges || used.has(keep.id) || used.has(gone.id)) { waiting += 1; continue; }\n    used.add(keep.id).add(gone.id);\n    const saved = { ...fields(gone), stage: gone.stage, 'opted out': gone.optedOut, created: gone.createdAt };\n    merges.push({ pairKey: q.pairKey, keepId: keep.id, mergeId: gone.id, decidedBy: q.decidedBy, backup: Object.entries(saved).map(([f, v]) => `${f}: ${v}`).join('\\n') });\n  }\n\n  // A pair is listed again only if its last result was \"changed\" or \"failed\".\n  const reopened = outcomes.filter((o) => o.outcome === 'changed').map((o) => o.pairKey);\n  const seen = new Set([...results.filter((r) => !['changed', 'failed'].includes(r.outcome)).map((r) => r.pairKey), ...queue.map((q) => q.pairKey).filter((p) => !reopened.includes(p))]);\n  for (const c of candidates) for (const other of c.lookalikes) pairs.push([c.contact, other]);\n  for (const [a, b] of pairs) {\n    const key = pairKey(a.id, b.id);\n    if (a.id === b.id || seen.has(key) || used.has(a.id) || used.has(b.id)) continue;\n    seen.add(key);\n    const p = propose(a, b, now, s);\n    if (p.score < s.possibleScore) continue;\n    const block = blockedBecause(a, b, s);\n    if (block) outcomes.push({ loggedAt: now, pairKey: key, outcome: 'blocked', keepId: p.keepId, mergeId: p.mergeId, decidedBy: '', detail: block });\n    else proposals.push(p);\n  }\n  proposals.sort((a, b) => b.score - a.score || (a.pairKey < b.pairKey ? -1 : 1));\n  const added = proposals.slice(0, s.maxProposals);\n\n  const old = queue.filter((q) => !q.decision && (Date.parse(now) - Date.parse(q.addedAt)) / DAY > s.remindDays).length;\n  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;\n  const lines = [\n    ...(added.length ? [`- ${count(added.length, 'new pair', 'new pairs')} to review, ${added.filter((p) => p.confidence === 'likely').length} likely`, ...added.slice(0, 5).map((p) => `    ${slackSafe(p.merge)} into ${slackSafe(p.keep)}: ${p.evidence}`)] : []),\n    ...(merges.length ? [`- ${count(merges.length, 'approved merge', 'approved merges')} running now`] : []),\n    ...(waiting ? [`- ${count(waiting, 'approved merge waits', 'approved merges wait')} for the next run`] : []),\n    ...outcomes.filter((o) => o.outcome !== 'kept separate').map((o) => `- ${o.pairKey} ${o.outcome}: ${slackSafe(o.detail)}`),\n    ...(old ? [`- ${count(old, 'pair has', 'pairs have')} waited more than ${s.remindDays} days for a decision`] : []),\n    ...problems.map((p) => `- Cannot read the decision for ${slackSafe(p)}`),\n  ];\n  return { merges, outcomes, proposals: added, notListed: proposals.length - added.length, waiting, problems, digest: lines.length ? `Duplicate contacts\\n${lines.join('\\n')}` : null };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "b6ed9eef-98ea-5c6f-ab4a-91c11dc310d3",
+      "name": "Approved merges",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge pairs').first().json.merges.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "cd174e69-3695-59f1-9a31-5bc7eee196ed",
+      "name": "Save a copy first",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Backup"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "pairKey": "={{ $json.pairKey }}",
+            "mergeId": "={{ $json.mergeId }}",
+            "values": "={{ $json.backup }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "A merge cannot be undone",
+      "notesInFlow": true
+    },
+    {
+      "id": "528ce271-1777-5b35-b1b2-b6393fbae665",
+      "name": "Merge contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/merge",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ primaryObjectId: $('Approved merges').item.json.keepId, objectIdToMerge: $('Approved merges').item.json.mergeId }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "7736c007-a6a0-5910-a003-5889ab036ab2",
+      "name": "Log merge",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Build input').first().json.now }}",
+            "pairKey": "={{ $('Approved merges').item.json.pairKey }}",
+            "outcome": "={{ $json.id ? 'merged' : 'failed' }}",
+            "keepId": "={{ $('Approved merges').item.json.keepId }}",
+            "mergeId": "={{ $('Approved merges').item.json.mergeId }}",
+            "decidedBy": "={{ $('Approved merges').item.json.decidedBy }}",
+            "detail": "={{ $json.id ? 'now record ' + $json.id : $json.message }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "ddb30e53-6356-5a7b-9b17-ac925854b89a",
+      "name": "Merge failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "320e23cb-79e9-593b-b6f9-daf2a2819115",
+              "leftValue": "={{ !$json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e5e91f69-d5e8-5f5e-9ac3-cfe84fc38f75",
+      "name": "Report failed merge",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=:warning: HubSpot refused to merge {{ $('Approved merges').item.json.pairKey }}: {{ $json.message }}"
+      }
+    },
+    {
+      "id": "98512e28-6f80-59ef-8dc9-e85d7d01dd5f",
+      "name": "New pairs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge pairs').first().json.proposals.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "b83ab640-325e-5d6f-8168-31cfe0003187",
+      "name": "Add to review list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Review"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "f9ea9ce1-f659-562c-bb3a-699493b4ecce",
+      "name": "Closed pairs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5340,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $('Judge pairs').first().json.outcomes.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "e0dfffb5-7116-513e-b351-65e75724f2ec",
+      "name": "Log outcomes",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5580,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Results"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "Kept separate, changed or blocked",
+      "notesInFlow": true
+    },
+    {
+      "id": "1acd2bed-343c-5de5-9f8a-ce7377bb951f",
+      "name": "Anything to report?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5340,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d9a356e4-b43b-56fb-b040-acd6bf78c16d",
+              "leftValue": "={{ $json.digest !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1f6d7908-dbc4-5fa7-8484-2c51fd23c52e",
+      "name": "Post digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5580,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $json.digest }}\n<https://docs.google.com/spreadsheets/d/{{ $('Settings').first().json.sheetId }}|Open the review list>"
+      }
+    }
+  ],
+  "connections": {
+    "Every weekday": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read review list",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read review list": {
+      "main": [
+        [
+          {
+            "node": "Wait for both tabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read results": {
+      "main": [
+        [
+          {
+            "node": "Wait for both tabs",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both tabs": {
+      "main": [
+        [
+          {
+            "node": "Find open pairs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find open pairs": {
+      "main": [
+        [
+          {
+            "node": "Merges approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merges approved?": {
+      "main": [
+        [
+          {
+            "node": "One item per record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Records checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per record": {
+      "main": [
+        [
+          {
+            "node": "Read record again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read record again": {
+      "main": [
+        [
+          {
+            "node": "Records checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Records checked": {
+      "main": [
+        [
+          {
+            "node": "Find new contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find new contacts": {
+      "main": [
+        [
+          {
+            "node": "Plan searches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan searches": {
+      "main": [
+        [
+          {
+            "node": "Anyone to compare?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anyone to compare?": {
+      "main": [
+        [
+          {
+            "node": "One item per new contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per new contact": {
+      "main": [
+        [
+          {
+            "node": "Search for lookalikes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search for lookalikes": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge pairs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge pairs": {
+      "main": [
+        [
+          {
+            "node": "Approved merges",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New pairs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Closed pairs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything to report?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved merges": {
+      "main": [
+        [
+          {
+            "node": "Save a copy first",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save a copy first": {
+      "main": [
+        [
+          {
+            "node": "Merge contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge contacts": {
+      "main": [
+        [
+          {
+            "node": "Log merge",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge failed?": {
+      "main": [
+        [
+          {
+            "node": "Report failed merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New pairs": {
+      "main": [
+        [
+          {
+            "node": "Add to review list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Closed pairs": {
+      "main": [
+        [
+          {
+            "node": "Log outcomes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to report?": {
+      "main": [
+        [
+          {
+            "node": "Post digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every weekday": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read review list": [
+      {
+        "json": {
+          "addedAt": "2026-12-11T05:00:00.000Z",
+          "pairKey": "1001|1002",
+          "confidence": "likely",
+          "score": 75,
+          "keepId": 1001,
+          "mergeId": 1002,
+          "fingerprint": "1001: grace.auma@umoja.example / Grace Auma / +254 712 345678 / Buyer / Umoja / 77 / C-88 || 1002: g.auma@umoja.example / Grace Auma / 0712345678 / Head Buyer / Umoja / 77 / ",
+          "decision": " Merge ",
+          "decidedBy": "Ann"
+        }
+      },
+      {
+        "json": {
+          "addedAt": "2026-12-11T05:00:00.000Z",
+          "pairKey": "1003|1004",
+          "confidence": "likely",
+          "score": 75,
+          "keepId": 1003,
+          "mergeId": 1004,
+          "fingerprint": "",
+          "decision": "keep both",
+          "decidedBy": "Ann"
+        }
+      },
+      {
+        "json": {
+          "addedAt": "2026-12-02T05:00:00.000Z",
+          "pairKey": "1005|1006",
+          "confidence": "likely",
+          "score": 75,
+          "keepId": 1005,
+          "mergeId": 1006,
+          "fingerprint": "",
+          "decision": "",
+          "decidedBy": ""
+        }
+      },
+      {
+        "json": {
+          "addedAt": "2026-12-11T05:00:00.000Z",
+          "pairKey": "1007|1008",
+          "confidence": "likely",
+          "score": 75,
+          "keepId": 1007,
+          "mergeId": 1008,
+          "fingerprint": "",
+          "decision": "merge",
+          "decidedBy": "Ann"
+        }
+      }
+    ],
+    "Read results": [
+      {
+        "json": {
+          "loggedAt": "2026-12-12T05:00:00.000Z",
+          "pairKey": "1007|1008",
+          "outcome": "merged",
+          "keepId": 1007,
+          "mergeId": 1008,
+          "decidedBy": "Ann",
+          "detail": "now record 1700"
+        }
+      }
+    ],
+    "Read record again": [
+      {
+        "json": {
+          "id": "1001",
+          "properties": {
+            "email": "grace.auma@umoja.example",
+            "firstname": "Grace",
+            "lastname": "Auma",
+            "phone": "+254 712 345678",
+            "company": "Umoja",
+            "jobtitle": "Buyer",
+            "hubspot_owner_id": "77",
+            "lifecyclestage": "customer",
+            "createdate": "2024-02-01T08:00:00Z",
+            "num_associated_deals": "2",
+            "hs_email_optout": null,
+            "hs_merged_object_ids": null,
+            "customer_number": "C-88"
+          }
+        }
+      },
+      {
+        "json": {
+          "id": "1002",
+          "properties": {
+            "email": "g.auma@umoja.example",
+            "firstname": "Grace",
+            "lastname": "Auma",
+            "phone": "0712345678",
+            "company": "Umoja",
+            "jobtitle": "Head Buyer",
+            "hubspot_owner_id": "77",
+            "lifecyclestage": "lead",
+            "createdate": "2026-03-01T08:00:00Z",
+            "num_associated_deals": null,
+            "hs_email_optout": null,
+            "hs_merged_object_ids": null,
+            "customer_number": null
+          }
+        }
+      }
+    ],
+    "Find new contacts": [
+      {
+        "json": {
+          "total": 3,
+          "results": [
+            {
+              "id": "2003",
+              "properties": {
+                "email": "jane.w@gmail.com",
+                "firstname": "Jane",
+                "lastname": "Wanjiku",
+                "phone": null,
+                "company": null,
+                "jobtitle": null,
+                "hubspot_owner_id": null,
+                "lifecyclestage": "lead",
+                "createdate": "2026-12-13T08:00:00Z",
+                "num_associated_deals": null,
+                "hs_email_optout": null,
+                "hs_merged_object_ids": null,
+                "customer_number": null
+              }
+            },
+            {
+              "id": "2002",
+              "properties": {
+                "email": "info@somewhere.example",
+                "firstname": "",
+                "lastname": "",
+                "phone": null,
+                "company": null,
+                "jobtitle": null,
+                "hubspot_owner_id": null,
+                "lifecyclestage": "lead",
+                "createdate": "2026-12-12T09:00:00Z",
+                "num_associated_deals": null,
+                "hs_email_optout": null,
+                "hs_merged_object_ids": null,
+                "customer_number": null
+              }
+            },
+            {
+              "id": "2001",
+              "properties": {
+                "email": "bob@jenga.example",
+                "firstname": "Bob",
+                "lastname": "Mwangi",
+                "phone": "0722 111222",
+                "company": "Jenga",
+                "jobtitle": null,
+                "hubspot_owner_id": "81",
+                "lifecyclestage": "lead",
+                "createdate": "2026-12-12T08:00:00Z",
+                "num_associated_deals": null,
+                "hs_email_optout": null,
+                "hs_merged_object_ids": null,
+                "customer_number": null
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Search for lookalikes": [
+      {
+        "json": {
+          "total": 2,
+          "results": [
+            {
+              "id": "2003",
+              "properties": {
+                "email": "jane.w@gmail.com",
+                "firstname": "Jane",
+                "lastname": "Wanjiku",
+                "phone": null,
+                "company": null,
+                "jobtitle": null,
+                "hubspot_owner_id": null,
+                "lifecyclestage": "lead",
+                "createdate": "2026-12-13T08:00:00Z",
+                "num_associated_deals": null,
+                "hs_email_optout": null,
+                "hs_merged_object_ids": null,
+                "customer_number": null
+              }
+            },
+            {
+              "id": "1600",
+              "properties": {
+                "email": "jane@other.example",
+                "firstname": "Jane",
+                "lastname": "Wanjiku",
+                "phone": null,
+                "company": null,
+                "jobtitle": null,
+                "hubspot_owner_id": null,
+                "lifecyclestage": "lead",
+                "createdate": "2025-01-01T08:00:00Z",
+                "num_associated_deals": null,
+                "hs_email_optout": null,
+                "hs_merged_object_ids": null,
+                "customer_number": null
+              }
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "total": 2,
+          "results": [
+            {
+              "id": "1500",
+              "properties": {
+                "email": "robert.mwangi@jenga.example",
+                "firstname": "Robert",
+                "lastname": "Mwangi",
+                "phone": "+254722111222",
+                "company": "Jenga Ltd",
+                "jobtitle": "CTO",
+                "hubspot_owner_id": "77",
+                "lifecyclestage": "opportunity",
+                "createdate": "2025-05-05T08:00:00Z",
+                "num_associated_deals": "1",
+                "hs_email_optout": "true",
+                "hs_merged_object_ids": null,
+                "customer_number": null
+              }
+            },
+            {
+              "id": "2001",
+              "properties": {
+                "email": "bob@jenga.example",
+                "firstname": "Bob",
+                "lastname": "Mwangi",
+                "phone": "0722 111222",
+                "company": "Jenga",
+                "jobtitle": null,
+                "hubspot_owner_id": "81",
+                "lifecyclestage": "lead",
+                "createdate": "2026-12-12T08:00:00Z",
+                "num_associated_deals": null,
+                "hs_email_optout": null,
+                "hs_merged_object_ids": null,
+                "customer_number": null
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Save a copy first": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Merge contacts": [
+      {
+        "json": {
+          "id": "1900",
+          "properties": {
+            "email": "grace.auma@umoja.example"
+          }
+        }
+      }
+    ],
+    "Log merge": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report failed merge": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Add to review list": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log outcomes": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post digest": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

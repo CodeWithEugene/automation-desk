@@ -159,7 +159,7 @@ fn ask_claude(system: &str, prompt: &str, schema: Value) -> Result<Value> {
 
 #[cfg(not(feature = "claude"))]
 fn ask_claude(_: &str, _: &str, _: Value) -> Result<Value> {
-    Err("Live Claude calls need: cargo run --features claude ...".into())
+    Err("Live Claude calls need: cargo run --manifest-path automations/_shared/Cargo.toml --features claude ...".into())
 }
 
 impl Kit {

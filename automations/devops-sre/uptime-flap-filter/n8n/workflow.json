@@ -1,0 +1,1533 @@
+{
+  "name": "Uptime flap filter for Uptime Kuma",
+  "nodes": [
+    {
+      "id": "ba42d089-4afa-50a5-949b-21e5868f6861",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Uptime flap filter for Uptime Kuma\nTakes every up and down message from Uptime Kuma, waits, checks from outside, and alerts people only for outages that last, flapping services and repeated short failures.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the tables. uptime_events (id bigserial primary key, monitor_id int, status text, at timestamptz, detail text, action text, reason text, unique (monitor_id, at, status)). monitor_cards (monitor_id int primary key, tier int, team_channel text, depends_on int, probe_host text, probe_path text). monitor_state (monitor_id int primary key, name text, status text, paged boolean, since timestamptz).\n2. Fill monitor_cards. Set probe_host and probe_path only for public HTTPS services.\n3. In Uptime Kuma add a webhook notification with the JSON body, the address of this workflow and an additional header with your secret. Remove the old direct notifications.\n4. In each monitor set the option to resend a notification while it is down, for example every 10 checks.\n5. Set the channels, limits and Jira project in Settings, and connect Postgres, Slack, Jira and a PagerDuty Events API v2 key.\n6. Stop a test service for one minute, then for five, and compare the rows in uptime_events.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 581
+      }
+    },
+    {
+      "id": "390529cc-1349-503b-9ae9-c1f617ccc657",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Record the change",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "49a3da99-8688-5829-b28c-3ec80a25f852",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Wait and see",
+        "width": 700,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "867af5c7-6247-5940-bade-46bf26881545",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Look again",
+        "width": 2140,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "b866a4e7-1542-5a77-aec2-eac648ebba12",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 700,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "8e4fe074-965e-52e7-b099-157c5019fc59",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Tell the right people once",
+        "width": 1660,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "37b1c03c-42f4-5ca4-a630-10974ee20a6c",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Page if a small service stays down",
+        "width": 1420,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "3ce8c2f5-b5cb-5bf8-8a50-13a235606968",
+      "name": "Uptime Kuma webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "uptime-kuma",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "webhookId": "aaeccc13-8288-5110-9063-634030e68bcc"
+    },
+    {
+      "id": "4f51cd11-79bd-575d-b8af-5aa99315ebc2",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"downSeconds\": 90,\n  \"upSeconds\": 300,\n  \"flapDownMinutes\": 10,\n  \"flapUpMinutes\": 20,\n  \"windowMinutes\": 60,\n  \"flapStart\": 6,\n  \"blipNotice\": 4,\n  \"pageAfterMinutes\": 30,\n  \"defaultChannel\": \"#uptime\",\n  \"monitorChannel\": \"#monitoring-host\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\"\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "add91731-cbda-54e9-a1c9-3a8171101ea4",
+      "name": "Read event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { heartbeat: beat, monitor } = $('Uptime Kuma webhook').first().json.body ?? {};\n// A test message has no heartbeat. Pending and maintenance are not outages.\nif (!beat || !monitor || ![0, 1].includes(beat.status) || !beat.time) return [{ json: { usable: false } }];\nreturn [{ json: { usable: true, monitorId: beat.monitorID, name: monitor.name, status: beat.status === 1 ? 'up' : 'down', at: `${beat.time.slice(0, 19).replace(' ', 'T')}Z`, detail: String(beat.msg ?? '').slice(0, 300) } }];"
+      }
+    },
+    {
+      "id": "1c1c15d2-928a-54e3-8838-bc23e6c55439",
+      "name": "Up or down?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d15e8168-e05b-5974-b509-b38a97965c3f",
+              "leftValue": "={{ $json.usable }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8010c6b4-a99b-5e4b-97af-e64669776a59",
+      "name": "Save event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO uptime_events (monitor_id, status, at, detail) VALUES ($1::int, $2, $3::timestamptz, $4) ON CONFLICT (monitor_id, at, status) DO NOTHING RETURNING id::int AS \"eventId\"",
+        "options": {
+          "queryReplacement": "={{ [$json.monitorId, $json.status, $json.at, $json.detail] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "No row back means it was delivered before",
+      "notesInFlow": true
+    },
+    {
+      "id": "7ea1d804-50d0-57ff-8509-6d3bd001f543",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "059149c5-ce90-5b7e-b5e4-f822a488f9cf",
+              "leftValue": "={{ Boolean($json.eventId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ae378777-ff92-53ad-b89a-dad0ebed3757",
+      "name": "Read monitor card",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT m.id AS \"monitorId\", c.tier, c.team_channel AS \"channel\", c.depends_on AS \"dependsOn\", c.probe_host AS \"probeHost\", c.probe_path AS \"probePath\", s.status\nFROM (SELECT $1::int AS id) m LEFT JOIN monitor_cards c ON c.monitor_id = m.id LEFT JOIN monitor_state s ON s.monitor_id = m.id",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.monitorId] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "d2ad7a7a-51d5-51f6-846e-e52d99efc350",
+      "name": "Choose hold time",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst down = $('Read event').first().json.status === 'down';\nconst flapping = $input.first().json.status === 'flapping';\nconst seconds = flapping ? (down ? s.flapDownMinutes : s.flapUpMinutes) * 60 : down ? s.downSeconds : s.upSeconds;\nreturn [{ json: { seconds } }];"
+      }
+    },
+    {
+      "id": "e4fa030b-790c-5779-8ec4-9214ae7bb06e",
+      "name": "Hold",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "amount": "={{ $json.seconds }}",
+        "unit": "seconds"
+      },
+      "webhookId": "491450df-6f24-57d9-bd31-b8c14bf34f5d",
+      "notes": "Most blips are over before this ends",
+      "notesInFlow": true
+    },
+    {
+      "id": "c6d05162-69ef-5f1a-b42a-91bdbc9d6d05",
+      "name": "Read last 24 hours",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id::int AS id, status, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS at\nFROM uptime_events WHERE monitor_id = $1::int AND at > now() - interval '24 hours' ORDER BY uptime_events.at, uptime_events.id",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.monitorId] }}"
+        }
+      }
+    },
+    {
+      "id": "83f96876-3ef0-5b16-a59a-ac5f80133206",
+      "name": "Read open states",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2280,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT monitor_id AS \"monitorId\", name, status, paged, to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS since\nFROM monitor_state WHERE status <> 'ok' ORDER BY monitor_id"
+      },
+      "alwaysOutputData": true,
+      "notes": "This monitor and every other one that is not fine",
+      "notesInFlow": true
+    },
+    {
+      "id": "63695e95-550a-5459-b718-4c18e41d7d0b",
+      "name": "Wait for both",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "514790a2-c910-548e-8f95-d2f13bea8837",
+      "name": "Check newest state",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const event = $('Read event').first().json;\nconst card = $('Read monitor card').first().json;\nconst last = $('Read last 24 hours').all().at(-1).json;\nconst known = $('Read open states').all().some((i) => i.json.monitorId === event.monitorId && i.json.status === 'down');\nreturn [{ json: { probe: event.status === 'down' && last.status === 'down' && !known && Boolean(card.probeHost), host: card.probeHost ?? '', path: card.probePath ?? '/' } }];"
+      }
+    },
+    {
+      "id": "50a5c19c-bc81-59a4-b147-ac89944c9fd7",
+      "name": "Ask outside probes?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4c0f571e-3798-5f5a-809f-35b7ad307f38",
+              "leftValue": "={{ $json.probe }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fbddab8f-2b27-5b9c-8499-7bd8eb2ea620",
+      "name": "Start outside check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.globalping.io/v1/measurements",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'http', target: $json.host, locations: [{ continent: 'EU' }, { continent: 'NA' }, { continent: 'AS' }], measurementOptions: { protocol: 'HTTPS', request: { method: 'GET', path: $json.path } } }) }}"
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Three continents, free, no key",
+      "notesInFlow": true
+    },
+    {
+      "id": "799cc3ae-1f27-5f48-9cf0-2a8a414a7044",
+      "name": "Check started?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "67a467fe-228e-528a-a6e7-f525759202b2",
+              "leftValue": "={{ Boolean($json.id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2463eb30-6701-54b8-9775-55e94f4757d1",
+      "name": "Give probes time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "amount": 15,
+        "unit": "seconds"
+      },
+      "webhookId": "33271392-b2b4-5ef5-87a2-4997730c2b61"
+    },
+    {
+      "id": "966605ff-504f-598e-a7d2-7d2b4584de78",
+      "name": "Read outside result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.globalping.io/v1/measurements/{{ encodeURIComponent($('Start outside check').first().json.id) }}"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "9c652789-d1db-58ff-b49a-8caa4ed20ae4",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { monitorId, name, status, at, detail } = $('Read event').first().json;\nconst card = $('Read monitor card').first().json;\nconst s = $('Settings').first().json;\nconst states = $('Read open states').all().map((i) => i.json).filter((r) => r.monitorId !== undefined);\nconst own = states.find((r) => r.monitorId === monitorId);\n// 401, 403 and 429 mean that the probe was blocked, which says nothing about the service.\nconst votes = ($input.first().json.results ?? []).map(({ result: r }) => (r.status === 'failed' ? (r.failureSource === 'target' ? 'failed' : '') : r.status !== 'finished' || [401, 403, 429].includes(r.statusCode) ? '' : r.statusCode < 400 ? 'ok' : 'failed')).filter(Boolean);\nreturn [{ json: {\n  now: new Date().toISOString(), event: { id: $('Save event').first().json.eventId, status, at, detail },\n  monitor: { id: monitorId, name, tier: card.tier ?? 3, channel: card.channel ?? s.defaultChannel, dependsOn: card.dependsOn ?? null },\n  state: own ? { status: own.status, paged: own.paged, since: own.since } : { status: 'ok', paged: false, since: null },\n  history: $('Read last 24 hours').all().map((i) => i.json),\n  neighbours: states.filter((r) => r !== own).map(({ monitorId: id, name: n, status: st }) => ({ monitorId: id, name: n, status: st })),\n  outside: votes.length >= 2 ? { ok: votes.filter((v) => v === 'ok').length, failed: votes.filter((v) => v === 'failed').length } : null,\n  settings: { windowMinutes: s.windowMinutes, flapStart: s.flapStart, flapDownMinutes: s.flapDownMinutes, flapUpMinutes: s.flapUpMinutes, blipNotice: s.blipNotice, monitorChannel: s.monitorChannel },\n} }];"
+      }
+    },
+    {
+      "id": "e6842549-d47d-5ce2-baca-757e2b27cd7d",
+      "name": "Judge change",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst minutes = (from, to) => Math.floor((Date.parse(to) - Date.parse(from)) / 60000);\nconst span = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`);\n\n// Uptime Kuma can repeat a \"down\" message. Only a change of state counts.\nconst changesOf = (history) => history.filter((h, i) => i === 0 || h.status !== history[i - 1].status);\n\nmodule.exports = function run({ now, event, monitor, state, history, neighbours, outside, settings }) {\n  const changes = changesOf(history);\n  const current = changes.at(-1);\n  const recent = changes.filter((c) => minutes(c.at, now) < settings.windowMinutes);\n  const name = `*${monitor.name}*`;\n  // One report is enough when the monitoring host loses its own network.\n  const others = neighbours.some((n) => n.status === 'local');\n  const quiet = (reason) => ({ route: 'quiet', reason, channel: '', text: '', next: null, page: null, ticket: null, checkBack: false });\n  const act = (reason, status, since, more) => ({ ...quiet(reason), route: 'act', next: { status, since, paged: false }, channel: monitor.channel, ...more });\n  const key = `uptime-${monitor.id}`;\n\n  // Checked first: during fast flapping every event is overtaken by the next one, and no run would ever speak.\n  if (state.status !== 'flapping' && recent.length >= settings.flapStart) {\n    const text = `:wavy_dash: ${name} is flapping: ${recent.length} changes in ${settings.windowMinutes} minutes. Further up and down messages are held back until it is stable. You will hear about it again if it stays down for ${settings.flapDownMinutes} minutes or up for ${settings.flapUpMinutes} minutes.`;\n    return act(`${recent.length} changes in ${settings.windowMinutes} minutes`, 'flapping', recent[0].at, {\n      text, next: { status: 'flapping', since: recent[0].at, paged: state.paged },\n      ticket: { summary: `${monitor.name} is flapping`, description: `${recent.map((c) => `${c.at.slice(11, 19)} UTC ${c.status}`).join('\\n')}\\n\\nLook for a restart loop, a health check with a short timeout, or one bad server behind a load balancer.` },\n    });\n  }\n  if (current.status !== event.status || changes.some((c) => c.at > event.at)) return quiet('a newer change overtook this event');\n\n  if (event.status === 'up') {\n    if (state.status === 'ok') {\n      const outages = changes.filter((c) => c.status === 'down').length;\n      const quietReason = `short outage number ${outages} in 24 hours`;\n      if (outages !== settings.blipNotice) return quiet(quietReason);\n      return { ...quiet(quietReason), route: 'notice', channel: monitor.channel, text: `:mag: ${name} had ${outages} short outages in 24 hours. None lasted long enough for an alert, but together they deserve a look.` };\n    }\n    const lasted = span(minutes(state.since, current.at));\n    const said = { down: `:white_check_mark: ${name} is up again after ${lasted}.`, flapping: `:white_check_mark: ${name} is stable again. It was flapping for ${lasted}.`, local: others ? '' : `:white_check_mark: The monitoring host can reach ${name} again after ${lasted}. No other monitor is affected now.`, dependent: '' }[state.status];\n    return act(`stable after ${state.status}`, 'ok', current.at, { text: said, channel: state.status === 'local' ? settings.monitorChannel : monitor.channel, page: state.paged ? { event_action: 'resolve', dedup_key: key } : null });\n  }\n\n  if (state.status === 'down') return quiet('this outage is already reported');\n  const parent = neighbours.find((n) => n.monitorId === monitor.dependsOn && n.status === 'down');\n  if (parent) return act(`${parent.name} is down`, 'dependent', current.at, { text: `:link: ${name} is down together with ${parent.name}, which it depends on. Only ${parent.name} is alerted.` });\n  if (outside && outside.ok > outside.failed) {\n    return act('reachable from outside', 'local', current.at, { channel: settings.monitorChannel, text: others ? '' : `:satellite: The monitoring host cannot reach ${name}, but ${outside.ok} of ${outside.ok + outside.failed} probes elsewhere can. Check the network of the monitoring host. Nobody was alerted.` });\n  }\n  const proof = outside ? `${outside.failed} of ${outside.ok + outside.failed} probes in other places fail too` : 'not confirmed from outside';\n  const pageNow = monitor.tier === 1;\n  return act(proof, 'down', current.at, {\n    next: { status: 'down', since: current.at, paged: pageNow || state.paged }, checkBack: !pageNow && !state.paged,\n    text: `:red_circle: ${name} has been down for ${span(minutes(current.at, now))} (${proof}). ${event.detail || 'No error text.'}`,\n    page: pageNow ? { event_action: 'trigger', dedup_key: key, payload: { summary: `${monitor.name} is down`, source: monitor.name, severity: 'critical', timestamp: current.at, custom_details: { error: event.detail, proof } } } : null,\n  });\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "eae57864-c87a-5e60-b958-173b8e2e62bc",
+      "name": "Log decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE uptime_events SET action = $2, reason = $3 WHERE id = $1::int RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$('Save event').first().json.eventId, $json.next ? $json.next.status : $json.route, $json.reason] }}"
+        }
+      }
+    },
+    {
+      "id": "b05f7935-9183-5106-8b3e-eec1313182c7",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        4740,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['act', 'notice', 'quiet'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "053d189b-1609-578f-90b7-c9c62ec9e5e9",
+      "name": "Mention repeated blips",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4980,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "61f2660f-31f3-5f68-ba36-6d85fa77cff6",
+      "name": "Pager involved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5fa8b54f-1049-5270-9ba7-73563b3b85b7",
+              "leftValue": "={{ $json.page !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bbdbff67-8a19-5319-b7f0-54465ab20f27",
+      "name": "Open or close page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.page) }}"
+      },
+      "notes": "Before the state is saved, because PagerDuty joins repeats and a lost page is worse",
+      "notesInFlow": true
+    },
+    {
+      "id": "eb2ce4d5-3510-57b6-8596-c1c6bd32321c",
+      "name": "Save new state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO monitor_state AS m (monitor_id, name, status, paged, since) VALUES ($1::int, $2, $3, $4::boolean, $5::timestamptz)\nON CONFLICT (monitor_id) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status, paged = EXCLUDED.paged, since = EXCLUDED.since\nWHERE m.status <> EXCLUDED.status RETURNING monitor_id AS \"monitorId\"",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.monitorId, $('Read event').first().json.name, $('Judge change').first().json.next.status, $('Judge change').first().json.next.paged, $('Judge change').first().json.next.since] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Only the run that changes the state gets a row back",
+      "notesInFlow": true
+    },
+    {
+      "id": "3841684c-6d04-5add-bac3-4d986a37f49f",
+      "name": "Something to say?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7cb4ac62-9722-589f-8be7-3e3488527b0f",
+              "leftValue": "={{ Boolean($json.monitorId) && $('Judge change').first().json.text !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e22ccead-da76-5109-bb0f-34c125dc6884",
+      "name": "Post to team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6240,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Judge change').first().json.channel }}"
+        },
+        "text": "={{ $('Judge change').first().json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "e7ce1c29-be50-5a14-a1c3-578f1cd2c064",
+      "name": "Flapping ticket?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a36861d6-b7f0-5278-9fab-578e3dc3f38e",
+              "leftValue": "={{ $('Judge change').first().json.ticket !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a9322f6a-fc37-5e92-ac2f-4181718f4087",
+      "name": "Open flapping ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $('Judge change').first().json.ticket.summary }}",
+        "additionalFields": {
+          "description": "={{ $('Judge change').first().json.ticket.description }}"
+        }
+      }
+    },
+    {
+      "id": "a4dcd2b9-334c-5bd5-87cf-f07edc2fbf15",
+      "name": "Check back later?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7020,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d5dc0b2b-f763-5dbe-b7a4-04614de2a6d3",
+              "leftValue": "={{ $('Judge change').first().json.checkBack }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "45a8bab8-b393-5ccc-ad02-ed8c3ce8adc6",
+      "name": "Give the team time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        7260,
+        0
+      ],
+      "parameters": {
+        "amount": "={{ $('Settings').first().json.pageAfterMinutes }}",
+        "unit": "minutes"
+      },
+      "webhookId": "aebc2348-9fdc-5c66-b7ef-53443608b285"
+    },
+    {
+      "id": "e6b6b112-87e0-5774-878f-8da6c7cce448",
+      "name": "Claim late page",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        7500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE monitor_state SET paged = true WHERE monitor_id = $1::int AND status = 'down' AND since = $2::timestamptz AND NOT paged RETURNING monitor_id AS \"monitorId\"",
+        "options": {
+          "queryReplacement": "={{ [$('Read event').first().json.monitorId, $('Judge change').first().json.next.since] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Works only if the same outage is still open",
+      "notesInFlow": true
+    },
+    {
+      "id": "4c286eb6-b8a4-505b-8815-878d55983566",
+      "name": "Same outage still open?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9cae5a3d-c4be-572e-b5b6-5ea0c6d4461f",
+              "leftValue": "={{ Boolean($json.monitorId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "01eec999-79dc-5b8e-a357-598e06ba8660",
+      "name": "Page after all",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7980,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'trigger', dedup_key: 'uptime-' + $('Read event').first().json.monitorId, payload: { summary: $('Read event').first().json.name + ' is still down after ' + $('Settings').first().json.pageAfterMinutes + ' minutes', source: $('Read event').first().json.name, severity: 'error', timestamp: $('Judge change').first().json.next.since } }) }}"
+      }
+    },
+    {
+      "id": "09b5c7ac-ff06-58e7-a5d4-b2fc735738ae",
+      "name": "Say that it was paged",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        8220,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Judge change').first().json.channel }}"
+        },
+        "text": "=:rotating_light: *{{ $('Read event').first().json.name }}* is still down. The person on call was paged.",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Uptime Kuma webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read event": {
+      "main": [
+        [
+          {
+            "node": "Up or down?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Up or down?": {
+      "main": [
+        [
+          {
+            "node": "Save event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save event": {
+      "main": [
+        [
+          {
+            "node": "First delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First delivery?": {
+      "main": [
+        [
+          {
+            "node": "Read monitor card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read monitor card": {
+      "main": [
+        [
+          {
+            "node": "Choose hold time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose hold time": {
+      "main": [
+        [
+          {
+            "node": "Hold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hold": {
+      "main": [
+        [
+          {
+            "node": "Read last 24 hours",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read open states",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read last 24 hours": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open states": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both": {
+      "main": [
+        [
+          {
+            "node": "Check newest state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check newest state": {
+      "main": [
+        [
+          {
+            "node": "Ask outside probes?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask outside probes?": {
+      "main": [
+        [
+          {
+            "node": "Start outside check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start outside check": {
+      "main": [
+        [
+          {
+            "node": "Check started?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check started?": {
+      "main": [
+        [
+          {
+            "node": "Give probes time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Give probes time": {
+      "main": [
+        [
+          {
+            "node": "Read outside result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read outside result": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge change": {
+      "main": [
+        [
+          {
+            "node": "Log decision",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Pager involved?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mention repeated blips",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pager involved?": {
+      "main": [
+        [
+          {
+            "node": "Open or close page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save new state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open or close page": {
+      "main": [
+        [
+          {
+            "node": "Save new state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save new state": {
+      "main": [
+        [
+          {
+            "node": "Something to say?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Something to say?": {
+      "main": [
+        [
+          {
+            "node": "Post to team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to team": {
+      "main": [
+        [
+          {
+            "node": "Flapping ticket?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check back later?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flapping ticket?": {
+      "main": [
+        [
+          {
+            "node": "Open flapping ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check back later?": {
+      "main": [
+        [
+          {
+            "node": "Give the team time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Give the team time": {
+      "main": [
+        [
+          {
+            "node": "Claim late page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim late page": {
+      "main": [
+        [
+          {
+            "node": "Same outage still open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Same outage still open?": {
+      "main": [
+        [
+          {
+            "node": "Page after all",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page after all": {
+      "main": [
+        [
+          {
+            "node": "Say that it was paged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Uptime Kuma webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "heartbeat": {
+              "monitorID": 12,
+              "status": 0,
+              "time": "2026-04-14 09:00:30.412",
+              "msg": "timeout of 48000ms exceeded",
+              "ping": null,
+              "important": true,
+              "duration": 60,
+              "retries": 0,
+              "timezone": "UTC",
+              "timezoneOffset": "+00:00",
+              "localDateTime": "2026-04-14 09:00:30"
+            },
+            "monitor": {
+              "id": 12,
+              "name": "Checkout",
+              "type": "http",
+              "url": "https://shop.example.com/health",
+              "interval": 60
+            },
+            "msg": "[Checkout] [Down] timeout of 48000ms exceeded"
+          }
+        }
+      }
+    ],
+    "Save event": [
+      {
+        "json": {
+          "eventId": 901
+        }
+      }
+    ],
+    "Read monitor card": [
+      {
+        "json": {
+          "monitorId": 12,
+          "tier": 2,
+          "channel": "#shop",
+          "dependsOn": 7,
+          "probeHost": "shop.example.com",
+          "probePath": "/health",
+          "status": null
+        }
+      }
+    ],
+    "Hold": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read last 24 hours": [
+      {
+        "json": {
+          "id": 880,
+          "status": "down",
+          "at": "2026-04-14T02:10:00Z"
+        }
+      },
+      {
+        "json": {
+          "id": 881,
+          "status": "up",
+          "at": "2026-04-14T02:11:00Z"
+        }
+      },
+      {
+        "json": {
+          "id": 901,
+          "status": "down",
+          "at": "2026-04-14T09:00:30Z"
+        }
+      }
+    ],
+    "Read open states": [
+      {
+        "json": {
+          "monitorId": 31,
+          "name": "Office VPN",
+          "status": "flapping",
+          "paged": false,
+          "since": "2026-04-14T08:20:00Z"
+        }
+      }
+    ],
+    "Start outside check": [
+      {
+        "json": {
+          "id": "2TzFol6ezb0Iyx1W",
+          "probesCount": 3
+        }
+      }
+    ],
+    "Give probes time": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read outside result": [
+      {
+        "json": {
+          "id": "2TzFol6ezb0Iyx1W",
+          "type": "http",
+          "status": "finished",
+          "target": "shop.example.com",
+          "probesCount": 3,
+          "results": [
+            {
+              "probe": {
+                "continent": "EU",
+                "country": "FI",
+                "city": "Helsinki",
+                "asn": 24940,
+                "network": "Example Net"
+              },
+              "result": {
+                "status": "failed",
+                "statusCode": null,
+                "statusCodeName": null,
+                "rawOutput": "",
+                "failureSource": "target"
+              }
+            },
+            {
+              "probe": {
+                "continent": "EU",
+                "country": "FI",
+                "city": "Dallas",
+                "asn": 24940,
+                "network": "Example Net"
+              },
+              "result": {
+                "status": "finished",
+                "statusCode": 503,
+                "statusCodeName": null,
+                "rawOutput": ""
+              }
+            },
+            {
+              "probe": {
+                "continent": "EU",
+                "country": "FI",
+                "city": "Tokyo",
+                "asn": 24940,
+                "network": "Example Net"
+              },
+              "result": {
+                "status": "finished",
+                "statusCode": 200,
+                "statusCodeName": null,
+                "rawOutput": ""
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Log decision": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Mention repeated blips": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open or close page": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save new state": [
+      {
+        "json": {
+          "monitorId": 12
+        }
+      }
+    ],
+    "Post to team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open flapping ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Give the team time": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Claim late page": [
+      {
+        "json": {
+          "monitorId": 12
+        }
+      }
+    ],
+    "Page after all": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Say that it was paged": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

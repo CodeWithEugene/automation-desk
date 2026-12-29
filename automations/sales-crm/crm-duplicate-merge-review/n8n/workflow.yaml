@@ -1,0 +1,196 @@
+nodes:
+  - name: Every weekday
+    section: 1. Read what people decided
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 5 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      channel: "#crm-cleanup"
+      lookBackDays: 7
+      rules:
+        portalId: "123456"
+        likelyScore: 65
+        possibleScore: 45
+        maxMerges: 20
+        maxProposals: 25
+        mergeLimit: 250
+        remindDays: 7
+        gmailDomains: [gmail.com, googlemail.com]
+        freeDomains: [gmail.com, googlemail.com, outlook.com, hotmail.com, live.com, yahoo.com, icloud.com, proton.me]
+        nicknames: {bob: robert, rob: robert, bill: william, will: william, liz: elizabeth, beth: elizabeth, mike: michael, jim: james, kate: katherine, tom: thomas, dan: daniel, sam: samuel, alex: alexander}
+  - name: Read review list
+    type: googleSheets
+    always: true
+    note: People fill in decision and decidedBy
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &review {__rl: true, mode: name, value: Review}
+  - name: Read results
+    type: googleSheets
+    after: Settings
+    always: true
+    params: {documentId: *sheet, sheetName: &results {__rl: true, mode: name, value: Results}}
+  - name: Wait for both tabs
+    type: merge
+    after: [Read review list, Read results]
+    params: {}
+  - name: Find open pairs
+    type: code
+    code: |
+      // A row is open until a result is logged at or after the time it was listed.
+      const text = (v) => String(v ?? '').trim();
+      const results = $('Read results').all().map((i) => i.json).filter((r) => r.pairKey).map((r) => ({ loggedAt: r.loggedAt, pairKey: text(r.pairKey), outcome: text(r.outcome) }));
+      const queue = $('Read review list').all().map((i) => i.json).filter((r) => r.pairKey).map((r) => ({ addedAt: r.addedAt, pairKey: text(r.pairKey), keepId: text(r.keepId), mergeId: text(r.mergeId), fingerprint: text(r.fingerprint), decision: text(r.decision).toLowerCase(), decidedBy: text(r.decidedBy) }))
+        .filter((q) => !results.some((r) => r.pairKey === q.pairKey && Date.parse(r.loggedAt) >= Date.parse(q.addedAt)));
+      const ids = [...new Set(queue.filter((q) => ['merge', 'swap'].includes(q.decision) && q.decidedBy).flatMap((q) => [q.keepId, q.mergeId]))];
+      return [{ json: { now: new Date().toISOString(), queue, results, ids: ids.map((id) => ({ id })) } }];
+
+  - {name: "Merges approved?", section: 2. Read the records again, type: if, when: "$json.ids.length > 0"}
+  - name: One item per record
+    type: splitOut
+    after: "Merges approved?:true"
+    params: {fieldToSplitOut: ids, options: {}}
+  - name: Read record again
+    type: httpRequest
+    note: It may have changed since the review
+    params:
+      url: "=https://api.hubapi.com/crm/v3/objects/contacts/{{ encodeURIComponent($json.id) }}"
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendQuery: true
+      queryParameters: {parameters: [{name: properties, value: "email,firstname,lastname,phone,company,jobtitle,hubspot_owner_id,lifecyclestage,createdate,num_associated_deals,hs_email_optout,hs_merged_object_ids,customer_number"}]}
+      options: {response: {response: {neverError: true}}, batching: {batch: {batchSize: 5, batchInterval: 1000}}}
+  - name: Records checked
+    type: code
+    after: [Read record again, "Merges approved?:false"]
+    code: |
+      // Only "not found" means that a record is gone. Any other failure must stop the run.
+      const { ids } = $('Find open pairs').first().json;
+      const answers = ids.length ? $('Read record again').all().map((i) => i.json) : [];
+      const failed = answers.find((a) => !a.properties && a.category !== 'OBJECT_NOT_FOUND');
+      if (failed) throw new Error(`HubSpot: ${failed.message}`);
+      return [{ json: { records: ids.map(({ id }, i) => ({ askedId: id, contact: answers[i].properties ? answers[i] : null })) } }];
+
+  - name: Find new contacts
+    section: 3. Look for new duplicates
+    type: httpRequest
+    retry: true
+    params: &search
+      method: POST
+      url: https://api.hubapi.com/crm/v3/objects/contacts/search
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'createdate', operator: 'GTE', value: String(Date.parse($('Find open pairs').first().json.now) - $('Settings').first().json.lookBackDays * 86400000) }] }], sorts: [{ propertyName: 'createdate', direction: 'DESCENDING' }], properties: ['email', 'firstname', 'lastname', 'phone', 'company', 'jobtitle', 'hubspot_owner_id', 'lifecyclestage', 'createdate', 'num_associated_deals', 'hs_email_optout', 'hs_merged_object_ids', 'customer_number'], limit: 100 }) }}"
+  - name: Plan searches
+    type: code
+    code: |
+      // Up to three ways to find the same person. HubSpot joins the groups with OR.
+      const { freeDomains } = $('Settings').first().json.rules;
+      const text = (v) => String(v ?? '').trim();
+      const searches = [];
+      for (const { id, properties: p } of $input.first().json.results) {
+        const [first, last, domain, phone] = [text(p.firstname), text(p.lastname), text(p.email).toLowerCase().split('@')[1] ?? '', text(p.phone).replace(/[^0-9]/g, '').slice(-9)];
+        const is = (propertyName, value) => ({ propertyName, operator: 'EQ', value });
+        const has = (propertyName, value) => ({ propertyName, operator: 'CONTAINS_TOKEN', value });
+        const groups = [];
+        if (first && last) groups.push({ filters: [is('firstname', first), is('lastname', last)] });
+        if (last && domain && !freeDomains.includes(domain)) groups.push({ filters: [is('lastname', last), has('email', `*@${domain}`)] });
+        if (phone.length === 9) groups.push({ filters: [has('hs_searchable_calculated_phone_number', `*${phone}`)] });
+        if (groups.length) searches.push({ id, filterGroups: groups });
+      }
+      return [{ json: { searches } }];
+  - {name: "Anyone to compare?", type: if, when: "$json.searches.length > 0"}
+  - name: One item per new contact
+    type: splitOut
+    after: "Anyone to compare?:true"
+    params: {fieldToSplitOut: searches, options: {}}
+  - name: Search for lookalikes
+    type: httpRequest
+    retry: true
+    note: HubSpot allows 5 searches a second
+    params:
+      <<: *search
+      jsonBody: "={{ JSON.stringify({ filterGroups: $json.filterGroups, properties: ['email', 'firstname', 'lastname', 'phone', 'company', 'jobtitle', 'hubspot_owner_id', 'lifecyclestage', 'createdate', 'num_associated_deals', 'hs_email_optout', 'hs_merged_object_ids', 'customer_number'], limit: 10 }) }}"
+      options: {batching: {batch: {batchSize: 4, batchInterval: 1000}}}
+  - name: Build input
+    type: code
+    after: [Search for lookalikes, "Anyone to compare?:false"]
+    code: |
+      const { now, queue, results } = $('Find open pairs').first().json;
+      const text = (v) => String(v ?? '').trim();
+      const contact = ({ id, properties: p }) => ({
+        id: String(id), email: text(p.email).toLowerCase(), firstName: text(p.firstname), lastName: text(p.lastname), phone: text(p.phone), company: text(p.company), jobTitle: text(p.jobtitle), ownerId: text(p.hubspot_owner_id),
+        stage: text(p.lifecyclestage), createdAt: p.createdate, deals: Number(p.num_associated_deals || 0), optedOut: p.hs_email_optout === 'true', mergeCount: text(p.hs_merged_object_ids).split(';').filter(Boolean).length, customerId: text(p.customer_number),
+      });
+      const { searches } = $('Plan searches').first().json;
+      const found = searches.length ? $('Search for lookalikes').all().map((i) => i.json.results) : [];
+      const people = $('Find new contacts').first().json.results;
+      return [{ json: {
+        now, queue, results,
+        records: $('Records checked').first().json.records.map((r) => ({ askedId: r.askedId, contact: r.contact ? contact(r.contact) : null })),
+        candidates: searches.map((s, i) => ({ contact: contact(people.find((c) => c.id === s.id)), lookalikes: found[i].filter((c) => c.id !== s.id).map(contact) })),
+        settings: $('Settings').first().json.rules,
+      } }];
+
+  - {name: Judge pairs, section: 4. Judge, type: logic}
+
+  - name: Approved merges
+    section: 5. Merge what a person approved
+    type: code
+    code: |
+      return $('Judge pairs').first().json.merges.map((json) => ({ json }));
+  - name: Save a copy first
+    type: googleSheets
+    note: A merge cannot be undone
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: {__rl: true, mode: name, value: Backup}
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", pairKey: "={{ $json.pairKey }}", mergeId: "={{ $json.mergeId }}", values: "={{ $json.backup }}"}, schema: []}
+  - name: Merge contacts
+    type: httpRequest
+    params:
+      <<: *search
+      url: https://api.hubapi.com/crm/v3/objects/contacts/merge
+      jsonBody: "={{ JSON.stringify({ primaryObjectId: $('Approved merges').item.json.keepId, objectIdToMerge: $('Approved merges').item.json.mergeId }) }}"
+      options: {response: {response: {neverError: true}}, batching: {batch: {batchSize: 1, batchInterval: 1000}}}
+  - name: Log merge
+    type: googleSheets
+    params:
+      operation: append
+      documentId: *sheet
+      sheetName: *results
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", pairKey: "={{ $('Approved merges').item.json.pairKey }}", outcome: "={{ $json.id ? 'merged' : 'failed' }}", keepId: "={{ $('Approved merges').item.json.keepId }}", mergeId: "={{ $('Approved merges').item.json.mergeId }}", decidedBy: "={{ $('Approved merges').item.json.decidedBy }}", detail: "={{ $json.id ? 'now record ' + $json.id : $json.message }}"}, schema: []}
+  - {name: "Merge failed?", type: if, after: Merge contacts, when: "!$json.id"}
+  - name: Report failed merge
+    type: slack
+    after: "Merge failed?:true"
+    params: {select: channel, channelId: &channel {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "=:warning: HubSpot refused to merge {{ $('Approved merges').item.json.pairKey }}: {{ $json.message }}"}
+
+  - name: New pairs
+    section: 6. Update the lists and report
+    type: code
+    after: Judge pairs
+    code: |
+      return $('Judge pairs').first().json.proposals.map((json) => ({ json }));
+  - name: Add to review list
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *review, columns: {mappingMode: autoMapInputData, value: {}}}
+  - name: Closed pairs
+    type: code
+    after: Judge pairs
+    code: |
+      return $('Judge pairs').first().json.outcomes.map((json) => ({ json }));
+  - name: Log outcomes
+    type: googleSheets
+    note: Kept separate, changed or blocked
+    params: {operation: append, documentId: *sheet, sheetName: *results, columns: {mappingMode: autoMapInputData, value: {}}}
+  - {name: "Anything to report?", type: if, after: Judge pairs, when: "$json.digest !== null"}
+  - name: Post digest
+    type: slack
+    after: "Anything to report?:true"
+    params: {select: channel, channelId: *channel, text: "={{ $json.digest }}\n<https://docs.google.com/spreadsheets/d/{{ $('Settings').first().json.sheetId }}|Open the review list>"}

@@ -1,0 +1,242 @@
+nodes:
+  - name: Every six hours
+    section: 1. Plan the searches
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: hours, hoursInterval: 6}]}}
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, defaultChannel: "#imagery", processingUrl: "https://gis.example.com/jobs/sentinel2", lookbackDays: 12, reviewMarginPct: 15, maxUnclassifiedPct: 30, reviewSkipDays: 5, remindDays: 7}
+  - name: Read watch areas
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Areas}
+  - name: Read pass log
+    type: googleSheets
+    always: true
+    note: Every pass judged so far, with the tile versions used
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Passes}
+  - name: Plan searches
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const { lookbackDays } = $('Settings').first().json;
+      const from = new Date(Date.parse(now) - lookbackDays * 86400000).toISOString().slice(0, 10);
+      const seen = new Set(), areas = [], rejected = [];
+      for (const { json: a } of $('Read watch areas').all()) {
+        if (a.id === undefined) continue; // an empty tab still sends one empty item
+        const numbers = ['west', 'south', 'east', 'north', 'maxCloudPct', 'minCoveragePct', 'maxGapDays'];
+        const missing = numbers.filter((k) => typeof a[k] !== 'number');
+        const problem = missing.length ? `${missing.join(', ')} must be a number`
+          : !(a.west < a.east && a.south < a.north && a.east - a.west <= 1 && a.north - a.south <= 1) ? 'the box must run west to east and south to north, at most 1 degree wide and high'
+          : !/^\d{4}-\d\d-\d\d$/.test(a.watchFrom) ? 'watchFrom must be a date like 2026-09-01'
+          : seen.has(a.id) ? 'the id is used twice' : null;
+        if (problem) { rejected.push({ id: String(a.id), problem }); continue; }
+        seen.add(a.id);
+        areas.push({ id: a.id, name: a.name, west: a.west, south: a.south, east: a.east, north: a.north, maxCloudPct: a.maxCloudPct, minCoveragePct: a.minCoveragePct, maxGapDays: a.maxGapDays, watchFrom: a.watchFrom, channel: a.channel || $('Settings').first().json.defaultChannel });
+      }
+      return [{ json: { now, from, areas, rejected } }];
+  - {name: "Any valid area?", type: if, when: "$json.areas.length > 0"}
+  - name: Report empty area table
+    type: slack
+    after: "Any valid area?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.defaultChannel }}"}, text: "=:warning: No satellite scenes are being watched. {{ $json.rejected.map((r) => r.id + ': ' + r.problem).join('; ') || 'The Areas tab is empty.' }}"}
+
+  - name: One item per area
+    section: 2. Find and measure new tiles
+    type: splitOut
+    after: "Any valid area?:true"
+    params: {fieldToSplitOut: areas, options: {}}
+  - name: Search scenes
+    type: httpRequest
+    retry: true
+    note: No filter on scene cloud, because it says little about a small area
+    params:
+      method: POST
+      url: https://planetarycomputer.microsoft.com/api/stac/v1/search
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ collections: ['sentinel-2-l2a'], bbox: [$json.west, $json.south, $json.east, $json.north], datetime: $('Plan searches').first().json.from + 'T00:00:00Z/' + $('Plan searches').first().json.now.slice(0, 19) + 'Z', limit: 100, sortby: [{ field: 'datetime', direction: 'desc' }] }) }}"
+      options: {}
+  - name: Pick new tiles
+    type: code
+    code: |
+      const { areas } = $('Plan searches').first().json;
+      const log = $('Read pass log').all().map((i) => i.json).filter((r) => r.pass);
+      const last = new Map(log.map((r) => [`${r.area}/${r.pass}`, r])); // the newest row wins
+      const tiles = [], history = [], incomplete = [];
+      $input.all().forEach(({ json: found }, i) => {
+        const area = areas[i], passes = new Map();
+        if ((found.links ?? []).some((l) => l.rel === 'next')) incomplete.push({ id: area.id, problem: 'the search found more than 100 tiles, so older ones were left out' });
+        for (const f of found.features) {
+          const [, craft, start, tile, made] = f.id.match(/^(S2\w)_MSIL2A_(\d{8}T\d{6})_R\d{3}_T(\w{5})_(\d{8}T\d{6})$/) ?? [];
+          if (!craft) continue;
+          const pass = `${craft}_${start}`, kept = passes.get(pass) ?? new Map();
+          passes.set(pass, kept);
+          // The same tile appears again after reprocessing. Keep the version that was made last.
+          if (!kept.has(tile) || kept.get(tile).made < made) kept.set(tile, { made, areaId: area.id, passId: pass, itemId: f.id, sensedAt: `${f.properties.datetime.slice(0, 19)}Z`, sceneCloudPct: f.properties['eo:cloud_cover'] });
+        }
+        for (const [pass, kept] of passes) {
+          const list = [...kept.values()].map(({ made, ...t }) => t).sort((a, b) => (a.itemId < b.itemId ? -1 : 1));
+          const before = last.get(`${area.id}/${pass}`);
+          if (before && before.tiles === list.map((t) => t.itemId).join(' ')) continue;
+          tiles.push(...list);
+          if (before) history.push({ areaId: area.id, passId: pass, tiles: before.tiles, status: before.status });
+        }
+      });
+      return [{ json: { tiles, history, incomplete } }];
+  - {name: "Tiles to measure?", type: if, when: "$json.tiles.length > 0"}
+  - name: One item per tile
+    type: splitOut
+    after: "Tiles to measure?:true"
+    params: {fieldToSplitOut: tiles, options: {}}
+  - name: Count pixel classes
+    type: httpRequest
+    retry: true
+    note: Sen2Cor scene classes inside the area only
+    params:
+      method: POST
+      url: https://planetarycomputer.microsoft.com/api/data/v1/item/statistics
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: collection, value: sentinel-2-l2a}
+          - {name: item, value: "={{ $json.itemId }}"}
+          - {name: assets, value: SCL}
+          - {name: asset_as_band, value: "true"}
+          - {name: categorical, value: "true"}
+          - {name: max_size, value: "1024"}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify([$('Plan searches').first().json.areas.find((a) => a.id === $json.areaId)].map((a) => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[[a.west, a.south], [a.east, a.south], [a.east, a.north], [a.west, a.north], [a.west, a.south]]] } }))[0]) }}"
+      options: {batching: {batch: {batchSize: 2, batchInterval: 1000}}}
+
+  - name: Build input
+    section: 3. Judge every pass
+    type: code
+    after: ["Tiles to measure?:false", Count pixel classes]
+    code: |
+      const plan = $('Plan searches').first().json, picked = $('Pick new tiles').first().json, s = $('Settings').first().json;
+      const log = $('Read pass log').all().map((i) => i.json).filter((r) => r.area);
+      const measured = picked.tiles.length ? $('Count pixel classes').all().map((i) => i.json) : [];
+      const latest = (rows, field) => rows.map((r) => r[field]).sort().at(-1) ?? null;
+      return [{ json: {
+        now: plan.now,
+        areas: plan.areas.map((a) => ({ ...a,
+          lastUsable: latest(log.filter((r) => r.area === a.id && ['ready', 'approved'].includes(r.status)), 'sensedAt'),
+          lastReminder: latest(log.filter((r) => r.area === a.id && r.status === 'overdue'), 'loggedAt') })),
+        tiles: picked.tiles.map((t, i) => {
+          const c = measured[i].properties.statistics.SCL;
+          const [counts, codes] = c.histogram;
+          return { ...t, totalPixels: c.valid_pixels + c.masked_pixels, classes: codes.map((code, j) => ({ code, pixels: counts[j] })) };
+        }),
+        history: picked.history, problems: [...plan.rejected, ...picked.incomplete],
+        settings: { reviewMarginPct: s.reviewMarginPct, maxUnclassifiedPct: s.maxUnclassifiedPct, reviewSkipDays: s.reviewSkipDays, remindDays: s.remindDays },
+      } }];
+  - {name: Judge passes, type: logic}
+
+  - name: One item per clear pass
+    section: 4. Release clear passes
+    type: splitOut
+    params: {fieldToSplitOut: ready, options: {}}
+  - name: Start processing
+    type: httpRequest
+    note: The key lets your job runner ignore a repeat
+    params:
+      method: POST
+      url: "={{ $('Settings').first().json.processingUrl }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.job) }}"
+      options: {}
+  - name: Tell area owner
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('One item per clear pass').item.json.channel }}"}, text: "={{ $('One item per clear pass').item.json.text }}"}
+
+  - {name: "Doubtful passes?", section: 5. Ask about doubtful passes, type: if, after: Judge passes, when: "$json.review.length > 0"}
+  - name: Ask analyst
+    type: slack
+    after: "Doubtful passes?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.defaultChannel }}"}
+      message: "={{ $json.reviewText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Use them?", type: if, when: "$json.data?.approved === true"}
+  - name: List approved passes
+    type: code
+    after: "Use them?:true"
+    code: "return $('Judge passes').first().json.review.map((json) => ({ json }));"
+  - name: Start approved passes
+    type: httpRequest
+    params:
+      method: POST
+      url: "={{ $('Settings').first().json.processingUrl }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.job) }}"
+      options: {}
+  - name: Announce approved pass
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('List approved passes').item.json.channel }}"}, text: "={{ $('List approved passes').item.json.text }} An analyst approved it."}
+
+  - name: One item per overdue area
+    section: 6. Handle long gaps
+    type: splitOut
+    after: Judge passes
+    params: {fieldToSplitOut: overdue, options: {}}
+  - name: Find radar passes
+    type: httpRequest
+    retry: true
+    note: Sentinel-1 sees through cloud
+    params:
+      method: POST
+      url: https://planetarycomputer.microsoft.com/api/stac/v1/search
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ collections: ['sentinel-1-grd'], bbox: $json.bbox, datetime: $json.since + '/' + $json.until, limit: 1, sortby: [{ field: 'datetime', direction: 'desc' }] }) }}"
+      options: {}
+  - name: Write gap notice
+    type: code
+    code: |
+      const areas = $('One item per overdue area').all();
+      return $input.all().map(({ json }, i) => {
+        const a = areas[i].json, radar = json.features[0];
+        const offer = radar ? `The newest radar pass is ${radar.id}, from ${radar.properties.datetime.slice(0, 10)}.` : 'No radar pass was found for this period either.';
+        return { json: { channel: a.channel, text: `${a.text} ${offer}` } };
+      });
+  - name: Warn about gap
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}"}
+
+  - {name: "Input problems?", section: 7. Report and record, type: if, after: Judge passes, when: "$json.problemText !== ''"}
+  - name: Report input problems
+    type: slack
+    after: "Input problems?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.defaultChannel }}"}, text: "={{ $json.problemText }}"}
+  - name: Wait for all outcomes
+    type: merge
+    after: [Tell area owner, "Doubtful passes?:false", "Use them?:false", Announce approved pass, Warn about gap, "Input problems?:false", Report input problems]
+    params: {}
+  - name: Rows to log
+    type: code
+    code: |
+      const out = $('Judge passes').first().json;
+      const approved = out.review.length > 0 && $('Ask analyst').first().json.data?.approved === true;
+      return out.rows.map((r) => ({ json: { loggedAt: $('Build input').first().json.now, ...r, status: r.status !== 'review' ? r.status : approved ? 'approved' : 'declined' } }));
+  - name: Append pass log
+    type: googleSheets
+    note: Written last, so a failed run is judged again
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Passes}
+      columns: {mappingMode: autoMapInputData, value: {}}

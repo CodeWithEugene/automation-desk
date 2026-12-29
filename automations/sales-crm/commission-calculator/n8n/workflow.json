@@ -1,0 +1,1487 @@
+{
+  "name": "Sales commission calculator",
+  "nodes": [
+    {
+      "id": "adc1b0aa-c7d7-5e5e-ba5f-b62a51bdd272",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Sales commission calculator\nFixes the commission of each won deal, releases it as the customer pays, takes it back when an invoice is credited, and emails statements after finance agrees.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the table commission_ledger (entry_id text PRIMARY KEY, kind text, period text, rep_id text, deal_id text, amount bigint, basis bigint, on_date date, details jsonb).\n2. Create a Google Sheet with two tabs. Plans: repId, name, email, quota, tiers. Payouts: period, repId, name, amount, currency. repId is the HubSpot owner ID. Format tiers as plain text.\n3. Add a text property commission_split to deals in HubSpot, for example 101:75, 102:25. Leave it empty when one person owns the deal.\n4. Write the HubSpot deal ID into the metadata of every Stripe invoice as deal_id.\n5. Load the ledger once with a rate entry, and the payments so far, for each older deal that is not fully paid. Otherwise their payments are reported as unknown.\n6. Connect HubSpot, Stripe, Postgres, Google Sheets, Slack and Gmail. Compare one month with your spreadsheet before you send anything.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 575
+      }
+    },
+    {
+      "id": "cb4f9259-24c8-5d05-8c30-6c9a3aed28bd",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Choose the month",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "184a9bde-48a8-5f14-ad87-0396f8c0bcfd",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect plans, deals and cash",
+        "width": 460,
+        "height": 890,
+        "color": 3
+      }
+    },
+    {
+      "id": "7496ebe0-cc65-5d8a-9797-f9225ef54778",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Prepare the calculation",
+        "width": 940,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "83c637d0-94ce-543b-831e-1b02d2379b7b",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Report what does not add up",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "ee8d0602-cfa1-58e7-9457-371cf2609e78",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3530,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Approve the month",
+        "width": 940,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "1fee2259-78d8-531d-af1d-041d32a13982",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4550,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Save and send",
+        "width": 940,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "8880b175-9395-514c-a0b0-51409618d7d1",
+      "name": "Second of each month",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "months",
+              "triggerAtDayOfMonth": 2,
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f45aff9c-68b7-5529-b8e7-f25d1e1c1239",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"channel\": \"#finance\",\n  \"dealChannel\": \"#sales-ops\",\n  \"rules\": {\n    \"currency\": \"USD\",\n    \"clawbackDays\": 365,\n    \"lookbackDays\": 90,\n    \"unusualFactor\": 2.5\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "1353b6bb-bbf0-53f6-8aca-6a79ab89452f",
+      "name": "Choose month",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst [year, month] = [Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1];\nconst date = (y, m) => new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);\nconst from = date(year, month - 1), to = date(year, month);\nconst first = Number(from.slice(5, 7)) - 1;\nreturn [{ json: { now, period: from.slice(0, 7), from, to, quarterStart: date(Number(from.slice(0, 4)), first - (first % 3)), invoicesFrom: Date.parse(to) / 1000 - 365 * 86400, creditsFrom: Date.parse(to) / 1000 - 90 * 86400, until: Date.parse(to) / 1000 } }];"
+      }
+    },
+    {
+      "id": "b95c21b6-cb82-5e90-8eac-fb7790fe4651",
+      "name": "Look for saved statements",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT entry_id FROM commission_ledger WHERE kind = 'statement' AND period = $1::text LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ [$json.period] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "5a1ee375-b256-58fc-8297-be252f7916ed",
+      "name": "Already saved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "aea71959-8a1c-595e-b9cb-7cf9aecb8050",
+              "leftValue": "={{ $json.entry_id !== undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c3f1125e-5265-5767-9fed-dca2dfe0cd93",
+      "name": "Say it is saved",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=Commission for {{ $('Choose month').first().json.period }} is already saved, so nothing was calculated."
+      }
+    },
+    {
+      "id": "55ee7ecf-82f3-5d85-b055-26e510e5aa11",
+      "name": "Read plans",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Plans"
+        }
+      }
+    },
+    {
+      "id": "d5efc973-6e8c-533b-96e2-a38379440fc8",
+      "name": "Find won deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-09/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'hs_is_closed_won', operator: 'EQ', value: 'true' }, { propertyName: 'closedate', operator: 'GTE', value: String(Date.parse($('Choose month').first().json.quarterStart)) }, { propertyName: 'closedate', operator: 'LT', value: String(Date.parse($('Choose month').first().json.to)) }] }], sorts: [{ propertyName: 'closedate', direction: 'ASCENDING' }], properties: ['dealname', 'amount', 'deal_currency_code', 'closedate', 'hubspot_owner_id', 'commission_split'], limit: 200 }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "The whole quarter, because tiers depend on it",
+      "notesInFlow": true
+    },
+    {
+      "id": "f9efe854-9354-513a-b212-8e5766ed0727",
+      "name": "List paid invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.stripe.com/v1/invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "paid"
+            },
+            {
+              "name": "created[gte]",
+              "value": "={{ $('Choose month').first().json.invoicesFrom }}"
+            },
+            {
+              "name": "created[lt]",
+              "value": "={{ $('Choose month').first().json.until }}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ typeof $response === 'undefined' ? '' : 'https://api.stripe.com/v1/invoices?starting_after=' + $response.body.data.at(-1)?.id }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ typeof $response === 'undefined' || !$response.body.has_more }}"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Follows has_more, one page after another",
+      "notesInFlow": true
+    },
+    {
+      "id": "89037894-5d61-5e0f-9910-084434b39e67",
+      "name": "List credit notes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        600
+      ],
+      "parameters": {
+        "url": "https://api.stripe.com/v1/credit_notes",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "created[gte]",
+              "value": "={{ $('Choose month').first().json.creditsFrom }}"
+            },
+            {
+              "name": "created[lt]",
+              "value": "={{ $('Choose month').first().json.until }}"
+            },
+            {
+              "name": "expand[]",
+              "value": "data.invoice"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ typeof $response === 'undefined' ? '' : 'https://api.stripe.com/v1/credit_notes?starting_after=' + $response.body.data.at(-1)?.id }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ typeof $response === 'undefined' || !$response.body.has_more }}"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "7bc5b316-b738-5b2b-b3bd-0c9219afa932",
+      "name": "Wait for all sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "1490fd96-f6d6-5137-8398-0870208683d6",
+      "name": "Payments and credits",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { from, to } = $('Choose month').first().json;\nconst { lookbackDays } = $('Settings').first().json.rules;\nconst earliest = new Date(Date.parse(to) - lookbackDays * 864e5).toISOString().slice(0, 10);\nconst pages = (name) => $(name).all().flatMap((i) => i.json.data);\nconst day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);\nconst deal = (invoice) => String(invoice?.metadata?.deal_id ?? '').trim() || null;\nconst untaxed = (cents, x) => Math.floor((cents * (x.total_excluding_tax ?? x.total)) / x.total + 0.5);\nconst payments = pages('List paid invoices').filter((v) => v.amount_paid > 0 && v.status_transitions.paid_at)\n  .map((v) => ({ id: v.id, kind: 'payment', dealId: deal(v), on: day(v.status_transitions.paid_at), cash: untaxed(v.amount_paid, v), currency: v.currency.toUpperCase(), number: v.number ?? v.id }));\n// A credit before payment only lowers the invoice, so there is no commission to take back.\nconst credits = pages('List credit notes').filter((c) => c.status === 'issued' && c.post_payment_amount > 0)\n  .map((c) => ({ id: c.id, kind: 'clawback', dealId: deal(c.invoice), on: day(c.created), cash: untaxed(c.post_payment_amount, c), currency: c.currency.toUpperCase(), number: c.number }));\nconst events = [...payments, ...credits].filter((e) => e.on >= earliest && e.on < to);\nconst page = $('Find won deals').first().json;\nif (page.paging?.next) throw new Error('More than 200 won deals in this quarter. Add paging before you pay commission.');\nconst deals = page.results.map(({ id, properties: p }) => ({ id: String(id), name: p.dealname || `Deal ${id}`, amount: Number(p.amount || 0), currency: p.deal_currency_code || $('Settings').first().json.rules.currency, closedOn: p.closedate.slice(0, 10), ownerId: p.hubspot_owner_id || null, split: (p.commission_split ?? '').trim() }));\nreturn [{ json: { events, deals, dealIds: [...new Set([...deals.map((d) => d.id), ...events.map((e) => e.dealId).filter(Boolean)])] } }];"
+      },
+      "notes": "Amounts in cents, without tax",
+      "notesInFlow": true
+    },
+    {
+      "id": "b348a2a1-e902-5421-8b93-128d809f0b67",
+      "name": "Read ledger",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT entry_id AS \"entryId\", kind, rep_id AS \"repId\", deal_id AS \"dealId\", amount::int AS amount, basis::int AS basis, to_char(on_date, 'YYYY-MM-DD') AS \"on\", details\nFROM commission_ledger\nWHERE deal_id IN (SELECT jsonb_array_elements_text($1::jsonb)) OR (kind = 'rate' AND on_date >= $2::date) OR (kind = 'statement' AND on_date >= $2::date - 365)\nORDER BY on_date, entry_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.dealIds), $('Choose month').first().json.quarterStart] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Fixed commissions, earlier payments and balances",
+      "notesInFlow": true
+    },
+    {
+      "id": "a33399be-61c2-566b-bfa9-d6be5b314d15",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, period, from, to, quarterStart } = $('Choose month').first().json;\nconst { events, deals } = $('Payments and credits').first().json;\nreturn [{ json: {\n  now, period, from, to, quarterStart, deals, events,\n  plans: $('Read plans').all().map((i) => i.json).filter((p) => p.repId).map((p) => ({ repId: String(p.repId), name: p.name, email: String(p.email ?? '').trim(), quota: Number(p.quota || 0), tiers: String(p.tiers ?? '') })),\n  ledger: $input.all().map((i) => i.json).filter((r) => r.entryId),\n  rules: $('Settings').first().json.rules,\n} }];"
+      }
+    },
+    {
+      "id": "6490004c-cf4f-5576-9789-1befb3700586",
+      "name": "Calculate commission",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];\nconst dayOf = (d) => Date.parse(`${d}T00:00:00Z`) / 864e5;\nconst safe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst whole = (n) => Math.floor(n + 0.5);\nconst byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);\n\n// \"0:8, 100:10\" means 8% from the start and 10% above 100% of quota.\nfunction readTiers(text) {\n  const tiers = text.split(',').map((t) => t.trim()).map((t) => (/^[0-9]+(\\.[0-9]+)?:[0-9]+(\\.[0-9]+)?$/.test(t) ? t.split(':').map(Number) : null));\n  const good = tiers.every((t, i) => t && (i === 0 ? t[0] === 0 : tiers[i - 1] && t[0] > tiers[i - 1][0]));\n  return good ? tiers : null;\n}\n\n// \"101:75, 102:25\" gives each person's share. An empty split gives everything to the owner.\nfunction readSplit(deal) {\n  if (!deal.split) return deal.ownerId ? { shares: [[deal.ownerId, 100]] } : { problem: 'it has no owner and no split' };\n  const parts = deal.split.split(',').map((p) => p.trim());\n  if (!parts.every((p) => /^[0-9]+:[0-9]+(\\.[0-9]+)?$/.test(p))) return { problem: `the split \"${deal.split}\" cannot be read` };\n  const shares = parts.map((p) => [p.split(':')[0], Number(p.split(':')[1])]);\n  if (new Set(shares.map(([id]) => id)).size !== shares.length) return { problem: 'the split names somebody twice' };\n  const sum = shares.reduce((n, [, pct]) => n + pct, 0);\n  return Math.abs(sum - 100) < 0.001 ? { shares } : { problem: `the split adds up to ${whole(sum * 100) / 100}%, not 100%` };\n}\n\n// Each part of a deal earns the rate of the tier it falls in.\nfunction marginal(plan, before, credit) {\n  const parts = plan.tiers.map(([from, rate], i) => {\n    const low = Math.max(before, (plan.quota * from) / 100);\n    const high = i + 1 < plan.tiers.length ? Math.min(before + credit, (plan.quota * plan.tiers[i + 1][0]) / 100) : before + credit;\n    return { rate, part: Math.max(0, high - low) };\n  }).filter((p) => p.part > 0);\n  return { parts, commission: whole(parts.reduce((n, p) => n + (p.part * p.rate) / 100, 0)) };\n}\n\nmodule.exports = function run(input) {\n  const { period, from, quarterStart, deals, ledger, events, rules } = input;\n  const money = (cents) => `${cents < 0 ? '-' : ''}${rules.currency} ${Math.floor(Math.abs(cents) / 100)}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;\n  const month = `${MONTHS[Number(period.slice(5)) - 1]} ${period.slice(0, 4)}`;\n  const problems = [];\n  const plans = new Map();\n  for (const p of input.plans) {\n    const tiers = readTiers(p.tiers);\n    if (tiers && p.quota > 0 && p.email) plans.set(p.repId, { ...p, quota: whole(p.quota * 100), tiers });\n    else problems.push(`${p.name}: the plan needs an email, a quota and tiers such as \"0:8, 100:10\"`);\n  }\n\n  // 1. Fix the commission of each new deal, in the order in which the deals were won.\n  const rates = ledger.filter((r) => r.kind === 'rate');\n  const booked = new Map();\n  for (const r of rates.filter((x) => x.details.closedOn >= quarterStart)) booked.set(r.repId, (booked.get(r.repId) ?? 0) + r.basis);\n  const fixed = new Map();\n  for (const deal of [...deals].sort((a, b) => byText(a.closedOn, b.closedOn) || byText(a.id, b.id))) {\n    const contract = whole(deal.amount * 100);\n    const old = rates.find((r) => r.dealId === deal.id);\n    if (old) {\n      if (old.details.contract !== contract) problems.push(`${deal.name}: the amount changed from ${money(old.details.contract)} to ${money(contract)} after the commission was fixed. The fixed commission stays`);\n      continue;\n    }\n    const { shares, problem } = readSplit(deal);\n    const stranger = shares?.find(([id]) => !plans.has(id));\n    const wrong = contract <= 0 ? 'it has no amount' : deal.currency !== rules.currency ? `it is in ${deal.currency}, and the plans are in ${rules.currency}` : problem ?? (stranger ? `there is no usable plan for ${stranger[0]}` : null);\n    if (wrong) { problems.push(`${deal.name}: ${wrong}. No commission was fixed`); continue; }\n    for (const [repId, pct] of shares) {\n      const credit = whole((contract * pct) / 100);\n      const before = booked.get(repId) ?? 0;\n      const { parts, commission } = marginal(plans.get(repId), before, credit);\n      booked.set(repId, before + credit);\n      const row = { entryId: `rate:${deal.id}:${repId}`, kind: 'rate', repId, dealId: deal.id, amount: commission, basis: credit, on: deal.closedOn, details: { name: deal.name, contract, closedOn: deal.closedOn } };\n      rates.push(row);\n      fixed.set(repId, [...(fixed.get(repId) ?? []), { row, parts }]);\n    }\n  }\n\n  // 2. Release it as the customer pays, and take it back when a paid invoice is credited.\n  const cash = new Map();\n  for (const r of ledger.filter((x) => x.kind === 'payment' || x.kind === 'clawback')) cash.set(`${r.dealId} ${r.repId}`, (cash.get(`${r.dealId} ${r.repId}`) ?? 0) + r.basis);\n  const done = new Set(ledger.map((r) => r.entryId));\n  const moves = [];\n  for (const e of [...events].sort((a, b) => byText(a.on, b.on) || byText(a.id, b.id))) {\n    const fresh = e.on >= from;\n    const label = `${e.kind === 'payment' ? 'Invoice' : 'Credit note'} ${e.number} of ${e.on}`;\n    const owed = rates.filter((r) => r.dealId === e.dealId);\n    if (owed.some((r) => done.has(`${e.id}:${r.repId}`))) continue;\n    if (!e.dealId) { if (fresh) problems.push(`${label}: it has no deal_id, so nobody gets commission`); continue; }\n    if (!owed.length) { problems.push(`${label}: deal ${e.dealId} has no fixed commission yet`); continue; }\n    if (e.currency !== rules.currency) { problems.push(`${label}: it is in ${e.currency}, and the plans are in ${rules.currency}`); continue; }\n    if (e.kind === 'clawback' && dayOf(e.on) - dayOf(owed[0].details.closedOn) > rules.clawbackDays) {\n      if (fresh) problems.push(`${label}: more than ${rules.clawbackDays} days after ${owed[0].details.name} was won, so nothing is taken back`);\n      continue;\n    }\n    for (const r of owed) {\n      if (!plans.has(r.repId)) { problems.push(`${label}: there is no usable plan for ${r.repId}`); continue; }\n      const key = `${r.dealId} ${r.repId}`;\n      const before = cash.get(key) ?? 0;\n      const after = before + (e.kind === 'payment' ? e.cash : -e.cash);\n      // Working from the running total keeps the sum of all parts equal to the whole commission.\n      const released = (paid) => whole((r.amount * Math.min(Math.max(paid, 0), r.details.contract)) / r.details.contract);\n      cash.set(key, after);\n      moves.push({ entryId: `${e.id}:${r.repId}`, kind: e.kind, repId: r.repId, dealId: r.dealId, amount: released(after) - released(before), basis: after - before, on: e.on, details: { name: r.details.name, number: e.number } });\n    }\n  }\n\n  // 3. One statement for each person with news or an open balance.\n  const statements = [];\n  for (const [repId, plan] of [...plans].sort(([a], [b]) => byText(a, b))) {\n    const past = ledger.filter((r) => r.kind === 'statement' && r.repId === repId).sort((a, b) => byText(b.on, a.on));\n    const carriedIn = past[0]?.details.carriedOut ?? 0;\n    const mine = moves.filter((m) => m.repId === repId && m.amount !== 0);\n    const news = fixed.get(repId) ?? [];\n    if (!mine.length && !news.length && carriedIn === 0) continue;\n    const earned = mine.reduce((n, m) => n + m.amount, 0);\n    const [payable, carriedOut] = [Math.max(0, earned + carriedIn), Math.min(0, earned + carriedIn)];\n    const recent = past.slice(0, 6);\n    const usual = recent.length >= 3 ? recent.reduce((n, r) => n + r.amount, 0) / recent.length : 0;\n    const total = booked.get(repId) ?? 0;\n    const next = plan.tiers.find(([pct]) => (plan.quota * pct) / 100 > total);\n    const list = (title, rows) => (rows.length ? ['', title, ...rows] : []);\n    const line = (m) => `- ${m.details.name}, ${m.kind === 'payment' ? 'invoice' : 'credit note'} ${m.details.number} of ${m.on}: ${money(m.basis)} without tax, ${money(m.amount)} commission`;\n    statements.push({\n      entryId: `statement:${period}:${repId}`, repId, name: plan.name, email: plan.email, earned, carriedIn, payable, carriedOut,\n      attainment: whole((total / plan.quota) * 100), unusual: usual > 0 && payable > usual * rules.unusualFactor,\n      subject: `Your commission for ${month}: ${money(payable)}`,\n      text: [`Hello ${plan.name},`, '', `Your commission for ${month} is ${money(payable)}.`,\n        ...list('Customers paid:', mine.filter((m) => m.kind === 'payment').map(line)), ...list('Taken back, because an invoice was credited:', mine.filter((m) => m.kind === 'clawback').map(line)),\n        ...list('New deals. This commission is paid when the customer pays:', news.map(({ row, parts }) => `- ${row.details.name}: ${money(row.amount)} (${parts.map((p) => `${p.rate}% of ${money(whole(p.part))}`).join(' and ')})`)),\n        ...(carriedIn ? ['', `Carried over from last month: ${money(carriedIn)}`] : []), ...(carriedOut ? ['', `Carried over to next month: ${money(carriedOut)}`] : []),\n        '', `Your deals this quarter: ${money(total)}, which is ${whole((total / plan.quota) * 100)}% of your quota of ${money(plan.quota)}.`,\n        ...(next ? [`After ${money(whole((plan.quota * next[0]) / 100 - total))} more, you earn ${next[1]}%.`] : []),\n        '', 'Is something wrong? Reply to this email within ten days.'].join('\\n'),\n    });\n  }\n\n  const back = moves.filter((m) => m.kind === 'clawback').reduce((n, m) => n - m.amount, 0);\n  const total = statements.reduce((n, s) => n + s.payable, 0);\n  const many = problems.length === 1 ? '1 thing needs' : `${problems.length} things need`;\n  const rows = [...[...fixed.values()].flat().map((f) => f.row), ...moves,\n    ...statements.map((s) => ({ entryId: s.entryId, kind: 'statement', repId: s.repId, dealId: null, amount: s.payable, basis: s.earned, on: from, details: { carriedIn: s.carriedIn, carriedOut: s.carriedOut } }))];\n  return {\n    statements, total, problems, entries: rows.map((r) => ({ ...r, period })),\n    approval: statements.length ? [`*Commission for ${month}: ${money(total)}*`,\n      ...statements.map((s) => `• ${safe(s.name)}: ${money(s.payable)}, at ${s.attainment}% of quota${s.carriedIn ? `, after ${money(s.carriedIn)} carried over` : ''}${s.carriedOut ? `, with ${money(s.carriedOut)} left to carry over` : ''}.${s.unusual ? ` *Check this one: more than ${rules.unusualFactor} times the usual amount.*` : ''}`),\n      ...(back ? [`Taken back for credited invoices: ${money(back)}.`] : []), ...(problems.length ? [`${many} correction and ${problems.length === 1 ? 'is' : 'are'} not in these amounts.`] : []),\n      '', 'Save the month and email the statements? This does not pay any money.'].join('\\n') : '',\n    problemText: problems.length ? [`*Commission for ${month}: ${many} correction*`, ...problems.map((p) => `• ${safe(p)}.`), 'Corrected deals and invoices are picked up in the next run.'].join('\\n') : '',\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "a1a6567d-05f0-52f1-8a77-63afd2a683a6",
+      "name": "Anything to correct?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4254bacd-8211-5287-b2cd-d81954727c0d",
+              "leftValue": "={{ $json.problemText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5b7ddd66-2e6c-5265-9dd6-f9886a5b6e47",
+      "name": "Report corrections",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.dealChannel }}"
+        },
+        "text": "={{ $json.problemText }}"
+      },
+      "notes": "These are left out of the amounts",
+      "notesInFlow": true
+    },
+    {
+      "id": "bb75a432-4056-5300-b009-a69ea0562f67",
+      "name": "Any statements?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6fef061d-79d1-58e8-a043-9bb5222d1f08",
+              "leftValue": "={{ $json.statements.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dd07faaa-91b7-587d-a4e2-f415270b1f38",
+      "name": "Say there is nothing",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=No commission for {{ $('Choose month').first().json.period }}."
+      }
+    },
+    {
+      "id": "e7bc90b2-016a-53b6-9580-bb38cb241025",
+      "name": "Ask finance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3840,
+        200
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "message": "={{ $json.approval }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Save and send",
+            "disapproveLabel": "Stop"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 5,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "657e8f5e-e4eb-592d-9d1a-0fd7e511c6d7",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "25f8a34c-d839-5783-b0d7-b9cdbc8ffba4",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "591aa54d-41cc-527f-b8f3-4d299844bf89",
+      "name": "Say nothing was saved",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=Commission for {{ $('Choose month').first().json.period }} was not approved. Nothing was saved or sent. Correct the deals or plans, then run this workflow again."
+      }
+    },
+    {
+      "id": "275e7b37-d377-5595-a859-d77b8863899f",
+      "name": "Save the month",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO commission_ledger (entry_id, kind, period, rep_id, deal_id, amount, basis, on_date, details)\nSELECT \"entryId\", kind, period, \"repId\", \"dealId\", amount, basis, \"on\", details\nFROM jsonb_to_recordset($1::jsonb) AS r(\"entryId\" text, kind text, period text, \"repId\" text, \"dealId\" text, amount bigint, basis bigint, \"on\" date, details jsonb)\nON CONFLICT (entry_id) DO NOTHING RETURNING entry_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Calculate commission').first().json.entries)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "One statement, so all or nothing",
+      "notesInFlow": true
+    },
+    {
+      "id": "314d334a-17c4-51c5-b23c-b5cc6d08630a",
+      "name": "Statements saved now",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const saved = new Set($input.all().map((i) => i.json.entry_id));\nreturn $('Calculate commission').first().json.statements.filter((s) => saved.has(s.entryId)).map((json) => ({ json }));"
+      },
+      "notes": "A second run saves nothing and sends nothing",
+      "notesInFlow": true
+    },
+    {
+      "id": "3ac3f6ac-68bf-57d2-ac8a-b13a88606b4e",
+      "name": "Email each statement",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "447e7cbc-c86d-51b3-aa07-4fa85fa61b0c",
+      "name": "Payroll rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5100,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const { period } = $('Choose month').first().json;\nconst { rules } = $('Settings').first().json;\nreturn $input.all().map((i) => i.json).filter((s) => s.payable > 0).map((s) => ({ json: { period, repId: s.repId, name: s.name, amount: s.payable / 100, currency: rules.currency } }));"
+      }
+    },
+    {
+      "id": "b7941886-02dd-5de7-87f1-4f64de1d28dd",
+      "name": "Add to payroll sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5340,
+        200
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Payouts"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $json.period }}",
+            "repId": "={{ $json.repId }}",
+            "name": "={{ $json.name }}",
+            "amount": "={{ $json.amount }}",
+            "currency": "={{ $json.currency }}"
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Second of each month": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Choose month",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose month": {
+      "main": [
+        [
+          {
+            "node": "Look for saved statements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look for saved statements": {
+      "main": [
+        [
+          {
+            "node": "Already saved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already saved?": {
+      "main": [
+        [
+          {
+            "node": "Say it is saved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read plans",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find won deals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List paid invoices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List credit notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read plans": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find won deals": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "List paid invoices": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "List credit notes": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for all sources": {
+      "main": [
+        [
+          {
+            "node": "Payments and credits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payments and credits": {
+      "main": [
+        [
+          {
+            "node": "Read ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read ledger": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Calculate commission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate commission": {
+      "main": [
+        [
+          {
+            "node": "Anything to correct?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any statements?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to correct?": {
+      "main": [
+        [
+          {
+            "node": "Report corrections",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any statements?": {
+      "main": [
+        [
+          {
+            "node": "Ask finance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say there is nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask finance": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Save the month",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say nothing was saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the month": {
+      "main": [
+        [
+          {
+            "node": "Statements saved now",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Statements saved now": {
+      "main": [
+        [
+          {
+            "node": "Email each statement",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Payroll rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payroll rows": {
+      "main": [
+        [
+          {
+            "node": "Add to payroll sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Second of each month": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Look for saved statements": [],
+    "Say it is saved": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read plans": [
+      {
+        "json": {
+          "repId": 101,
+          "name": "Amina Otieno",
+          "email": "amina@example.com",
+          "quota": 100000,
+          "tiers": "0:8, 100:10, 130:12"
+        }
+      },
+      {
+        "json": {
+          "repId": 102,
+          "name": "Brian Mwangi",
+          "email": "brian@example.com",
+          "quota": 60000,
+          "tiers": "0:8, 100:10"
+        }
+      }
+    ],
+    "Find won deals": [
+      {
+        "json": {
+          "total": 5,
+          "results": [
+            {
+              "id": "700",
+              "properties": {
+                "dealname": "Kilimo Tools",
+                "amount": "90000",
+                "deal_currency_code": "USD",
+                "closedate": "2026-07-20T09:00:00Z",
+                "hubspot_owner_id": "101",
+                "commission_split": null
+              }
+            },
+            {
+              "id": "701",
+              "properties": {
+                "dealname": "Pwani Hotels",
+                "amount": "40000",
+                "deal_currency_code": "USD",
+                "closedate": "2026-09-10T09:00:00Z",
+                "hubspot_owner_id": "101",
+                "commission_split": "101:75, 102:25"
+              }
+            },
+            {
+              "id": "702",
+              "properties": {
+                "dealname": "Ziwa Fish",
+                "amount": "20000",
+                "deal_currency_code": "USD",
+                "closedate": "2026-09-15T09:00:00Z",
+                "hubspot_owner_id": "102",
+                "commission_split": null
+              }
+            },
+            {
+              "id": "703",
+              "properties": {
+                "dealname": "Mlima Bank",
+                "amount": "15000",
+                "deal_currency_code": "USD",
+                "closedate": "2026-09-18T09:00:00Z",
+                "hubspot_owner_id": "101",
+                "commission_split": "101:50, 102:40"
+              }
+            },
+            {
+              "id": "704",
+              "properties": {
+                "dealname": "Jua Power",
+                "amount": "12000",
+                "deal_currency_code": "USD",
+                "closedate": "2026-09-22T09:00:00Z",
+                "hubspot_owner_id": "999",
+                "commission_split": null
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "List paid invoices": [
+      {
+        "json": {
+          "object": "list",
+          "has_more": false,
+          "data": [
+            {
+              "id": "in_late",
+              "object": "invoice",
+              "number": "A-0110",
+              "status": "paid",
+              "currency": "usd",
+              "total": 116000,
+              "total_excluding_tax": 100000,
+              "amount_paid": 116000,
+              "metadata": {
+                "deal_id": "700"
+              },
+              "created": 1789984800,
+              "status_transitions": {
+                "paid_at": 1790848800
+              }
+            },
+            {
+              "id": "in_702",
+              "object": "invoice",
+              "number": "A-0109",
+              "status": "paid",
+              "currency": "usd",
+              "total": 2320000,
+              "total_excluding_tax": 2000000,
+              "amount_paid": 2320000,
+              "metadata": {
+                "deal_id": "702"
+              },
+              "created": 1789898400,
+              "status_transitions": {
+                "paid_at": 1790762400
+              }
+            },
+            {
+              "id": "in_none",
+              "object": "invoice",
+              "number": "A-0108",
+              "status": "paid",
+              "currency": "usd",
+              "total": 58000,
+              "total_excluding_tax": 50000,
+              "amount_paid": 58000,
+              "metadata": {},
+              "created": 1789725600,
+              "status_transitions": {
+                "paid_at": 1790589600
+              }
+            },
+            {
+              "id": "in_700b",
+              "object": "invoice",
+              "number": "A-0107",
+              "status": "paid",
+              "currency": "usd",
+              "total": 5220000,
+              "total_excluding_tax": 4500000,
+              "amount_paid": 5220000,
+              "metadata": {
+                "deal_id": "700"
+              },
+              "created": 1789466400,
+              "status_transitions": {
+                "paid_at": 1790330400
+              }
+            },
+            {
+              "id": "in_703",
+              "object": "invoice",
+              "number": "A-0106",
+              "status": "paid",
+              "currency": "usd",
+              "total": 1740000,
+              "total_excluding_tax": 1500000,
+              "amount_paid": 1740000,
+              "metadata": {
+                "deal_id": "703"
+              },
+              "created": 1789207200,
+              "status_transitions": {
+                "paid_at": 1790071200
+              }
+            },
+            {
+              "id": "in_701a",
+              "object": "invoice",
+              "number": "A-0105",
+              "status": "paid",
+              "currency": "usd",
+              "total": 2320000,
+              "total_excluding_tax": 2000000,
+              "amount_paid": 2320000,
+              "metadata": {
+                "deal_id": "701"
+              },
+              "created": 1789034400,
+              "status_transitions": {
+                "paid_at": 1789898400
+              }
+            },
+            {
+              "id": "in_700a",
+              "object": "invoice",
+              "number": "A-0088",
+              "status": "paid",
+              "currency": "usd",
+              "total": 5220000,
+              "total_excluding_tax": 4500000,
+              "amount_paid": 5220000,
+              "metadata": {
+                "deal_id": "700"
+              },
+              "created": 1785924000,
+              "status_transitions": {
+                "paid_at": 1786788000
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "List credit notes": [
+      {
+        "json": {
+          "object": "list",
+          "has_more": false,
+          "data": [
+            {
+              "id": "cn_690",
+              "object": "credit_note",
+              "number": "A-0051-CN-01",
+              "status": "issued",
+              "currency": "usd",
+              "total": 580000,
+              "total_excluding_tax": 500000,
+              "pre_payment_amount": 0,
+              "post_payment_amount": 580000,
+              "created": 1789725600,
+              "invoice": {
+                "id": "in_old",
+                "object": "invoice",
+                "metadata": {
+                  "deal_id": "690"
+                }
+              }
+            },
+            {
+              "id": "cn_void",
+              "object": "credit_note",
+              "number": "A-0052-CN-01",
+              "status": "void",
+              "currency": "usd",
+              "total": 580000,
+              "total_excluding_tax": 500000,
+              "pre_payment_amount": 0,
+              "post_payment_amount": 580000,
+              "created": 1789812000,
+              "invoice": {
+                "id": "in_old",
+                "object": "invoice",
+                "metadata": {
+                  "deal_id": "701"
+                }
+              }
+            },
+            {
+              "id": "cn_pre",
+              "object": "credit_note",
+              "number": "A-0053-CN-01",
+              "status": "issued",
+              "currency": "usd",
+              "total": 11600,
+              "total_excluding_tax": 10000,
+              "pre_payment_amount": 11600,
+              "post_payment_amount": 0,
+              "created": 1789812000,
+              "invoice": {
+                "id": "in_old",
+                "object": "invoice",
+                "metadata": {
+                  "deal_id": "701"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Read ledger": [
+      {
+        "json": {
+          "entryId": "rate:690:102",
+          "kind": "rate",
+          "repId": "102",
+          "dealId": "690",
+          "amount": 160000,
+          "basis": 2000000,
+          "on": "2025-11-10",
+          "details": {
+            "name": "Duka Online",
+            "contract": 2000000,
+            "closedOn": "2025-11-10"
+          }
+        }
+      },
+      {
+        "json": {
+          "entryId": "in_690:102",
+          "kind": "payment",
+          "repId": "102",
+          "dealId": "690",
+          "amount": 160000,
+          "basis": 2000000,
+          "on": "2025-12-05",
+          "details": {
+            "name": "Duka Online",
+            "number": "A-0051"
+          }
+        }
+      },
+      {
+        "json": {
+          "entryId": "rate:700:101",
+          "kind": "rate",
+          "repId": "101",
+          "dealId": "700",
+          "amount": 720000,
+          "basis": 9000000,
+          "on": "2026-07-20",
+          "details": {
+            "name": "Kilimo Tools",
+            "contract": 9000000,
+            "closedOn": "2026-07-20"
+          }
+        }
+      },
+      {
+        "json": {
+          "entryId": "statement:2026-08:101",
+          "kind": "statement",
+          "repId": "101",
+          "dealId": null,
+          "amount": 360000,
+          "basis": 360000,
+          "on": "2026-08-01",
+          "details": {
+            "carriedIn": 0,
+            "carriedOut": 0
+          }
+        }
+      },
+      {
+        "json": {
+          "entryId": "statement:2026-08:102",
+          "kind": "statement",
+          "repId": "102",
+          "dealId": null,
+          "amount": 0,
+          "basis": -5000,
+          "on": "2026-08-01",
+          "details": {
+            "carriedIn": 0,
+            "carriedOut": -5000
+          }
+        }
+      },
+      {
+        "json": {
+          "entryId": "in_700a:101",
+          "kind": "payment",
+          "repId": "101",
+          "dealId": "700",
+          "amount": 360000,
+          "basis": 4500000,
+          "on": "2026-08-15",
+          "details": {
+            "name": "Kilimo Tools",
+            "number": "A-0088"
+          }
+        }
+      }
+    ],
+    "Report corrections": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Say there is nothing": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask finance": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Say nothing was saved": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save the month": [
+      {
+        "json": {
+          "entry_id": "statement:2026-09:101"
+        }
+      },
+      {
+        "json": {
+          "entry_id": "statement:2026-09:102"
+        }
+      },
+      {
+        "json": {
+          "entry_id": "rate:701:101"
+        }
+      }
+    ],
+    "Email each statement": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Add to payroll sheet": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

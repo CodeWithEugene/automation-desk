@@ -1,0 +1,1849 @@
+{
+  "name": "Early warning for support deadlines that will be missed",
+  "nodes": [
+    {
+      "id": "f143bae8-538e-59db-b35d-2c93268880de",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Early warning for support deadlines that will be missed\nForecasts every agent's queue each 10 minutes, warns the right person about tickets that will miss their Zendesk SLA, and offers the lead a move to somebody with room.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run [schema.sql](schema.sql) in PostgreSQL.\n2. Create a Google Sheet with two tabs. Roster: agentId, name, slackId, groupId, startUtc, endUtc. Missed: loggedAt, ticketId, metric, breachAt, cause. Format the two time columns as plain text, for example 08:00.\n3. Connect Zendesk, Google Sheets, Postgres and Slack. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token.\n4. Open one ticket at /api/v2/tickets/ID?include=slas and check that policy_metrics has breach_at and stage. Then replace handleMinutes with your own median minutes.\n5. Set the two Slack channels. For the first week send everything to a test channel and compare with the breaches Zendesk reports.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 533
+      }
+    },
+    {
+      "id": "893d8c92-d104-55ef-9e83-9e295c96017f",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find running clocks",
+        "width": 1180,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "c33b475f-2d27-5ce4-b71d-1d9739194eea",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Look again before judging",
+        "width": 1180,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "8f43714f-f956-5801-9141-657b45abd713",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Forecast every queue",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "4cfc6392-1c8e-55fe-9ee2-2271c09d476f",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3230,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Warn the right person",
+        "width": 700,
+        "height": 490,
+        "color": 5
+      }
+    },
+    {
+      "id": "56f1c2a7-bf7e-5572-ae34-44ee2311d5a6",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Move work with consent",
+        "width": 2380,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "1cae894f-ef8c-5361-8fc7-608cbac02186",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Learn which warnings worked",
+        "width": 940,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "87b1f492-311e-558d-8ebe-91248636ef7d",
+      "name": "Every 10 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "51f850bc-51df-5d81-93f5-cebc7894aece",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"zendeskUrl\": \"https://example.zendesk.com\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"leadChannel\": \"#support-leads\",\n  \"teamChannel\": \"#support\",\n  \"horizonMinutes\": 240,\n  \"overdueHours\": 24,\n  \"maxPages\": 5,\n  \"maxTickets\": 60,\n  \"tightMinutes\": 15,\n  \"unownedMinutes\": 60,\n  \"escalateMinutes\": 20,\n  \"maxMoves\": 5,\n  \"handleMinutes\": {\n    \"first_reply_time\": 15,\n    \"next_reply_time\": 10,\n    \"periodic_update_time\": 5,\n    \"pausable_update_time\": 5,\n    \"total_resolution_time\": 45,\n    \"other\": 30\n  }\n}",
+        "options": {}
+      },
+      "notes": "Replace handleMinutes with your own medians",
+      "notesInFlow": true
+    },
+    {
+      "id": "df3d2ced-97f7-58d5-91e0-0786a442d3a0",
+      "name": "Read shift roster",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Roster"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "814d58db-2901-59c4-b666-5d4f920220ab",
+      "name": "Read open warnings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT ticket_id AS \"ticketId\", metric, level,\n  to_char(breach_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"') AS \"breachAt\",\n  to_char(warned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"') AS \"warnedAt\"\nFROM sla_warnings WHERE outcome IS NULL ORDER BY ticket_id, metric"
+      },
+      "alwaysOutputData": true,
+      "notes": "What was said already, so nobody hears it twice",
+      "notesInFlow": true
+    },
+    {
+      "id": "64b65ea3-5344-567a-a610-2ce1a11d06b2",
+      "name": "Count open tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $json.zendeskUrl }}/api/v2/search/count?query={{ encodeURIComponent('type:ticket status<pending') }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "bcd55b12-98af-581f-8549-b98fd181a1d2",
+      "name": "List pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        400
+      ],
+      "parameters": {
+        "jsCode": "const pages = Math.min(Math.max(Math.ceil($input.first().json.count / 100), 1), $('Settings').first().json.maxPages);\nreturn Array.from({ length: pages }, (_, i) => ({ json: { page: i + 1 } }));"
+      }
+    },
+    {
+      "id": "3f039029-a662-5829-b378-81bf905c8b47",
+      "name": "Fetch tickets with clocks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/search?query={{ encodeURIComponent('type:ticket status<pending') }}&include={{ encodeURIComponent('tickets(slas)') }}&sort_by=created_at&sort_order=asc&per_page=100&page={{ $json.page }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "100 tickets a page",
+      "notesInFlow": true
+    },
+    {
+      "id": "c58001c7-31a6-5cdc-acc8-1f423f318f27",
+      "name": "Gather",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "8d304dc8-01f7-547b-94ef-8bb9d53a859f",
+      "name": "Pick close deadlines",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst s = $('Settings').first().json;\nconst [from, to] = [Date.parse(now) - s.overdueHours * 3600000, Date.parse(now) + s.horizonMinutes * 60000];\nconst clocksOf = (t) => (t.slas?.policy_metrics ?? []).filter((m) => m.stage === 'active' && m.breach_at && Date.parse(m.breach_at) >= from && Date.parse(m.breach_at) <= to)\n  .map((m) => ({ metric: m.metric, breachAt: new Date(m.breach_at).toISOString() }));\nconst total = $('Count open tickets').first().json.count;\nconst seen = new Map($('Fetch tickets with clocks').all().flatMap((i) => i.json.results).map((t) => [t.id, t]));\nconst soonest = (t) => t.clocks.map((c) => c.breachAt).sort()[0];\nconst close = [...seen.values()].map((t) => ({ id: t.id, subject: t.subject, status: t.status, assigneeId: t.assignee_id, groupId: t.group_id, clocks: clocksOf(t) })).filter((t) => t.clocks.length)\n  .sort((a, b) => (soonest(a) < soonest(b) ? -1 : soonest(a) > soonest(b) ? 1 : a.id - b.id));\nreturn [{ json: { now, from, to, complete: total <= s.maxPages * 100 && close.length <= s.maxTickets, close: close.slice(0, s.maxTickets) } }];"
+      },
+      "notes": "The soonest 60 within 4 hours",
+      "notesInFlow": true
+    },
+    {
+      "id": "bef9d8c9-2924-500e-a9ad-0940e4af14da",
+      "name": "Any close?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d595ae12-a562-5b49-a143-f0ad1f9d4a63",
+              "leftValue": "={{ $json.close.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "175db30e-8f45-553c-9962-30964478108a",
+      "name": "One item per ticket",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "close",
+        "options": {}
+      }
+    },
+    {
+      "id": "c277536a-1b42-50c9-bad0-51b5a69a7f07",
+      "name": "Read ticket now",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.id }}?include=slas",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Search lags by minutes. The ticket itself does not",
+      "notesInFlow": true
+    },
+    {
+      "id": "e958cb37-695f-5643-93cf-a3d0dadf7acb",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, from, to, complete, close } = $('Pick close deadlines').first().json;\nconst { zendeskUrl, handleMinutes, tightMinutes, unownedMinutes, escalateMinutes, maxMoves } = $('Settings').first().json;\nconst live = close.length ? $input.all().map((i) => i.json) : [];\nconst clocksOf = (t) => (t.slas?.policy_metrics ?? []).filter((m) => m.stage === 'active' && m.breach_at && Date.parse(m.breach_at) >= from && Date.parse(m.breach_at) <= to)\n  .map((m) => ({ metric: m.metric, breachAt: new Date(m.breach_at).toISOString() }));\n// If the second look failed, keep what the search said and mark it.\nconst tickets = close.map((c, i) => {\n  const t = live[i].ticket;\n  return t ? { id: t.id, subject: t.subject, status: t.status, assigneeId: t.assignee_id, groupId: t.group_id, clocks: clocksOf(t), stale: false } : { ...c, stale: true };\n}).filter((t) => ['new', 'open'].includes(t.status) && t.clocks.length).map(({ status, ...t }) => t);\nreturn [{ json: {\n  now, complete, tickets,\n  roster: $('Read shift roster').all().map((i) => i.json).filter((a) => a.agentId).map(({ agentId, name, slackId, groupId, startUtc, endUtc }) => ({ agentId, name, slackId, groupId, startUtc, endUtc })),\n  open: $('Read open warnings').all().map((i) => i.json).filter((w) => w.ticketId).map((w) => ({ ticketId: Number(w.ticketId), metric: w.metric, breachAt: w.breachAt, level: w.level, warnedAt: w.warnedAt })),\n  settings: { zendeskUrl, handleMinutes, tightMinutes, unownedMinutes, escalateMinutes, maxMoves },\n} }];"
+      }
+    },
+    {
+      "id": "64fd6b23-a759-5868-a44d-c642b347f5c9",
+      "name": "Forecast queues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst MIN = 60000;\nconst DAY = 1440 * MIN;\nconst RANK = { tight: 1, late: 2, escalated: 3, breached: 4 };\nconst NAMES = { first_reply_time: 'first reply', next_reply_time: 'next reply', periodic_update_time: 'update', pausable_update_time: 'update', requester_wait_time: 'resolution', agent_work_time: 'resolution', total_resolution_time: 'resolution' };\nconst time = (ms) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;\nconst slackSafe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst byDeadline = (a, b) => a.due - b.due || a.id - b.id;\n\n// The shift that is running now, or the next one. Shifts may cross midnight.\nfunction shiftOf(agent, now) {\n  const at = (s) => (Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5))) * MIN;\n  const length = ((at(agent.endUtc) - at(agent.startUtc) + DAY - 1 + DAY) % DAY) + 1;\n  const first = Math.floor(now / DAY) * DAY + at(agent.startUtc);\n  const start = [first - DAY, first, first + DAY].find((s) => s + length > now);\n  return { on: start <= now, start: Math.max(start, now), end: start + length };\n}\n\n// Work through a queue in order of deadline and see when each ticket would be done.\nfunction forecast(queue, shift) {\n  let clock = shift.start;\n  return [...queue].sort(byDeadline).map((t) => {\n    clock += t.minutes * MIN;\n    return { id: t.id, done: clock, late: clock > t.due || clock > shift.end, afterShift: clock > shift.end };\n  });\n}\nconst lateCount = (plan) => plan.filter((p) => p.late).length;\n\nfunction judge(t, agent, plan, now, s) {\n  const left = Math.floor((t.due - now) / MIN);\n  if (t.due <= now) return { level: 'breached', reason: agent ? `${agent.name} owns it` : 'nobody on the roster owns it' };\n  if (!agent) return { level: left < s.unownedMinutes ? 'late' : null, reason: t.assigneeId === null ? 'nobody owns it' : 'its owner is not on the roster' };\n  const p = plan.find((x) => x.id === t.id);\n  const spare = Math.floor((t.due - p.done) / MIN);\n  if (p.late) {\n    return { level: 'late', reason: !agent.shift.on ? `${agent.name} is off shift until ${time(agent.shift.start)}`\n      : p.afterShift ? `${agent.name}'s shift ends at ${time(agent.shift.end)}` : `${agent.name}'s queue reaches it too late, done about ${time(p.done)}` };\n  }\n  return { level: spare < s.tightMinutes ? 'tight' : null, reason: `${agent.name} has ${spare} min to spare` };\n}\n\nmodule.exports = function run({ now: nowIso, tickets, roster, open, complete, settings: s }) {\n  const now = Date.parse(nowIso);\n  const agents = roster.map((a) => ({ ...a, shift: shiftOf(a, now), queue: [] }));\n  const work = tickets.map((t) => {\n    const clock = [...t.clocks].sort((a, b) => Date.parse(a.breachAt) - Date.parse(b.breachAt) || (a.metric < b.metric ? -1 : 1))[0];\n    return { ...t, metric: clock.metric, breachAt: clock.breachAt, due: Date.parse(clock.breachAt), minutes: s.handleMinutes[clock.metric] ?? s.handleMinutes.other };\n  }).sort(byDeadline);\n  for (const t of work) agents.find((a) => a.agentId === t.assigneeId)?.queue.push(t);\n  for (const a of agents) a.plan = forecast(a.queue, a.shift);\n\n  const same = (w, t) => w.ticketId === t.id && w.metric === t.metric && w.breachAt === t.breachAt;\n  const fresh = [];\n  for (const t of work) {\n    const agent = agents.find((a) => a.agentId === t.assigneeId) ?? null;\n    let { level, reason } = judge(t, agent, agent?.plan, now, s);\n    if (!level) continue;\n    const before = open.find((w) => same(w, t));\n    // A warning that changed nothing goes up one step.\n    if (level === 'late' && before && now - Date.parse(before.warnedAt) >= s.escalateMinutes * MIN) level = 'escalated';\n    if (before && RANK[level] <= RANK[before.level]) continue;\n    const left = Math.floor((t.due - now) / MIN);\n    const line = `<${s.zendeskUrl}/agent/tickets/${t.id}|#${t.id}> ${slackSafe(t.subject)}: ${NAMES[t.metric] ?? t.metric} due ${time(t.due)} (${left > 0 ? `${left} min left` : `${-left} min ago`}). ${reason[0].toUpperCase()}${reason.slice(1)}.${t.stale ? ' Zendesk could not confirm this just now.' : ''}`;\n    fresh.push({ ...t, agent, level, line });\n  }\n\n  // Look for a colleague in the same group who can take a late ticket without missing anything of their own.\n  const moves = [];\n  for (const t of fresh) {\n    if (!['late', 'escalated'].includes(t.level) || t.stale || moves.length >= s.maxMoves) continue;\n    const load = (a) => a.queue.reduce((sum, q) => sum + q.minutes, 0);\n    const taker = agents.filter((a) => a.agentId !== t.assigneeId && a.groupId === t.groupId && a.shift.on)\n      .sort((a, b) => load(a) - load(b) || a.agentId - b.agentId)\n      .find((a) => {\n        const plan = forecast([...a.queue, t], a.shift);\n        return !plan.find((p) => p.id === t.id).late && lateCount(plan) <= lateCount(forecast(a.queue, a.shift));\n      });\n    if (!taker) continue;\n    if (t.agent) t.agent.queue = t.agent.queue.filter((q) => q.id !== t.id);\n    taker.queue.push(t);\n    t.move = true;\n    moves.push({ ticketId: t.id, fromId: t.assigneeId, toId: taker.agentId, toName: taker.name, toSlackId: taker.slackId, line: t.line });\n  }\n\n  const nudges = agents.filter((a) => a.shift.on).map((a) => ({ a, mine: fresh.filter((t) => t.agent === a && ['tight', 'late'].includes(t.level)) })).filter((n) => n.mine.length)\n    .map(({ a, mine }) => ({ slackId: a.slackId, text: [`${a.name}, these deadlines are close. Take them in this order:`, ...mine.map((t) => `- ${t.line}`)].join('\\n') }));\n  const forLead = fresh.filter((t) => t.level === 'breached' || (t.level !== 'tight' && !t.move));\n  const section = (title, list) => (list.length ? [title, ...list.map((t) => `- ${t.line}`)] : []);\n  const leadMessage = forLead.length ? [\n    ...section(':red_circle: Already breached:', forLead.filter((t) => t.level === 'breached')),\n    ...section(':warning: Will breach, and nobody in the group has room:', forLead.filter((t) => t.level !== 'breached')),\n    ...(complete ? [] : ['Not every open ticket was checked. See maxPages and maxTickets.']),\n  ].join('\\n') : null;\n\n  // A clock that stopped or moved ends its warning. With a partial list nothing can be concluded.\n  const ended = complete ? open.filter((w) => !work.some((t) => same(w, t))).map((w) => ({\n    ticketId: w.ticketId, metric: w.metric, breachAt: w.breachAt, outcome: w.level === 'breached' ? 'missed' : now < Date.parse(w.breachAt) ? 'met' : 'unclear',\n  })) : [];\n  return {\n    warnings: fresh.map((t) => ({ ticketId: t.id, metric: t.metric, breachAt: t.breachAt, level: t.level, owner: t.agent?.name ?? null })),\n    nudges, leadMessage, moves, ended,\n    moveMessage: moves.length ? ['These tickets will breach where they are. Move them?', ...moves.map((m) => `- ${m.line} Move to ${m.toName}.`)].join('\\n') : null,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      },
+      "notes": "Earliest deadline first within each shift",
+      "notesInFlow": true
+    },
+    {
+      "id": "5e0ec6ec-6a22-503d-92d7-20d2404783f1",
+      "name": "Warnings over?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fcef11aa-0f38-5590-85f3-f27786085d4c",
+              "leftValue": "={{ $json.ended.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8c0f1710-3c7e-59e4-94ad-cfba2db8a650",
+      "name": "Something new?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3000,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "36ab5c05-c152-5ca9-93d3-9bdb5aaa2a42",
+              "leftValue": "={{ $json.warnings.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bab128eb-7d27-5dac-a0ed-c573b4399ebe",
+      "name": "Save warnings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH saved AS (INSERT INTO sla_warnings (ticket_id, metric, breach_at, level, owner, warned_at)\nSELECT \"ticketId\", metric, \"breachAt\", level, owner, now() FROM jsonb_to_recordset($1::jsonb) AS w(\"ticketId\" bigint, metric text, \"breachAt\" timestamptz, level text, owner text)\nON CONFLICT (ticket_id, metric, breach_at) DO UPDATE SET level = EXCLUDED.level, owner = EXCLUDED.owner, warned_at = EXCLUDED.warned_at, outcome = NULL, ended_at = NULL\nRETURNING ticket_id) SELECT count(*)::int AS saved FROM saved",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.warnings)] }}"
+        }
+      },
+      "notes": "First, so a slow approval cannot cause repeats",
+      "notesInFlow": true
+    },
+    {
+      "id": "546ceeb9-0e41-5c13-8a65-dc369fa2c057",
+      "name": "One item per agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Forecast queues').first().json.nudges.map((n) => ({ json: n }));"
+      }
+    },
+    {
+      "id": "61319b92-c840-567c-8167-c9ce642fccb4",
+      "name": "Message agent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.slackId }}"
+        },
+        "text": "={{ $json.text }}"
+      },
+      "notes": "One list per agent, in working order",
+      "notesInFlow": true
+    },
+    {
+      "id": "f6daf2d5-352d-5881-ab71-6562e66b5798",
+      "name": "Lead needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2053ad88-5736-5d3d-bcd6-627ccaa6e01e",
+              "leftValue": "={{ $('Forecast queues').first().json.leadMessage !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "146fc8f3-2b1c-5566-9cc7-1c8ec1b7beff",
+      "name": "Tell leads",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "text": "={{ $('Forecast queues').first().json.leadMessage }}"
+      }
+    },
+    {
+      "id": "98c403e0-4fc2-5ad6-8a50-155f85703a08",
+      "name": "Moves to suggest?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "11540318-4d47-5498-816b-270ca1996c90",
+              "leftValue": "={{ $('Forecast queues').first().json.moves.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "Last, because it waits",
+      "notesInFlow": true
+    },
+    {
+      "id": "24d37e70-a35e-5569-ae2c-29de9bd54d99",
+      "name": "Ask lead to move",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "message": "={{ $('Forecast queues').first().json.moveMessage }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Move them",
+            "disapproveLabel": "Leave them"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 10,
+              "resumeUnit": "minutes"
+            }
+          }
+        }
+      },
+      "notes": "No answer in 10 minutes counts as no",
+      "notesInFlow": true
+    },
+    {
+      "id": "7ab68801-7f37-5780-a851-faefd27849dc",
+      "name": "Move them?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "15df1f7c-28b5-5f90-87e5-7697bd1f5aca",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a3d30687-d386-5642-9e27-fcd85f2d6239",
+      "name": "Ask for volunteers",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.teamChannel }}"
+        },
+        "text": "=Can somebody help with these before they breach?\n{{ $('Forecast queues').first().json.moves.map((m) => '- ' + m.line).join('\\n') }}"
+      }
+    },
+    {
+      "id": "dcdf4ad1-6c9c-5b6b-b2b1-90c16ab2d4de",
+      "name": "One item per move",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $('Forecast queues').first().json.moves.map((m) => ({ json: m }));"
+      }
+    },
+    {
+      "id": "469e3928-d583-5eb7-a796-7271952ea125",
+      "name": "Recheck owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.ticketId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Somebody may have acted during the wait",
+      "notesInFlow": true
+    },
+    {
+      "id": "c93384b1-62d8-5259-bd0d-37b55261a2ee",
+      "name": "Settle moves",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const moves = $('Forecast queues').first().json.moves;\nreturn $input.all().map((i, n) => {\n  const t = i.json.ticket;\n  return { json: { ...moves[n], stamp: t.updated_at, valid: ['new', 'open'].includes(t.status) && t.assignee_id === moves[n].fromId } };\n});"
+      }
+    },
+    {
+      "id": "8c9abe64-cea7-554c-bcb3-f9f5a4e701f5",
+      "name": "Unchanged?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5520,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a0a575a0-07a2-5409-9b29-be9d021e5bee",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "aee41470-9397-5811-a32d-7e2d1c74e230",
+      "name": "Reassign ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5760,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.zendeskUrl }}/api/v2/tickets/{{ $json.ticketId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zendeskApi",
+        "method": "PUT",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ticket: { assignee_id: $json.toId, comment: { body: `Moved to ${$json.toName} because the deadline would be missed. Approved by a support lead.`, public: false }, safe_update: true, updated_stamp: $json.stamp } }) }}"
+      },
+      "notes": "Zendesk refuses if the ticket changed since the recheck",
+      "notesInFlow": true
+    },
+    {
+      "id": "66344ef5-d3e1-53cf-acd9-03c6d1cef788",
+      "name": "List done moves",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6000,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const done = $('Settle moves').all().map((i) => i.json).filter((m) => m.valid);\nreturn done.map((m) => ({ json: { slackId: m.toSlackId, text: `This ticket is yours now, because it would be late where it was:\\n- ${m.line}` } }));"
+      }
+    },
+    {
+      "id": "09537578-365f-5474-bb03-4479719ea51b",
+      "name": "Tell new owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6240,
+        200
+      ],
+      "parameters": {
+        "select": "user",
+        "user": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.slackId }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "9dd48339-a8f6-5631-be60-d6cd90934b4b",
+      "name": "Report skipped move",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5760,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.leadChannel }}"
+        },
+        "text": "=Ticket #{{ $json.ticketId }} was not moved. Its owner or status changed while you decided."
+      }
+    },
+    {
+      "id": "d7db2c58-bf97-5a5b-9fa0-f1a51822a335",
+      "name": "Save outcomes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH saved AS (UPDATE sla_warnings w SET outcome = e.outcome, ended_at = now()\nFROM jsonb_to_recordset($1::jsonb) AS e(\"ticketId\" bigint, metric text, \"breachAt\" timestamptz, outcome text)\nWHERE w.ticket_id = e.\"ticketId\" AND w.metric = e.metric AND w.breach_at = e.\"breachAt\"\nRETURNING w.ticket_id) SELECT count(*)::int AS saved FROM saved",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.ended)] }}"
+        }
+      },
+      "notes": "met, missed or unclear",
+      "notesInFlow": true
+    },
+    {
+      "id": "a3445705-adfe-5d5e-955c-2940e7aee196",
+      "name": "Any missed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6780,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bfde5637-6ce4-51a1-a098-d401b136b98d",
+              "leftValue": "={{ $('Forecast queues').first().json.ended.some((e) => e.outcome === 'missed') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "46f51f69-11ef-5843-bf22-74821a42d437",
+      "name": "List misses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = $('Build input').first().json.now;\nreturn $('Forecast queues').first().json.ended.filter((e) => e.outcome === 'missed').map((e) => ({ json: { loggedAt: now, ticketId: e.ticketId, metric: e.metric, breachAt: e.breachAt, cause: 'to be filled in' } }));"
+      }
+    },
+    {
+      "id": "1aa2be03-07ad-5483-9117-2e62a0854866",
+      "name": "Add to review list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        7260,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Missed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      },
+      "notes": "The lead writes the cause for the weekly review",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Every 10 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read shift roster",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read open warnings",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Count open tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count open tickets": {
+      "main": [
+        [
+          {
+            "node": "List pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List pages": {
+      "main": [
+        [
+          {
+            "node": "Fetch tickets with clocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read shift roster": {
+      "main": [
+        [
+          {
+            "node": "Gather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open warnings": {
+      "main": [
+        [
+          {
+            "node": "Gather",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch tickets with clocks": {
+      "main": [
+        [
+          {
+            "node": "Gather",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Gather": {
+      "main": [
+        [
+          {
+            "node": "Pick close deadlines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick close deadlines": {
+      "main": [
+        [
+          {
+            "node": "Any close?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any close?": {
+      "main": [
+        [
+          {
+            "node": "One item per ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per ticket": {
+      "main": [
+        [
+          {
+            "node": "Read ticket now",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read ticket now": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Forecast queues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forecast queues": {
+      "main": [
+        [
+          {
+            "node": "Warnings over?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Something new?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Something new?": {
+      "main": [
+        [
+          {
+            "node": "Save warnings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save warnings": {
+      "main": [
+        [
+          {
+            "node": "One item per agent",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Lead needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per agent": {
+      "main": [
+        [
+          {
+            "node": "Message agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead needed?": {
+      "main": [
+        [
+          {
+            "node": "Tell leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Moves to suggest?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell leads": {
+      "main": [
+        [
+          {
+            "node": "Moves to suggest?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Moves to suggest?": {
+      "main": [
+        [
+          {
+            "node": "Ask lead to move",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask lead to move": {
+      "main": [
+        [
+          {
+            "node": "Move them?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move them?": {
+      "main": [
+        [
+          {
+            "node": "One item per move",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask for volunteers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per move": {
+      "main": [
+        [
+          {
+            "node": "Recheck owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck owner": {
+      "main": [
+        [
+          {
+            "node": "Settle moves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settle moves": {
+      "main": [
+        [
+          {
+            "node": "Unchanged?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unchanged?": {
+      "main": [
+        [
+          {
+            "node": "Reassign ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report skipped move",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reassign ticket": {
+      "main": [
+        [
+          {
+            "node": "List done moves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List done moves": {
+      "main": [
+        [
+          {
+            "node": "Tell new owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warnings over?": {
+      "main": [
+        [
+          {
+            "node": "Save outcomes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save outcomes": {
+      "main": [
+        [
+          {
+            "node": "Any missed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any missed?": {
+      "main": [
+        [
+          {
+            "node": "List misses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List misses": {
+      "main": [
+        [
+          {
+            "node": "Add to review list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every 10 minutes": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read shift roster": [
+      {
+        "json": {
+          "agentId": 501,
+          "name": "Ada",
+          "slackId": "U0ADA",
+          "groupId": 71,
+          "startUtc": "08:00",
+          "endUtc": "16:00"
+        }
+      },
+      {
+        "json": {
+          "agentId": 502,
+          "name": "Ben",
+          "slackId": "U0BEN",
+          "groupId": 71,
+          "startUtc": "08:00",
+          "endUtc": "16:00"
+        }
+      },
+      {
+        "json": {
+          "agentId": 503,
+          "name": "Chi",
+          "slackId": "U0CHI",
+          "groupId": 71,
+          "startUtc": "14:00",
+          "endUtc": "22:00"
+        }
+      }
+    ],
+    "Read open warnings": [
+      {
+        "json": {
+          "ticketId": 90,
+          "metric": "next_reply_time",
+          "level": "late",
+          "breachAt": "2026-03-10T10:50:00.000Z",
+          "warnedAt": "2026-03-10T09:30:00.000Z"
+        }
+      },
+      {
+        "json": {
+          "ticketId": 108,
+          "metric": "next_reply_time",
+          "level": "late",
+          "breachAt": "2026-03-10T09:50:00.000Z",
+          "warnedAt": "2026-03-10T09:40:00.000Z"
+        }
+      }
+    ],
+    "Count open tickets": [
+      {
+        "json": {
+          "count": 9
+        }
+      }
+    ],
+    "Fetch tickets with clocks": [
+      {
+        "json": {
+          "count": 9,
+          "next_page": null,
+          "results": [
+            {
+              "id": 101,
+              "result_type": "ticket",
+              "subject": "Invoice shows the wrong address",
+              "status": "open",
+              "assignee_id": 501,
+              "group_id": 71,
+              "updated_at": "2026-03-10T09:10:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T10:40:00Z",
+                    "stage": "active",
+                    "metric": "first_reply_time",
+                    "minutes": 40
+                  },
+                  {
+                    "breach_at": "2026-03-11T09:00:00Z",
+                    "stage": "active",
+                    "metric": "total_resolution_time",
+                    "hours": 23
+                  }
+                ]
+              }
+            },
+            {
+              "id": 102,
+              "result_type": "ticket",
+              "subject": "Export stops at 1,000 rows",
+              "status": "open",
+              "assignee_id": 501,
+              "group_id": 71,
+              "updated_at": "2026-03-10T09:12:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T10:30:00Z",
+                    "stage": "active",
+                    "metric": "next_reply_time",
+                    "minutes": 30
+                  }
+                ]
+              }
+            },
+            {
+              "id": 103,
+              "result_type": "ticket",
+              "subject": "Cannot add <new> users",
+              "status": "open",
+              "assignee_id": 501,
+              "group_id": 71,
+              "updated_at": "2026-03-10T08:00:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T11:05:00Z",
+                    "stage": "active",
+                    "metric": "total_resolution_time",
+                    "hours": 1
+                  }
+                ]
+              }
+            },
+            {
+              "id": 104,
+              "result_type": "ticket",
+              "subject": "Webhook retries",
+              "status": "open",
+              "assignee_id": 503,
+              "group_id": 71,
+              "updated_at": "2026-03-10T07:00:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T12:00:00Z",
+                    "stage": "active",
+                    "metric": "first_reply_time",
+                    "hours": 2
+                  }
+                ]
+              }
+            },
+            {
+              "id": 105,
+              "result_type": "ticket",
+              "subject": "Login code never arrives",
+              "status": "new",
+              "assignee_id": null,
+              "group_id": 71,
+              "updated_at": "2026-03-10T09:45:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T10:45:00Z",
+                    "stage": "active",
+                    "metric": "first_reply_time",
+                    "minutes": 45
+                  }
+                ]
+              }
+            },
+            {
+              "id": 106,
+              "result_type": "ticket",
+              "subject": "Refund status",
+              "status": "open",
+              "assignee_id": 502,
+              "group_id": 71,
+              "updated_at": "2026-03-10T09:20:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T10:20:00Z",
+                    "stage": "active",
+                    "metric": "next_reply_time",
+                    "minutes": 20
+                  }
+                ]
+              }
+            },
+            {
+              "id": 107,
+              "result_type": "ticket",
+              "subject": "Password reset",
+              "status": "open",
+              "assignee_id": 502,
+              "group_id": 71,
+              "updated_at": "2026-03-10T09:20:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T10:10:00Z",
+                    "stage": "active",
+                    "metric": "first_reply_time",
+                    "minutes": 10
+                  }
+                ]
+              }
+            },
+            {
+              "id": 108,
+              "result_type": "ticket",
+              "subject": "Data missing after import",
+              "status": "open",
+              "assignee_id": 503,
+              "group_id": 71,
+              "updated_at": "2026-03-10T06:20:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": "2026-03-10T09:50:00Z",
+                    "stage": "active",
+                    "metric": "next_reply_time",
+                    "minutes": -10
+                  }
+                ]
+              }
+            },
+            {
+              "id": 109,
+              "result_type": "ticket",
+              "subject": "Waiting for a call",
+              "status": "open",
+              "assignee_id": 502,
+              "group_id": 71,
+              "updated_at": "2026-03-10T06:20:00Z",
+              "slas": {
+                "policy_metrics": [
+                  {
+                    "breach_at": null,
+                    "stage": "paused",
+                    "metric": "next_reply_time"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Read ticket now": [
+      {
+        "json": {
+          "ticket": {
+            "id": 108,
+            "subject": "Data missing after import",
+            "status": "open",
+            "assignee_id": 503,
+            "group_id": 71,
+            "updated_at": "2026-03-10T06:20:00Z",
+            "slas": {
+              "policy_metrics": [
+                {
+                  "breach_at": "2026-03-10T09:50:00Z",
+                  "stage": "active",
+                  "metric": "next_reply_time",
+                  "minutes": -10
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 107,
+            "subject": "Password reset",
+            "status": "pending",
+            "assignee_id": 502,
+            "group_id": 71,
+            "updated_at": "2026-03-10T09:58:00Z",
+            "slas": {
+              "policy_metrics": []
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 106,
+            "subject": "Refund status",
+            "status": "open",
+            "assignee_id": 502,
+            "group_id": 71,
+            "updated_at": "2026-03-10T09:20:00Z",
+            "slas": {
+              "policy_metrics": [
+                {
+                  "breach_at": "2026-03-10T10:20:00Z",
+                  "stage": "active",
+                  "metric": "next_reply_time",
+                  "minutes": 20
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 102,
+            "subject": "Export stops at 1,000 rows",
+            "status": "open",
+            "assignee_id": 501,
+            "group_id": 71,
+            "updated_at": "2026-03-10T09:12:00Z",
+            "slas": {
+              "policy_metrics": [
+                {
+                  "breach_at": "2026-03-10T10:30:00Z",
+                  "stage": "active",
+                  "metric": "next_reply_time",
+                  "minutes": 30
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 101,
+            "subject": "Invoice shows the wrong address",
+            "status": "open",
+            "assignee_id": 501,
+            "group_id": 71,
+            "updated_at": "2026-03-10T09:10:00Z",
+            "slas": {
+              "policy_metrics": [
+                {
+                  "breach_at": "2026-03-10T10:40:00Z",
+                  "stage": "active",
+                  "metric": "first_reply_time",
+                  "minutes": 40
+                },
+                {
+                  "breach_at": "2026-03-11T09:00:00Z",
+                  "stage": "active",
+                  "metric": "total_resolution_time",
+                  "hours": 23
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 105,
+            "subject": "Login code never arrives",
+            "status": "new",
+            "assignee_id": null,
+            "group_id": 71,
+            "updated_at": "2026-03-10T09:45:00Z",
+            "slas": {
+              "policy_metrics": [
+                {
+                  "breach_at": "2026-03-10T10:45:00Z",
+                  "stage": "active",
+                  "metric": "first_reply_time",
+                  "minutes": 45
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 103,
+            "subject": "Cannot add <new> users",
+            "status": "open",
+            "assignee_id": 501,
+            "group_id": 71,
+            "updated_at": "2026-03-10T08:00:00Z",
+            "slas": {
+              "policy_metrics": [
+                {
+                  "breach_at": "2026-03-10T11:05:00Z",
+                  "stage": "active",
+                  "metric": "total_resolution_time",
+                  "hours": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 104,
+            "subject": "Webhook retries",
+            "status": "open",
+            "assignee_id": 503,
+            "group_id": 71,
+            "updated_at": "2026-03-10T07:00:00Z",
+            "slas": {
+              "policy_metrics": [
+                {
+                  "breach_at": "2026-03-10T12:00:00Z",
+                  "stage": "active",
+                  "metric": "first_reply_time",
+                  "hours": 2
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "Save warnings": [
+      {
+        "json": {
+          "saved": 5
+        }
+      }
+    ],
+    "Message agent": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell leads": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask lead to move": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Ask for volunteers": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Recheck owner": [
+      {
+        "json": {
+          "ticket": {
+            "id": 105,
+            "status": "new",
+            "assignee_id": null,
+            "updated_at": "2026-03-10T09:45:00Z"
+          }
+        }
+      },
+      {
+        "json": {
+          "ticket": {
+            "id": 104,
+            "status": "open",
+            "assignee_id": 502,
+            "updated_at": "2026-03-10T10:03:00Z"
+          }
+        }
+      }
+    ],
+    "Reassign ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Tell new owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Report skipped move": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save outcomes": [
+      {
+        "json": {
+          "saved": 1
+        }
+      }
+    ],
+    "Add to review list": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

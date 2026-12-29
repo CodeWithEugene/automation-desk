@@ -1,0 +1,252 @@
+nodes:
+  - name: Every night
+    section: 1. Find changed records
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: days, triggerAtHour: 2}]}}
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      channel: "#crm-quality"
+      adminChannel: "#revops"
+      rules:
+        portalId: "1234567"
+        freeDomains: [gmail.com, outlook.com, hotmail.com, yahoo.com, icloud.com, proton.me]
+        domainTypos: {gmial.com: gmail.com, gmai.com: gmail.com, gmail.co: gmail.com, hotmial.com: hotmail.com, outlok.com: outlook.com, yaho.com: yahoo.com}
+        required: {opportunity: {contacts: [email], companies: [domain, country]}, customer: {contacts: [email, phone], companies: [domain, country]}}
+        maxFixes: 100
+        maxSharePct: 50
+        minForShare: 20
+        conflictDays: 30
+        maxPerOwner: 10
+  - name: Read last run
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT to_char(until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"until\" FROM hygiene_runs ORDER BY until DESC LIMIT 1"
+  - name: Choose window
+    type: code
+    code: |
+      // Five minutes of slack, because a changed record takes a moment to reach HubSpot's search.
+      const now = new Date().toISOString();
+      const since = $input.first().json.until ?? new Date(Date.parse(now) - 864e5).toISOString();
+      return [{ json: { now, since, until: new Date(Date.parse(now) - 300000).toISOString() } }];
+  - name: Find changed contacts
+    type: httpRequest
+    retry: true
+    note: Oldest change first
+    params: &post
+      method: POST
+      url: https://api.hubapi.com/crm/objects/2026-09/contacts/search
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'lastmodifieddate', operator: 'BETWEEN', value: String(Date.parse($json.since)), highValue: String(Date.parse($json.until)) }] }], sorts: [{ propertyName: 'lastmodifieddate', direction: 'ASCENDING' }], properties: ['firstname', 'lastname', 'email', 'phone', 'country', 'lifecyclestage', 'hubspot_owner_id', 'lastmodifieddate'], limit: 200 }) }}"
+  - name: Find changed companies
+    type: httpRequest
+    after: Choose window
+    retry: true
+    params:
+      <<: *post
+      url: https://api.hubapi.com/crm/objects/2026-09/companies/search
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'hs_lastmodifieddate', operator: 'BETWEEN', value: String(Date.parse($json.since)), highValue: String(Date.parse($json.until)) }] }], sorts: [{ propertyName: 'hs_lastmodifieddate', direction: 'ASCENDING' }], properties: ['name', 'domain', 'phone', 'country', 'lifecyclestage', 'hubspot_owner_id', 'hs_lastmodifieddate'], limit: 200 }) }}"
+  - name: Wait for records
+    type: merge
+    after: [Find changed contacts, Find changed companies]
+    params: {}
+  - name: Record list
+    type: code
+    code: |
+      const { since, until } = $('Choose window').first().json;
+      const fields = { contacts: ['firstname', 'lastname', 'email', 'phone', 'country'], companies: ['name', 'domain', 'phone', 'country'] };
+      let end = until;
+      const records = Object.entries({ contacts: ['Find changed contacts', 'lastmodifieddate'], companies: ['Find changed companies', 'hs_lastmodifieddate'] }).flatMap(([kind, [node, changed]]) => {
+        const page = $(node).first().json;
+        // When there is more than one page, stop at the last record read. The next run starts there.
+        if (page.paging?.next) {
+          const last = new Date(Math.max(Date.parse(page.results.at(-1).properties[changed]), Date.parse(since) + 1)).toISOString();
+          if (last < end) end = last;
+        }
+        return page.results.map(({ id, properties: p }) => ({ kind, id: String(id), ownerId: p.hubspot_owner_id || null, stage: p.lifecyclestage || '', values: Object.fromEntries(fields[kind].map((f) => [f, p[f] ?? ''])) }));
+      });
+      return [{ json: { until: end, records, ids: records.map((r) => r.id) } }];
+
+  - name: Read country table
+    section: 2. Load rules and memory
+    type: googleSheets
+    params: {documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}, sheetName: {__rl: true, mode: name, value: Countries}}
+  - name: List owners
+    type: httpRequest
+    after: Record list
+    params: {url: "https://api.hubapi.com/crm/owners/2026-09?limit=500", authentication: predefinedCredentialType, nodeCredentialType: hubspotAppToken}
+  - name: Read earlier fixes
+    type: postgres
+    after: Record list
+    always: true
+    note: Shows whether another tool undoes our work
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT DISTINCT ON (kind, record_id, field) kind, record_id AS "id", field, old_value AS "from", new_value AS "to", to_char(changed_at, 'YYYY-MM-DD') AS "on"
+        FROM hygiene_fixes WHERE record_id IN (SELECT jsonb_array_elements_text($1::jsonb)) ORDER BY kind, record_id, field, changed_at DESC
+      options: {queryReplacement: "={{ [JSON.stringify($json.ids)] }}"}
+  - name: Read known issues
+    type: postgres
+    after: Record list
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT kind, record_id AS \"id\", field, issue FROM hygiene_issues WHERE record_id IN (SELECT jsonb_array_elements_text($1::jsonb))"
+      options: {queryReplacement: "={{ [JSON.stringify($json.ids)] }}"}
+  - name: Wait for rules
+    type: merge
+    after: [Read country table, List owners, Read earlier fixes, Read known issues]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined && r[field] !== '');
+      const split = (v) => String(v ?? '').split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
+      return [{ json: {
+        now: $('Choose window').first().json.now, until: $('Record list').first().json.until, records: $('Record list').first().json.records,
+        countries: rows('Read country table', 'name').map((c) => ({ name: c.name, names: [c.name.toLowerCase(), c.code.toLowerCase(), ...split(c.variants)], dial: String(c.dial), trunk: String(c.trunk ?? ''), min: Number(c.min), max: Number(c.max) })),
+        owners: $('List owners').first().json.results.map((o) => ({ id: o.id, name: [o.firstName, o.lastName].filter(Boolean).join(' ') || o.email })),
+        earlier: rows('Read earlier fixes', 'field').map(({ kind, id, field, from, to, on }) => ({ kind, id, field, from, to, on })),
+        known: rows('Read known issues', 'field').map(({ kind, id, field, issue }) => ({ kind, id, field, issue })),
+        rules: $('Settings').first().json.rules,
+      } }];
+
+  - {name: Check every field, section: 3. Decide, type: logic}
+  - {name: How to fix, type: switch, route: "$json.fixes.length === 0 ? 2 : $json.hold ? 1 : 0", outputs: 3, labels: [fix now, ask first, nothing to fix]}
+
+  - name: Ask the CRM admin
+    section: 4. Write the safe fixes
+    type: slack
+    after: "How to fix:1"
+    note: An unusual number of changes often means a broken rule
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.adminChannel }}"}
+      message: "={{ $json.hold }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Write them, disapproveLabel: Discard}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 18, resumeUnit: hours}}}
+  - {name: "Write them?", type: if, when: "$json.data?.approved === true"}
+  - name: One item per batch
+    type: code
+    after: ["How to fix:0", "Write them?:true"]
+    code: |
+      const { fixes } = $('Check every field').first().json;
+      return ['contacts', 'companies'].flatMap((kind) => {
+        const mine = fixes.filter((f) => f.kind === kind);
+        const ids = [...new Set(mine.map((f) => f.id))];
+        return Array.from({ length: Math.ceil(ids.length / 100) }, (_, i) => ({ json: { kind, properties: [...new Set(mine.map((f) => f.field))], inputs: ids.slice(i * 100, i * 100 + 100).map((id) => ({ id })) } }));
+      });
+  - name: Read current values
+    type: httpRequest
+    retry: true
+    note: Somebody may have edited the record since
+    params:
+      <<: *post
+      url: "=https://api.hubapi.com/crm/objects/2026-09/{{ $json.kind }}/batch/read"
+      jsonBody: "={{ JSON.stringify({ properties: $json.properties, inputs: $json.inputs }) }}"
+  - name: Keep what is unchanged
+    type: code
+    code: |
+      const batches = $('One item per batch').all().map((i) => i.json);
+      const current = new Map($input.all().flatMap((i, n) => i.json.results.map((r) => [`${batches[n].kind} ${r.id}`, r.properties])));
+      const fixes = $('Check every field').first().json.fixes.filter((f) => (current.get(`${f.kind} ${f.id}`)?.[f.field] ?? null) === f.from);
+      const writes = batches.map(({ kind, inputs }) => ({ kind, inputs: inputs.map(({ id }) => ({ id, properties: Object.fromEntries(fixes.filter((f) => f.kind === kind && f.id === id).map((f) => [f.field, f.to])) })).filter((r) => Object.keys(r.properties).length) })).filter((b) => b.inputs.length);
+      return [{ json: { fixes, writes } }];
+  - name: Record the fixes
+    type: postgres
+    always: true
+    note: Old values are saved before anything is written
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO hygiene_fixes (kind, record_id, field, old_value, new_value, rule, changed_at)
+        SELECT kind, id, field, "from", "to", rule, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, "from" text, "to" text, rule text) RETURNING record_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.fixes), $('Choose window').first().json.now] }}"}
+  - name: One item per write
+    type: code
+    code: |
+      return $('Keep what is unchanged').first().json.writes.map((json) => ({ json }));
+  - name: Write the fixes
+    type: httpRequest
+    params:
+      <<: *post
+      url: "=https://api.hubapi.com/crm/objects/2026-09/{{ $json.kind }}/batch/update"
+      jsonBody: "={{ JSON.stringify({ inputs: $json.inputs }) }}"
+
+  - name: One item per owner
+    section: 5. Ask people about the rest
+    type: splitOut
+    after: Check every field
+    params: {fieldToSplitOut: messages, options: {}}
+  - name: Tell record owners
+    type: slack
+    note: Each problem is mentioned once
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.ownerId === null ? $('Settings').first().json.adminChannel : $('Settings').first().json.channel }}"}, text: "={{ $json.text }}"}
+  - name: One item per conflict
+    type: splitOut
+    after: Check every field
+    params: {fieldToSplitOut: conflicts, options: {}}
+  - name: Read who changed it back
+    type: httpRequest
+    params: {url: "=https://api.hubapi.com/crm/objects/2026-09/{{ $json.kind }}/{{ $json.id }}?propertiesWithHistory={{ $json.field }}", authentication: predefinedCredentialType, nodeCredentialType: hubspotAppToken}
+  - name: Describe conflicts
+    type: code
+    code: |
+      const conflicts = $('Check every field').first().json.conflicts;
+      const lines = $input.all().map((i, n) => {
+        const change = i.json.propertiesWithHistory?.[conflicts[n].field]?.[0];
+        return `${conflicts[n].line} Changed by ${change?.sourceType ?? 'an unknown source'}${change?.sourceId ? ` (${change.sourceId})` : ''}${change?.timestamp ? ` on ${change.timestamp.slice(0, 10)}` : ''}.`;
+      });
+      return [{ json: { text: ['*Another tool or person undoes these fixes.* They are left alone until the source is corrected.', ...lines].join('\n') } }];
+  - name: Report conflicts
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.adminChannel }}"}, text: "={{ $json.text }}"}
+
+  - name: Wait for all work
+    section: 6. Remember
+    type: merge
+    after: [Check every field, "How to fix:2", "Write them?:false", Write the fixes, Tell record owners, Report conflicts]
+    params: {}
+  - name: Run result
+    type: code
+    code: |
+      const r = $('Check every field').first().json;
+      let written = 0;
+      try { written = $('Keep what is unchanged').first().json.fixes.length; } catch { /* nothing was written */ }
+      return [{ json: { newIssues: r.newIssues, solved: r.solved, until: $('Record list').first().json.until, records: $('Record list').first().json.records.length, written, held: r.hold !== null, conflicts: r.conflicts.length } }];
+  - name: Save new issues
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO hygiene_issues (kind, record_id, field, issue)
+        SELECT kind, id, field, issue FROM jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text) ON CONFLICT DO NOTHING RETURNING record_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.newIssues)] }}"}
+  - name: Clear solved issues
+    type: postgres
+    after: Run result
+    always: true
+    note: So that the same problem is reported if it returns
+    params:
+      operation: executeQuery
+      query: |-
+        DELETE FROM hygiene_issues AS h USING jsonb_to_recordset($1::jsonb) AS r(kind text, id text, field text, issue text)
+        WHERE h.kind = r.kind AND h.record_id = r.id AND h.field = r.field AND h.issue = r.issue RETURNING h.record_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.solved)] }}"}
+  - name: Save run
+    type: postgres
+    after: Run result
+    note: Last, so a failed run is repeated
+    params:
+      operation: executeQuery
+      query: "INSERT INTO hygiene_runs (until, records, fixes, held, conflicts) VALUES ($1::timestamptz, $2::int, $3::int, $4::boolean, $5::int) RETURNING until"
+      options: {queryReplacement: "={{ [$json.until, $json.records, $json.written, $json.held, $json.conflicts] }}"}

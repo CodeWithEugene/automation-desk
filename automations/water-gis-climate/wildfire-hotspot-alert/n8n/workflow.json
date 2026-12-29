@@ -1,0 +1,1621 @@
+{
+  "name": "Wildfire alerts for sites from NASA satellites",
+  "nodes": [
+    {
+      "id": "482b1023-881e-5da3-9bfe-0c41faade3b8",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Wildfire alerts for sites from NASA satellites\nEvery 30 minutes, reads fire detections from four satellite feeds, works out how far each fire is from your sites and whether the wind drives it there, and pages, emails or posts only when the threat changes.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with the tabs Sites (id, name, latitude, longitude, radiusKm, alertKm, email, phone), HeatSources (name, latitude, longitude, radiusKm, maxFrpMw) and Incidents (siteId, at, action, level, distanceKm, latitude, longitude).\n2. Set region to the FIRMS file region, for example Southern_Africa or Northern_and_Central_Africa. Open one file address in a browser to check it.\n3. Choose alertKm from the time your crew needs. In grassland use a much larger distance.\n4. Look at a month of detections around each site, and enter flares, kilns and smelters as heat sources with their usual maximum power.\n5. Connect Google Sheets, Slack, PagerDuty (Events API v2 routing key as a custom credential that adds routing_key to the body), Twilio and Gmail.\n6. Test with a site placed on a fire that the FIRMS map shows today.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 600
+      }
+    },
+    {
+      "id": "ca1f44c4-e6ae-5445-846c-55178d20c451",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Load the sites",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "5c89e246-89b6-5707-94d4-ba24ec1c4396",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Fetch fires, wind and history",
+        "width": 700,
+        "height": 1490,
+        "color": 3
+      }
+    },
+    {
+      "id": "49d24662-bc37-5b27-a77f-f0c6bf91ff52",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Judge the threat to each site",
+        "width": 700,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "6f788e00-f3ad-5224-9a98-5e496a90be91",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Tell the right people",
+        "width": 700,
+        "height": 1290,
+        "color": 5
+      }
+    },
+    {
+      "id": "daadc023-9c1e-543a-86a2-a76e3d9e0933",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Remember what was said",
+        "width": 460,
+        "height": 290,
+        "color": 6
+      }
+    },
+    {
+      "id": "7b808963-f465-5494-81d6-6eb6d24bb7b1",
+      "name": "Every 30 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4a2be397-fe5f-52de-b6e8-12c4f5969699",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"region\": \"Southern_Africa\",\n  \"slackChannel\": \"#fire-watch\",\n  \"dutyEmail\": \"duty@example.com\",\n  \"dutyPhone\": \"+15005550021\",\n  \"smsFrom\": \"+15005550006\",\n  \"watchKm\": 20,\n  \"clusterKm\": 1.5,\n  \"criticalHours\": 3,\n  \"warningHours\": 12\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "c5b39fe1-10a1-523d-a7e7-d3d12043b163",
+      "name": "Read sites",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sites"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "76b5ad70-ead8-5944-8ec7-414381a271e6",
+      "name": "Check sites",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const sites = [], rejected = [], { dutyEmail, dutyPhone } = $('Settings').first().json;\nconst inside = (v, low, high) => typeof v === 'number' && v >= low && v <= high;\nfor (const { json: s } of $input.all()) {\n  if (s.id === undefined) continue; // an empty tab still sends one empty item\n  const problem = !inside(s.latitude, -90, 90) || !inside(s.longitude, -180, 180) ? 'latitude or longitude is not valid'\n    : !inside(s.radiusKm, 0, 100) || !inside(s.alertKm, 0, 100) ? 'radiusKm and alertKm must be numbers from 0 to 100'\n    : sites.some((o) => o.id === String(s.id)) ? 'the id is used twice' : null;\n  if (problem) { rejected.push(`${s.id}: ${problem}`); continue; }\n  sites.push({ id: String(s.id), name: s.name, latitude: s.latitude, longitude: s.longitude, radiusKm: s.radiusKm, alertKm: s.alertKm, email: s.email || dutyEmail, phone: s.phone ? String(s.phone) : dutyPhone });\n}\nreturn [{ json: { now: new Date().toISOString(), sites, rejected } }];"
+      }
+    },
+    {
+      "id": "14d7b1d8-37e5-5f72-9357-f0ebaf699c53",
+      "name": "Any valid site?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1e28ed8d-ef8b-5fc8-a1f3-48f1e6812f97",
+              "leftValue": "={{ $json.sites.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f57aea7c-1d1f-5ce8-aec0-0fc47ffb4518",
+      "name": "Report empty site table",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: No site is being watched for fire. {{ $json.rejected.join('; ') || 'The Sites tab is empty.' }}"
+      }
+    },
+    {
+      "id": "5367825e-8331-596e-a75c-b5f1b6191412",
+      "name": "Fetch Suomi NPP fires",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "url": "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/suomi-npp-viirs-c2/csv/SUOMI_VIIRS_C2_{{ $('Settings').first().json.region }}_24h.csv"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Public NASA files, no key. One missing satellite does not stop the watch",
+      "notesInFlow": true
+    },
+    {
+      "id": "91c5c336-44c0-5d1b-a0b8-8e19e8040638",
+      "name": "Fetch NOAA-20 fires",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "url": "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-20-viirs-c2/csv/J1_VIIRS_C2_{{ $('Settings').first().json.region }}_24h.csv"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "4e5e82ed-44fe-501c-84dd-b225b2ef9841",
+      "name": "Fetch NOAA-21 fires",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        400
+      ],
+      "parameters": {
+        "url": "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-21-viirs-c2/csv/J2_VIIRS_C2_{{ $('Settings').first().json.region }}_24h.csv"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "252e287c-4c28-5e17-890a-4293e6e2ae0f",
+      "name": "Fetch MODIS fires",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        600
+      ],
+      "parameters": {
+        "url": "=https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/MODIS_C6_1_{{ $('Settings').first().json.region }}_24h.csv"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "313d2d9b-f0a0-523b-bf11-fa54ee0241ce",
+      "name": "Fetch wind at sites",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        800
+      ],
+      "parameters": {
+        "url": "https://api.open-meteo.com/v1/forecast",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "latitude",
+              "value": "={{ $json.sites.map((s) => s.latitude).join(',') }}"
+            },
+            {
+              "name": "longitude",
+              "value": "={{ $json.sites.map((s) => s.longitude).join(',') }}"
+            },
+            {
+              "name": "hourly",
+              "value": "wind_speed_10m,wind_direction_10m"
+            },
+            {
+              "name": "past_hours",
+              "value": "24"
+            },
+            {
+              "name": "forecast_hours",
+              "value": "13"
+            },
+            {
+              "name": "timezone",
+              "value": "GMT"
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "One call for all sites, from 24 hours back to 12 hours ahead",
+      "notesInFlow": true
+    },
+    {
+      "id": "8b85c4fa-3088-5676-8e37-b2721642fb1b",
+      "name": "Read known heat sources",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        1000
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "HeatSources"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Flares, kilns and smelters that glow all year",
+      "notesInFlow": true
+    },
+    {
+      "id": "7c0c8b80-32f3-5ecd-b3b4-000ce332ceba",
+      "name": "Read incident log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        1200
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Incidents"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "The last row of a site is its current state",
+      "notesInFlow": true
+    },
+    {
+      "id": "ba032496-b97d-5cff-b580-40d13b30e64e",
+      "name": "Wait for all sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 7
+      }
+    },
+    {
+      "id": "7fed96e2-dd4f-531c-8ae5-757fa396c03b",
+      "name": "Read detections",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, sites, rejected } = $('Check sites').first().json, s = $('Settings').first().json;\nconst feeds = [], detections = [];\nconst grade = (c) => (/^\\d+$/.test(c) ? (Number(c) < 30 ? 'low' : Number(c) < 80 ? 'nominal' : 'high') : c); // MODIS gives 0 to 100\nfor (const name of ['Suomi NPP', 'NOAA-20', 'NOAA-21', 'MODIS']) {\n  const text = $(`Fetch ${name} fires`).first().json.data;\n  const [head, ...lines] = (typeof text === 'string' ? text : '').trim().split(/\\r?\\n/).map((l) => l.split(','));\n  const col = ['latitude', 'longitude', 'acq_date', 'acq_time', 'confidence', 'frp'].map((c) => head.indexOf(c));\n  let newestAt = null;\n  if (!col.includes(-1)) for (const line of lines) {\n    const [lat, lon, date, time, confidence, frp] = col.map((c) => line[c] ?? '');\n    const latitude = parseFloat(lat), longitude = parseFloat(lon), hhmm = time.padStart(4, '0');\n    if (Number.isNaN(latitude) || Number.isNaN(longitude) || !/^\\d{4}-\\d\\d-\\d\\d$/.test(date) || !/^\\d{4}$/.test(hhmm)) continue;\n    const at = `${date}T${hhmm.slice(0, 2)}:${hhmm.slice(2)}:00Z`;\n    if (newestAt === null || at > newestAt) newestAt = at;\n    // Half a degree is about 55 km north to south, more than any watch distance.\n    if (sites.some((p) => Math.abs(p.latitude - latitude) <= 0.5 && Math.abs(p.longitude - longitude) <= 1)) detections.push({ satellite: name, latitude, longitude, at, confidence: grade(confidence), frpMw: parseFloat(frp) || 0 });\n  }\n  feeds.push({ name, newestAt });\n}\nconst places = $('Fetch wind at sites').all().map((i) => i.json.hourly);\nconst wind = Object.fromEntries(sites.map((p, i) => [p.id, (places[i]?.time ?? []).map((t, h) => ({ at: `${t}:00Z`, speedKmh: places[i].wind_speed_10m[h], directionDeg: places[i].wind_direction_10m[h] }))]));\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined);\nconst state = new Map(rows('Read incident log', 'siteId').map((r) => [String(r.siteId), r])); // the last row wins\nconst filled = (v) => (v === '' || v === undefined ? null : v);\nreturn [{ json: { now, sites, rejected, feeds, detections, wind,\n  heatSources: rows('Read known heat sources', 'latitude').map((h) => ({ name: h.name, latitude: h.latitude, longitude: h.longitude, radiusKm: h.radiusKm, maxFrpMw: h.maxFrpMw })),\n  open: [...state.values()].filter((r) => r.level !== 'clear').map((r) => ({ siteId: String(r.siteId), level: r.level, distanceKm: filled(r.distanceKm), latitude: filled(r.latitude), longitude: filled(r.longitude) })),\n  settings: { watchKm: s.watchKm, clusterKm: s.clusterKm, criticalHours: s.criticalHours, warningHours: s.warningHours, dutyEmail: s.dutyEmail, dutyPhone: s.dutyPhone } } }];"
+      }
+    },
+    {
+      "id": "464bfc09-3f01-5b82-a9e3-c8cde5b44001",
+      "name": "Judge the threat",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst rad = (deg) => (deg * Math.PI) / 180;\nconst HOUR = 3600000;\nconst LEVELS = ['clear', 'watch', 'warning', 'critical'];\nconst rank = (level) => LEVELS.indexOf(level);\n\nfunction distanceKm(a, b) {\n  const h = Math.sin(rad(b.latitude - a.latitude) / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(rad(b.longitude - a.longitude) / 2) ** 2;\n  return 2 * 6371 * Math.asin(Math.sqrt(h));\n}\n\n// Compass bearing from a to b in degrees.\nfunction bearing(a, b) {\n  const [p, q, d] = [rad(a.latitude), rad(b.latitude), rad(b.longitude - a.longitude)];\n  return ((Math.atan2(Math.sin(d) * Math.cos(q), Math.cos(p) * Math.sin(q) - Math.sin(p) * Math.cos(q) * Math.cos(d)) * 180) / Math.PI + 360) % 360;\n}\nconst compass = (deg) => ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(deg / 45) % 8];\n\n// Detections that touch each other within `reach` km are one fire.\nfunction cluster(detections, reach) {\n  const left = [...detections], fires = [];\n  while (left.length) {\n    const fire = [left.shift()];\n    for (let i = 0; i < fire.length; i += 1) {\n      for (let j = 0; j < left.length;) if (distanceKm(fire[i], left[j]) <= reach) fire.push(...left.splice(j, 1)); else j += 1;\n    }\n    fires.push(fire);\n  }\n  return fires;\n}\n\n// Hours from now until the front may arrive: it moves at 10% of the wind speed, only as far as the wind blows towards the site.\nfunction arrival(spot, site, km, wind, now) {\n  if (km === 0) return 0;\n  const course = bearing(spot, site), start = Math.floor(Date.parse(spot.at) / HOUR) * HOUR;\n  let gone = 0;\n  for (const w of wind) {\n    if (Date.parse(w.at) < start || w.speedKmh === null || w.directionDeg === null) continue;\n    gone += 0.1 * w.speedKmh * Math.max(0, Math.cos(rad(w.directionDeg + 180 - course)));\n    if (gone >= km) return Math.max(0, round((Date.parse(w.at) + HOUR - now) / HOUR));\n  }\n  return null;\n}\n\nmodule.exports = function run({ now, sites, rejected, feeds, detections, wind, heatSources, open, settings }) {\n  const time = Date.parse(now), hoursOld = (at) => (time - Date.parse(at)) / HOUR;\n  // Each satellite passes about twice a day and its file follows within 3 hours.\n  const silent = feeds.filter((f) => f.newestAt === null || hoursOld(f.newestAt) > 18).map((f) => f.name);\n  const events = [], rows = [], assessed = [];\n  const last = new Map(open.map((o) => [o.siteId, o]));\n  const emit = (action, site, level, title, text, spot = {}) => {\n    const before = last.get(site.id);\n    const peak = action !== 'over' && before && rank(before.level) > rank(level) ? before.level : level;\n    events.push({ siteId: site.id, action, level, route: action === 'over' ? 'over' : { critical: 'page', warning: 'email', watch: 'post' }[level],\n      icon: action === 'over' ? ':white_check_mark:' : { critical: ':rotating_light:', warning: ':fire:', watch: ':eyes:' }[level], title, text, email: site.email, phone: site.phone });\n    rows.push({ siteId: site.id, at: now, action, level: action === 'over' ? 'clear' : peak, distanceKm: spot.km ?? null, latitude: spot.latitude ?? null, longitude: spot.longitude ?? null });\n  };\n\n  // The watch itself can fail. That is an incident like any other.\n  const duty = { email: settings.dutyEmail, phone: settings.dutyPhone };\n  const checkSelf = (id, broken, level, title, text, fixed) => {\n    if (broken && !last.has(id)) emit('new', { id, ...duty }, level, title, text);\n    if (!broken && last.has(id)) emit('over', { id, ...duty }, last.get(id).level, fixed, 'The fire watch is complete again.');\n  };\n  const blind = silent.length === feeds.length;\n  checkSelf('_feeds', blind, 'critical', 'Fire watch is blind', 'No satellite file has a detection from the last 18 hours. Watch the sites by other means until this is fixed.', 'Satellite data is back');\n  checkSelf('_sites', rejected.length > 0, 'warning', 'Some sites are not watched for fire', `Correct these rows in the Sites tab: ${rejected.join('; ')}.`, 'All sites are watched again');\n\n  // A flare or kiln burns every day. It counts only when it is far stronger than usual.\n  const glowing = (d) => heatSources.some((h) => distanceKm(d, h) <= h.radiusKm && d.frpMw <= h.maxFrpMw);\n  const fires = cluster(detections.filter((d) => !glowing(d)), settings.clusterKm).filter((f) => f.some((d) => d.confidence !== 'low'));\n\n  for (const site of sites) {\n    let worst = null, nearby = false;\n    for (const fire of fires) {\n      const spot = fire.map((d) => ({ d, km: distanceKm(d, site) })).reduce((a, b) => (b.km < a.km ? b : a));\n      const km = round(Math.max(0, spot.km - site.radiusKm));\n      if (km > settings.watchKm) continue;\n      nearby = true;\n      const newest = fire.map((d) => d.at).sort().at(-1);\n      if (hoursOld(newest) > 14) continue; // later passes did not see it again\n      const satellites = [...new Set(fire.map((d) => d.satellite))];\n      const sure = satellites.length >= 2 || fire.some((d) => d.confidence === 'high') || fire.filter((d) => d.confidence !== 'low').length >= 3;\n      const hours = arrival(spot.d, site, km, wind[site.id] ?? [], time);\n      const level = km <= 1 || (sure && hours !== null && hours <= settings.criticalHours) ? 'critical' : km <= site.alertKm || (hours !== null && hours <= settings.warningHours) ? 'warning' : 'watch';\n      if (!worst || rank(level) > rank(worst.level) || (level === worst.level && km < worst.km)) worst = { level, km, hours, sure, satellites, newest, count: fire.length, frp: round(Math.max(...fire.map((d) => d.frpMw))), latitude: spot.d.latitude, longitude: spot.d.longitude };\n    }\n    assessed.push({ siteId: site.id, level: worst?.level ?? 'clear', distanceKm: worst?.km ?? null, arrivalHours: worst?.hours ?? null, sure: worst?.sure ?? null });\n\n    const before = last.get(site.id);\n    if (!worst) {\n      // Close only when two satellites could have seen a fire and did not.\n      if (before && !nearby && feeds.length - silent.length >= 2) emit('over', site, before.level, `Fire near ${site.name} is no longer seen`, 'No satellite has seen it for 24 hours. It may still smoulder, so check on the ground before you stand down.');\n      continue;\n    }\n    const action = !before ? 'new' : rank(worst.level) > rank(before.level) || worst.km < before.distanceKm / 2 ? 'worse'\n      : worst.level === before.level && distanceKm(worst, before) > 10 ? 'another' : null;\n    if (!action) continue;\n    const where = worst.km === 0 ? `inside ${site.name}` : `${worst.km} km ${compass(bearing(site, worst))} of ${site.name}`;\n    const windText = worst.km === 0 ? '' : !(wind[site.id] ?? []).length ? 'There is no wind data. ' : worst.hours === null ? 'The wind is not expected to bring it there within 12 hours. '\n      : worst.hours === 0 ? 'With this wind it may already be there. ' : `With this wind it may arrive in about ${worst.hours} hours. `;\n    const text = `${worst.count} detection(s) by ${worst.satellites.join(', ')}, last at ${worst.newest.slice(0, 16).replace('T', ' ')} UTC, up to ${worst.frp} MW. ${worst.sure ? '' : 'Not confirmed by a second satellite. '}${windText}`\n      + `${silent.length ? `No recent data from ${silent.join(', ')}. ` : ''}Map: https://firms.modaps.eosdis.nasa.gov/map/#d:24hrs;@${worst.longitude},${worst.latitude},12.0z`;\n    emit(action, site, worst.level, `${{ new: 'Fire', worse: 'Fire threat has grown', another: 'Another fire' }[action]} ${where}`, text, worst);\n  }\n  return { events, rows, assessed, silent };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "ba4cc860-0edc-57c5-8246-0e4f29ffab9d",
+      "name": "Anything changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9cae5593-4f71-5c87-b487-ae31017035fe",
+              "leftValue": "={{ $json.events.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "37d365da-6ea5-56f0-8cc0-0a36603fb23c",
+      "name": "One item per event",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "events",
+        "options": {}
+      }
+    },
+    {
+      "id": "53a96d97-c214-5104-9dec-67a58c873c85",
+      "name": "Post to fire watch",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.icon }} *{{ $json.title }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "c745062c-8631-5010-ae06-7a57b70b8113",
+      "name": "How urgent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3060,
+        200
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['page', 'email', 'post', 'over'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "994e260c-b691-550a-bca5-1cdfa325dff0",
+      "name": "Page on-call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3300,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'trigger', dedup_key: 'fire-' + $json.siteId, payload: { summary: $json.title, source: $json.siteId, severity: 'critical', custom_details: { text: $json.text } } }) }}",
+        "options": {}
+      },
+      "notes": "The same key never opens a second page",
+      "notesInFlow": true
+    },
+    {
+      "id": "2a43fed4-48d5-5fd4-9401-2cbf1ede177b",
+      "name": "Text site contact",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        3300,
+        400
+      ],
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "={{ $('Settings').first().json.smsFrom }}",
+        "to": "={{ $json.phone }}",
+        "message": "={{ $json.title }}. {{ $json.text }}"
+      }
+    },
+    {
+      "id": "0385d7de-c536-50e0-be3c-06f57b3c31ff",
+      "name": "Email site contact",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3300,
+        600
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.title }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "438b6a3f-8bfd-5724-9809-1b10293b1f9c",
+      "name": "Was it paged?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        800
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "271cf198-4a27-5c3b-a707-5179bc46dd99",
+              "leftValue": "={{ $json.level === 'critical' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b06129c8-b5f0-5cb5-b1ff-f04aee523906",
+      "name": "Close the page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3540,
+        800
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'resolve', dedup_key: 'fire-' + $json.siteId }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "e4934e05-942c-55ad-a257-0bcb573ab6b7",
+      "name": "Was the contact told?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        1000
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "aa204017-4816-5fd5-b4f7-70f1f763b149",
+              "leftValue": "={{ $json.level !== 'watch' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ad0e852c-b3ec-5f48-8053-e3ce20e16a02",
+      "name": "Email all clear",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3540,
+        1000
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.title }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "cf36ffec-8e2d-59ab-9834-90d0369bebae",
+      "name": "One item per log row",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rows",
+        "options": {}
+      },
+      "notes": "Last branch, so a failed alert is tried again in the next run",
+      "notesInFlow": true
+    },
+    {
+      "id": "ef2f9103-9bf5-5442-9fab-dc2b46873cc2",
+      "name": "Append incident log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Incidents"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read sites": {
+      "main": [
+        [
+          {
+            "node": "Check sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check sites": {
+      "main": [
+        [
+          {
+            "node": "Any valid site?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any valid site?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Suomi NPP fires",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch NOAA-20 fires",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch NOAA-21 fires",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch MODIS fires",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch wind at sites",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read known heat sources",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read incident log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report empty site table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Suomi NPP fires": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch NOAA-20 fires": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch NOAA-21 fires": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Fetch MODIS fires": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Fetch wind at sites": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Read known heat sources": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Read incident log": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Wait for all sources": {
+      "main": [
+        [
+          {
+            "node": "Read detections",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read detections": {
+      "main": [
+        [
+          {
+            "node": "Judge the threat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge the threat": {
+      "main": [
+        [
+          {
+            "node": "Anything changed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything changed?": {
+      "main": [
+        [
+          {
+            "node": "One item per event",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per log row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per event": {
+      "main": [
+        [
+          {
+            "node": "Post to fire watch",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "How urgent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "How urgent": {
+      "main": [
+        [
+          {
+            "node": "Page on-call",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Text site contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email site contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        [
+          {
+            "node": "Was it paged?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Was the contact told?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Was it paged?": {
+      "main": [
+        [
+          {
+            "node": "Close the page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Was the contact told?": {
+      "main": [
+        [
+          {
+            "node": "Email all clear",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per log row": {
+      "main": [
+        [
+          {
+            "node": "Append incident log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every 30 minutes": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read sites": [
+      {
+        "json": {
+          "id": "pine",
+          "name": "Pine Ridge Estate",
+          "latitude": -25,
+          "longitude": 28,
+          "radiusKm": 2,
+          "alertKm": 5,
+          "email": "ranger@example.com",
+          "phone": "+15005550031"
+        }
+      },
+      {
+        "json": {
+          "id": "sub-4",
+          "name": "Substation 4",
+          "latitude": -26,
+          "longitude": 29,
+          "radiusKm": 0.5,
+          "alertKm": 3,
+          "email": "",
+          "phone": ""
+        }
+      },
+      {
+        "json": {
+          "id": "lodge",
+          "name": "Old Mill Lodge",
+          "latitude": -24,
+          "longitude": 30,
+          "radiusKm": 1,
+          "alertKm": 5,
+          "email": "lodge@example.com",
+          "phone": "+15005550032"
+        }
+      },
+      {
+        "json": {
+          "id": "north-camp",
+          "name": "North Camp",
+          "latitude": "24.1 S",
+          "longitude": 28.4,
+          "radiusKm": 1,
+          "alertKm": 5,
+          "email": "",
+          "phone": ""
+        }
+      }
+    ],
+    "Report empty site table": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Fetch Suomi NPP fires": [
+      {
+        "json": {
+          "data": "latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight\n"
+        }
+      }
+    ],
+    "Fetch NOAA-20 fires": [
+      {
+        "json": {
+          "data": "latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight\n-24.91,28,342.1,0.45,0.39,2026-10-20,0812,N20,nominal,2.0NRT,301.2,18.4,D\n-24.05,30,309.7,0.51,0.42,2026-10-20,0812,N20,low,2.0NRT,297.3,2.1,D\n-12.5,17.25,331,0.4,0.4,2026-10-20,0818,N20,nominal,2.0NRT,295.1,6.2,D\n"
+        }
+      }
+    ],
+    "Fetch NOAA-21 fires": [
+      {
+        "json": {
+          "data": "latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight\n-24.905,28,356.8,0.4,0.37,2026-10-20,0840,N21,high,2.0NRT,304.9,41.5,D\n-26,29.12,335.2,0.6,0.5,2026-10-20,0840,N21,nominal,2.0NRT,298.8,7.3,D\n"
+        }
+      }
+    ],
+    "Fetch MODIS fires": [
+      {
+        "json": {
+          "data": "latitude,longitude,brightness,scan,track,acq_date,acq_time,satellite,confidence,version,bright_t31,frp,daynight\n-26.05,29,318.4,1,1,2026-10-20,0725,T,65,6.1NRT,299.6,12,D\n"
+        }
+      }
+    ],
+    "Fetch wind at sites": [
+      {
+        "json": {
+          "latitude": -25,
+          "longitude": 28,
+          "timezone": "GMT",
+          "hourly_units": {
+            "wind_speed_10m": "km/h",
+            "wind_direction_10m": "°"
+          },
+          "hourly": {
+            "time": [
+              "2026-10-19T10:00",
+              "2026-10-19T11:00",
+              "2026-10-19T12:00",
+              "2026-10-19T13:00",
+              "2026-10-19T14:00",
+              "2026-10-19T15:00",
+              "2026-10-19T16:00",
+              "2026-10-19T17:00",
+              "2026-10-19T18:00",
+              "2026-10-19T19:00",
+              "2026-10-19T20:00",
+              "2026-10-19T21:00",
+              "2026-10-19T22:00",
+              "2026-10-19T23:00",
+              "2026-10-20T00:00",
+              "2026-10-20T01:00",
+              "2026-10-20T02:00",
+              "2026-10-20T03:00",
+              "2026-10-20T04:00",
+              "2026-10-20T05:00",
+              "2026-10-20T06:00",
+              "2026-10-20T07:00",
+              "2026-10-20T08:00",
+              "2026-10-20T09:00",
+              "2026-10-20T10:00",
+              "2026-10-20T11:00",
+              "2026-10-20T12:00",
+              "2026-10-20T13:00",
+              "2026-10-20T14:00",
+              "2026-10-20T15:00",
+              "2026-10-20T16:00",
+              "2026-10-20T17:00",
+              "2026-10-20T18:00",
+              "2026-10-20T19:00",
+              "2026-10-20T20:00",
+              "2026-10-20T21:00",
+              "2026-10-20T22:00"
+            ],
+            "wind_speed_10m": [
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32,
+              32
+            ],
+            "wind_direction_10m": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "latitude": -26,
+          "longitude": 29,
+          "timezone": "GMT",
+          "hourly_units": {
+            "wind_speed_10m": "km/h",
+            "wind_direction_10m": "°"
+          },
+          "hourly": {
+            "time": [
+              "2026-10-19T10:00",
+              "2026-10-19T11:00",
+              "2026-10-19T12:00",
+              "2026-10-19T13:00",
+              "2026-10-19T14:00",
+              "2026-10-19T15:00",
+              "2026-10-19T16:00",
+              "2026-10-19T17:00",
+              "2026-10-19T18:00",
+              "2026-10-19T19:00",
+              "2026-10-19T20:00",
+              "2026-10-19T21:00",
+              "2026-10-19T22:00",
+              "2026-10-19T23:00",
+              "2026-10-20T00:00",
+              "2026-10-20T01:00",
+              "2026-10-20T02:00",
+              "2026-10-20T03:00",
+              "2026-10-20T04:00",
+              "2026-10-20T05:00",
+              "2026-10-20T06:00",
+              "2026-10-20T07:00",
+              "2026-10-20T08:00",
+              "2026-10-20T09:00",
+              "2026-10-20T10:00",
+              "2026-10-20T11:00",
+              "2026-10-20T12:00",
+              "2026-10-20T13:00",
+              "2026-10-20T14:00",
+              "2026-10-20T15:00",
+              "2026-10-20T16:00",
+              "2026-10-20T17:00",
+              "2026-10-20T18:00",
+              "2026-10-20T19:00",
+              "2026-10-20T20:00",
+              "2026-10-20T21:00",
+              "2026-10-20T22:00"
+            ],
+            "wind_speed_10m": [
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10
+            ],
+            "wind_direction_10m": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "latitude": -24,
+          "longitude": 30,
+          "timezone": "GMT",
+          "hourly_units": {
+            "wind_speed_10m": "km/h",
+            "wind_direction_10m": "°"
+          },
+          "hourly": {
+            "time": [
+              "2026-10-19T10:00",
+              "2026-10-19T11:00",
+              "2026-10-19T12:00",
+              "2026-10-19T13:00",
+              "2026-10-19T14:00",
+              "2026-10-19T15:00",
+              "2026-10-19T16:00",
+              "2026-10-19T17:00",
+              "2026-10-19T18:00",
+              "2026-10-19T19:00",
+              "2026-10-19T20:00",
+              "2026-10-19T21:00",
+              "2026-10-19T22:00",
+              "2026-10-19T23:00",
+              "2026-10-20T00:00",
+              "2026-10-20T01:00",
+              "2026-10-20T02:00",
+              "2026-10-20T03:00",
+              "2026-10-20T04:00",
+              "2026-10-20T05:00",
+              "2026-10-20T06:00",
+              "2026-10-20T07:00",
+              "2026-10-20T08:00",
+              "2026-10-20T09:00",
+              "2026-10-20T10:00",
+              "2026-10-20T11:00",
+              "2026-10-20T12:00",
+              "2026-10-20T13:00",
+              "2026-10-20T14:00",
+              "2026-10-20T15:00",
+              "2026-10-20T16:00",
+              "2026-10-20T17:00",
+              "2026-10-20T18:00",
+              "2026-10-20T19:00",
+              "2026-10-20T20:00",
+              "2026-10-20T21:00",
+              "2026-10-20T22:00"
+            ],
+            "wind_speed_10m": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8
+            ],
+            "wind_direction_10m": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      }
+    ],
+    "Read known heat sources": [
+      {
+        "json": {
+          "name": "Brick kiln",
+          "latitude": -26.05,
+          "longitude": 29,
+          "radiusKm": 1,
+          "maxFrpMw": 20
+        }
+      }
+    ],
+    "Read incident log": [
+      {
+        "json": {
+          "siteId": "pine",
+          "at": "2026-10-19T09:30:00.000Z",
+          "action": "new",
+          "level": "watch",
+          "distanceKm": 15,
+          "latitude": -24.8,
+          "longitude": 28
+        }
+      },
+      {
+        "json": {
+          "siteId": "pine",
+          "at": "2026-10-19T09:30:00.000Z",
+          "action": "over",
+          "level": "clear",
+          "distanceKm": "",
+          "latitude": "",
+          "longitude": ""
+        }
+      },
+      {
+        "json": {
+          "siteId": "lodge",
+          "at": "2026-10-19T09:30:00.000Z",
+          "action": "new",
+          "level": "warning",
+          "distanceKm": 3.2,
+          "latitude": -24.04,
+          "longitude": 30
+        }
+      },
+      {
+        "json": {
+          "siteId": "_feeds",
+          "at": "2026-10-19T09:30:00.000Z",
+          "action": "new",
+          "level": "critical",
+          "distanceKm": "",
+          "latitude": "",
+          "longitude": ""
+        }
+      }
+    ],
+    "Post to fire watch": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page on-call": [
+      {
+        "json": {
+          "status": "success",
+          "message": "Event processed",
+          "dedup_key": "fire-pine"
+        }
+      }
+    ],
+    "Text site contact": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email site contact": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Close the page": [
+      {
+        "json": {
+          "status": "success",
+          "message": "Event processed",
+          "dedup_key": "fire-_feeds"
+        }
+      }
+    ],
+    "Email all clear": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Append incident log": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

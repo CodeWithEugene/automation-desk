@@ -1,0 +1,235 @@
+nodes:
+  - name: Every hour
+    section: 1. Pick leads that need a score
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: hours, triggerAtMinute: 10}]}}
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      salesChannel: "#sales-ready"
+      opsChannel: "#revops"
+      batchSize: 50
+      rescoreHours: 24
+      cacheDays: 90
+      monthlyLookups: 300
+      minLikelihood: 6
+      freeDomains: [gmail.com, googlemail.com, outlook.com, hotmail.com, live.com, yahoo.com, icloud.com, proton.me]
+      countryAliases: {ke: kenya, ug: uganda, tz: tanzania, uk: united kingdom, gb: united kingdom, us: united states, usa: united states}
+      scoring:
+        portalId: "123456"
+        minEmployees: 50
+        maxEmployees: 1000
+        targetIndustries: [computer software, financial services, logistics and supply chain]
+        targetCountries: [kenya, uganda, tanzania]
+        excludedDomains: [competitor.example, ourcompany.example]
+        hotForms: [demo, pricing, contact sales]
+        minCoverage: 50
+        halfLifeDays: 30
+        fitLine: 70
+        interestLine: 50
+        hysteresis: 10
+        repeatDays: 30
+        maxHandoffs: 5
+  - name: Read company facts
+    type: googleSheets
+    always: true
+    note: Earlier lookups, so nothing is paid for twice
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: &companies {__rl: true, mode: name, value: Companies}
+  - name: Read history
+    type: googleSheets
+    after: Settings
+    always: true
+    note: Who was already handed over
+    params: {documentId: *sheet, sheetName: &history {__rl: true, mode: name, value: History}}
+  - name: Find new leads
+    type: httpRequest
+    after: Settings
+    retry: true
+    note: Never scored, newest first
+    params: &hubspot
+      method: POST
+      url: https://api.hubapi.com/crm/v3/objects/contacts/search
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'lifecyclestage', operator: 'IN', values: ['lead', 'marketingqualifiedlead'] }, { propertyName: 'lead_scored_at', operator: 'NOT_HAS_PROPERTY' }] }], sorts: [{ propertyName: 'createdate', direction: 'DESCENDING' }], properties: ['email', 'firstname', 'lastname', 'company', 'jobtitle', 'country', 'hubspot_owner_id', 'hs_email_optout', 'hs_email_hard_bounce_reason_enum', 'lead_tier', 'engagements_last_meeting_booked', 'hs_sales_email_last_replied', 'recent_conversion_date', 'recent_conversion_event_name', 'hs_analytics_last_visit_timestamp', 'hs_email_last_click_date'], limit: $json.batchSize }) }}"
+  - name: Find leads to rescore
+    type: httpRequest
+    after: Settings
+    retry: true
+    note: Oldest score first
+    params:
+      <<: *hubspot
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'lifecyclestage', operator: 'IN', values: ['lead', 'marketingqualifiedlead'] }, { propertyName: 'lead_scored_at', operator: 'LT', value: String(Date.parse(new Date().toISOString()) - $json.rescoreHours * 3600000) }] }], sorts: [{ propertyName: 'lead_scored_at', direction: 'ASCENDING' }], properties: ['email', 'firstname', 'lastname', 'company', 'jobtitle', 'country', 'hubspot_owner_id', 'hs_email_optout', 'hs_email_hard_bounce_reason_enum', 'lead_tier', 'engagements_last_meeting_booked', 'hs_sales_email_last_replied', 'recent_conversion_date', 'recent_conversion_event_name', 'hs_analytics_last_visit_timestamp', 'hs_email_last_click_date'], limit: $json.batchSize }) }}"
+  - name: Wait for all reads
+    type: merge
+    after: [Read company facts, Read history, Find new leads, Find leads to rescore]
+    params: {}
+  - name: Plan the run
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const s = $('Settings').first().json;
+      const text = (v) => String(v ?? '').trim();
+      const seen = new Set();
+      const leads = [...$('Find new leads').first().json.results, ...$('Find leads to rescore').first().json.results].filter((c) => text(c.properties.email).includes('@') && !seen.has(c.id) && seen.add(c.id)).map((c) => {
+        const p = c.properties;
+        const email = text(p.email).toLowerCase();
+        const domain = email.split('@').at(-1);
+        const country = text(p.country).toLowerCase();
+        return {
+          id: c.id, email, domain, freeMail: s.freeDomains.includes(domain), name: [text(p.firstname), text(p.lastname)].filter(Boolean).join(' ') || email, company: text(p.company), jobTitle: text(p.jobtitle) || null,
+          country: (s.countryAliases[country] ?? country) || null, ownerId: p.hubspot_owner_id || null, optedOut: p.hs_email_optout === 'true', bounced: Boolean(p.hs_email_hard_bounce_reason_enum), previousTier: p.lead_tier || null,
+          meetingAt: p.engagements_last_meeting_booked || null, repliedAt: p.hs_sales_email_last_replied || null, formAt: p.recent_conversion_date || null, formName: p.recent_conversion_event_name || null,
+          visitedAt: p.hs_analytics_last_visit_timestamp || null, clickedAt: p.hs_email_last_click_date || null,
+        };
+      });
+      const known = $('Read company facts').all().map((i) => i.json).filter((r) => r.domain);
+      const fresh = known.filter((r) => Date.parse(now) - Date.parse(r.checkedAt) < s.cacheDays * 86400000);
+      const domains = [...new Set(leads.filter((l) => !l.freeMail && !l.bounced && !s.scoring.excludedDomains.includes(l.domain)).map((l) => l.domain))].filter((d) => !fresh.some((r) => r.domain === d));
+      const usedThisMonth = known.filter((r) => r.status === 'found' && r.checkedAt.slice(0, 7) === now.slice(0, 7)).length;
+      return [{ json: { now, leads, fresh, domains: domains.map((domain) => ({ domain })), budget: Math.max(0, s.monthlyLookups - usedThisMonth) } }];
+  - {name: "Any leads?", type: if, when: "$json.leads.length > 0"}
+
+  - {name: "Unknown companies?", section: 2. Look up unknown companies, type: if, after: "Any leads?:true", when: "$json.domains.length > 0"}
+  - name: One item per domain
+    type: splitOut
+    after: "Unknown companies?:true"
+    params: {fieldToSplitOut: domains, options: {}}
+  - name: Check mail server
+    type: httpRequest
+    note: Free check before the paid one
+    params:
+      url: https://dns.google/resolve
+      sendQuery: true
+      queryParameters: {parameters: [{name: name, value: "={{ $json.domain }}"}, {name: type, value: MX}]}
+  - name: Choose paid lookups
+    type: code
+    code: |
+      // Status 3 means the domain does not exist. A single "0 ." answer means it refuses email (RFC 7505).
+      const plan = $('Plan the run').first().json;
+      const dead = (r) => r.Status === 3 || (r.Answer?.length === 1 && r.Answer[0].data === '0 .');
+      const checked = $input.all().map((i, n) => ({ domain: plan.domains[n].domain, dead: dead(i.json) }));
+      return [{ json: { dead: checked.filter((c) => c.dead).map((c) => c.domain), lookups: checked.filter((c) => !c.dead).slice(0, plan.budget).map((c) => ({ domain: c.domain })) } }];
+  - {name: "Anything to buy?", type: if, when: "$json.lookups.length > 0"}
+  - name: One item per lookup
+    type: splitOut
+    after: "Anything to buy?:true"
+    params: {fieldToSplitOut: lookups, options: {}}
+  - name: Enrich company
+    type: httpRequest
+    note: 404 means no match and is not an error
+    params:
+      url: https://api.peopledatalabs.com/v5/company/enrich
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: website, value: "={{ $json.domain }}"}, {name: min_likelihood, value: "={{ $('Settings').first().json.minLikelihood }}"}]}
+      options: {response: {response: {neverError: true}}, batching: {batch: {batchSize: 5, batchInterval: 1000}}}
+  - name: New company facts
+    type: code
+    after: [Enrich company, "Anything to buy?:false"]
+    code: |
+      const { now } = $('Plan the run').first().json;
+      const { dead, lookups } = $('Choose paid lookups').first().json;
+      const answers = lookups.length ? $('Enrich company').all().map((i) => i.json) : [];
+      const blank = { employees: null, industry: null, country: null };
+      const facts = dead.map((domain) => ({ domain, checkedAt: now, status: 'no mail', ...blank }));
+      const failures = [];
+      answers.forEach((a, i) => {
+        const { domain } = lookups[i];
+        if (a.status === 200) facts.push({ domain, checkedAt: now, status: 'found', employees: a.employee_count ?? null, industry: a.industry ?? null, country: a.location?.country ?? null });
+        else if (a.status === 404) facts.push({ domain, checkedAt: now, status: 'not found', ...blank });
+        else failures.push({ domain, status: a.status ?? 0 });
+      });
+      return [{ json: { facts, failures } }];
+  - name: One item per fact
+    type: splitOut
+    params: {fieldToSplitOut: facts, options: {}}
+  - name: Save company facts
+    type: googleSheets
+    params: {operation: append, documentId: *sheet, sheetName: *companies, columns: {mappingMode: autoMapInputData, value: {}}}
+
+  - name: Build input
+    section: 3. Score
+    type: code
+    after: ["Unknown companies?:false", New company facts]
+    code: |
+      const { now, leads, fresh, domains } = $('Plan the run').first().json;
+      const added = domains.length ? $('New company facts').first().json : { facts: [], failures: [] };
+      const value = (v) => (v === '' || v === undefined ? null : v);
+      const companies = [...fresh, ...added.facts].map((r) => ({ domain: r.domain, status: r.status, employees: value(r.employees) === null ? null : Number(r.employees), industry: value(r.industry), country: value(r.country) }));
+      const history = $('Read history').all().map((i) => i.json).filter((r) => r.contactId).map((r) => ({ contactId: String(r.contactId), outcome: r.outcome, loggedAt: r.loggedAt }));
+      return [{ json: { now, leads, companies, history, failures: added.failures, settings: $('Settings').first().json.scoring } }];
+  - {name: Score leads, type: logic}
+  - name: Write scores
+    type: httpRequest
+    note: All leads in one request
+    params:
+      <<: *hubspot
+      url: https://api.hubapi.com/crm/v3/objects/contacts/batch/update
+      jsonBody: "={{ JSON.stringify({ inputs: $json.updates }) }}"
+
+  - {name: "Too many at once?", section: 4. Hand ready leads to sales, type: if, when: "$('Score leads').first().json.hold"}
+  - name: Ask revenue operations
+    type: slack
+    after: "Too many at once?:true"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: &ops {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}
+      message: "={{ $('Score leads').first().json.holdMessage }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Hand over, disapproveLabel: Hold back}}
+  - {name: "Release them?", type: if, when: "$json.data?.approved === true"}
+  - name: Ready leads
+    type: code
+    after: ["Too many at once?:false", "Release them?:true"]
+    code: |
+      return $('Score leads').first().json.handoffs.map((json) => ({ json }));
+  - name: Create call task
+    type: httpRequest
+    params:
+      <<: *hubspot
+      url: https://api.hubapi.com/crm/v3/objects/tasks
+      jsonBody: "={{ JSON.stringify({ properties: { hs_timestamp: $('Build input').first().json.now, hs_task_subject: $json.subject, hs_task_body: $json.body, hs_task_priority: 'HIGH', hs_task_status: 'NOT_STARTED', ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: [{ to: { id: $json.contactId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 204 }] }] }) }}"
+  - name: Tell sales
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.salesChannel }}"}, text: "={{ $('Ready leads').item.json.message }}"}
+  - name: Log handover
+    type: googleSheets
+    params: &log
+      operation: append
+      documentId: *sheet
+      sheetName: *history
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", contactId: "={{ $('Ready leads').item.json.contactId }}", email: "={{ $('Ready leads').item.json.email }}", outcome: handed over}, schema: []}
+  - name: Held leads
+    type: code
+    after: "Release them?:false"
+    code: |
+      return $('Score leads').first().json.handoffs.map((json) => ({ json }));
+  - name: Log refusal
+    type: googleSheets
+    note: So the same leads are not asked about every hour
+    params: {<<: *log, columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", contactId: "={{ $json.contactId }}", email: "={{ $json.email }}", outcome: refused}, schema: []}}
+
+  - {name: "Too little known?", section: 5. Leads and lookups that need a person, type: if, after: Write scores, when: "$('Score leads').first().json.research.length > 0"}
+  - name: Ask for research
+    type: slack
+    after: "Too little known?:true"
+    params: {select: channel, channelId: *ops, text: "={{ $('Score leads').first().json.researchMessage }}"}
+  - name: Leads to research
+    type: code
+    code: |
+      return $('Score leads').first().json.research.map((json) => ({ json }));
+  - name: Log research
+    type: googleSheets
+    params: {<<: *log, columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", contactId: "={{ $json.contactId }}", email: "={{ $json.email }}", outcome: research}, schema: []}}
+  - {name: "Lookups failed?", type: if, after: Write scores, when: "$('Score leads').first().json.problemMessage !== null"}
+  - name: Report failed lookups
+    type: slack
+    after: "Lookups failed?:true"
+    params: {select: channel, channelId: *ops, text: "={{ $('Score leads').first().json.problemMessage }}"}

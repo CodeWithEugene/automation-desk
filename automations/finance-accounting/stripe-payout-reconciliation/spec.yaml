@@ -1,0 +1,66 @@
+title: Stripe payout reconciliation to QuickBooks
+summary: Opens every Stripe payout into its payments, refunds, disputes and fees, proves that they add up, finds the payout on the bank statement, checks the sales ledger and books one journal per payout.
+effort: L
+tags: [stripe, quickbooks, reconciliation, payments, bookkeeping]
+problem: >
+  Stripe pays out one net amount. Behind it are many sales, minus fees, refunds and disputes. If the bank amount is booked as sales, revenue and fees are both too low, and nobody sees a payment that never reached the books.
+  Doing it by hand means downloading a report for each payout and adding it up in a spreadsheet.
+  Payouts can also fail days after they were marked as paid, when the journal is already booked.
+who: [Bookkeepers of online shops, Finance teams of subscription companies, Accountants with clients on Stripe]
+bottlenecks:
+  - {before: A report is downloaded and summed for each payout, after: "The entries of each payout are read from Stripe and must add up to the payout to the cent"}
+  - {before: Net deposits are booked as sales, after: "Sales, fees, refunds and disputes go to their own accounts through a clearing account"}
+  - {before: Missing sales are found at year end, after: Each payment is looked up in the sales ledger before the payout is booked}
+  - {before: A payout that fails after booking goes unnoticed, after: "Three weeks of payouts are checked again every morning, and a late failure names the journal to reverse"}
+trigger: {type: schedule, detail: "Every morning at 07:00. Stripe has an event for a finished reconciliation, but the n8n Stripe trigger does not offer it, and a daily check also finds payouts that never finish."}
+inputs:
+  - {name: payouts, type: "array of {id, amount, currency, status, arrivalDate, reconciliation, failureCode, traceId, record, lines}", source: Stripe payouts and balance transactions, required: true, notes: "Amounts in the smallest unit, such as cents. record is what earlier runs decided"}
+  - {name: bankLines, type: "array of {id, date, amount, currency, description}", source: Postgres table bank_lines, required: true, notes: Only lines no other payout has used}
+  - {name: ledger, type: "array of {chargeId, amount}", source: Postgres table sales_ledger, required: true, notes: What your shop or billing system recorded}
+  - {name: homeCurrency, type: text, source: Settings, required: true}
+  - {name: settings, type: "{bankWindowDays, waitDays, accounts}", source: Settings, required: true, notes: QuickBooks account IDs}
+outputs:
+  - {name: post, type: "array of {payoutId, bankLineId, journal}", destination: QuickBooks journal entries}
+  - {name: ask, type: "array of {payoutId, detail}", destination: Slack approval}
+  - {name: stop, type: "array of {payoutId, detail}", destination: Slack and Jira}
+  - {name: wait, type: array of payout IDs, destination: Checked again tomorrow}
+  - {name: known, type: array of payout IDs, destination: Already reported and unchanged}
+steps:
+  - {name: List payouts, kind: trigger, detail: Reads three weeks of payouts and what earlier runs decided about them., make: Stripe and PostgreSQL, zapier: Webhooks to Stripe and PostgreSQL}
+  - {name: Open each payout, kind: fetch, detail: "Reads every balance transaction of a payout, 100 per page.", make: HTTP to Stripe, zapier: Webhooks to Stripe}
+  - {name: Read ledger and bank, kind: fetch, detail: Loads the recorded sales for these payments and the unused bank lines., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Reconcile, kind: logic, detail: "Adds up by category, matches the bank line, compares each payment and builds the journal.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route payouts, kind: decision, detail: "Each payout is booked, asked about, handed over or left for tomorrow.", make: Router, zapier: Paths}
+  - {name: Book the journal, kind: action, detail: Looks for the document number in QuickBooks first and creates the journal only when it is missing., make: QuickBooks, zapier: QuickBooks Online}
+  - {name: Ask the accountant, kind: human, detail: Shows payouts whose payments differ from the sales ledger. Approved payouts are booked by the next run., make: Slack, zapier: Slack}
+  - {name: Hand over, kind: action, detail: "Failed, manual, unbalanced or missing payouts go to Slack and one Jira issue.", make: "Slack, Jira", zapier: "Slack, Jira"}
+  - {name: Remember, kind: store, detail: "Saves the state of each payout, its bank line and its journal.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "The net amounts of all entries must equal the payout exactly. One cent of difference stops it."
+  - "The bank line must have the same amount and currency, dated from 1 day before to 5 days after the arrival date. A line with the trace number wins, then one that names Stripe. Any other line needs a person."
+  - A payment that is missing from the sales ledger or has another amount there needs approval.
+  - "Only sales, refunds, disputes and fees are booked. Reserves, transfers and other categories go to a person."
+  - Manual and instant payouts go to a person because Stripe does not link payments to them.
+  - "A payout still being prepared after 3 days, or missing at the bank after 5 days, is reported. Before that it waits."
+failure_modes:
+  - {what: Stripe or QuickBooks is down, handling: Reads are tried three times. Then the run fails and the next one picks up the same payouts}
+  - {what: The run crashes after booking, handling: The next run finds the journal by its document number and only saves the result}
+  - {what: The payout fails after it was booked, handling: A person gets the journal number to reverse. The flow does not reverse it}
+  - {what: Two payouts have the same amount, handling: A bank line is used once. The trace number decides when the bank shows it}
+  - {what: Nobody answers the question, handling: "It counts as no, and the payout is not booked. Set its state to approved in payout_checks to book it later"}
+idempotency: "payout_checks holds one row per payout. The journal number is made from the payout ID, and QuickBooks is searched for it before anything is created. A question or finding is repeated only when its text changes."
+security: "Use a restricted Stripe key that can only read payouts and balance transactions. No card data or customer names are read. The flow can create journals in QuickBooks but never changes or deletes one."
+limits: "Works with automatic payouts in your home currency and up to 100 payouts in three weeks. It assumes your sales are already booked against the Stripe clearing account. Tax on Stripe fees is not split out. Settlement across currencies and Connect accounts needs a person."
+metrics: [Payouts booked without a person, Days from arrival to booking, Payments missing from the sales ledger, Balance left on the clearing account]
+setup:
+  - "Create the tables: payout_checks (payout_id text primary key, state text, detail text, bank_line_id text, journal_id text, updated_at timestamptz), payout_runs (id bigserial primary key, ran_at timestamptz, posted int, asked int, stopped int, waiting int), bank_lines (id text primary key, booked_on date, amount numeric, currency text, description text), sales_ledger (charge_id text primary key, amount_minor bigint)."
+  - "Fill bank_lines from your bank feed and sales_ledger from your shop or billing system before 07:00. charge_id is the Stripe ch_ or py_ ID."
+  - "In QuickBooks create a Stripe clearing account and accounts for fees, refunds and disputes. Put their IDs in Settings."
+  - "Connect Stripe, Postgres, QuickBooks, Slack and Jira. Set the company ID and channel in Settings."
+  - Turn off any other Stripe sync into QuickBooks. Otherwise every payout is booked twice.
+sources:
+  - {title: "Stripe: Payout reconciliation", url: "https://docs.stripe.com/payouts/reconciliation", note: "How to list the transactions of an automatic payout, and when the list is complete"}
+  - {title: "Stripe: Payout object", url: "https://docs.stripe.com/api/payouts/object", note: "Status, late failures, reconciliation status and trace ID"}
+  - {title: "Stripe: Reporting categories", url: "https://docs.stripe.com/reports/reporting-categories", note: "The categories used to split a payout"}
+  - {title: "QuickBooks community: Stripe payouts reconciliation", url: "https://quickbooks.intuit.com/learn-support/en-us/banking/stripe-payouts-reconciliation/01/836529", note: "How bookkeepers handle this today, and why booking the net deposit hides fees and refunds"}
+  - {title: "Apideck: Payment reconciliation", url: "https://www.apideck.com/blog/payment-reconciliation", note: "Clearing accounts and common causes of differences"}

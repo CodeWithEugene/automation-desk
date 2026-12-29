@@ -1,0 +1,218 @@
+nodes:
+  - name: Every weekday
+    section: 1. Collect deals and history
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 7 * * 1-5"}]}}
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      opsChannel: "#sales-ops"
+      api: https://api.pipedrive.com/api/v2
+      contactTypes: [call, meeting, email, lunch]
+      maxChecks: 100
+      rules:
+        webUrl: https://example.pipedrive.com
+        pageSize: 500
+        utcOffsetMinutes: 180
+        defaultLimitDays: 14
+        parkDays: 30
+        gapDays: [3, 4, 7, 7]
+        dateRepeatDays: 7
+        maxSnoozeDays: 30
+        keepDays: 30
+        maxPerRep: 5
+        minWon: 10
+        cycleFactor: 2
+        rates: {USD: 1, EUR: 1.1, KES: 0.0077}
+  - name: Read reps
+    type: googleSheets
+    params:
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Reps}
+  - name: Read reminders
+    type: googleSheets
+    after: Settings
+    always: true
+    params: {documentId: *sheet, sheetName: &log {__rl: true, mode: name, value: Reminders}}
+  - name: Read snoozes
+    type: googleSheets
+    after: Settings
+    always: true
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Snooze}}
+  - name: Get open deals
+    type: httpRequest
+    after: Settings
+    note: Updated longest ago first
+    params: &get
+      url: "={{ $('Settings').first().json.api }}/deals"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: status, value: open}
+          - {name: sort_by, value: update_time}
+          - {name: sort_direction, value: asc}
+          - {name: include_fields, value: "next_activity_date,last_incoming_mail_time,last_outgoing_mail_time"}
+          - {name: limit, value: "={{ $('Settings').first().json.rules.pageSize }}"}
+  - name: Get stages
+    type: httpRequest
+    after: Settings
+    note: Holds the rotting limit of each stage
+    params: {<<: *get, url: "={{ $('Settings').first().json.api }}/stages", queryParameters: {parameters: [{name: limit, value: "500"}]}}
+  - name: Get won deals
+    type: httpRequest
+    after: Settings
+    note: Shows how long a normal deal takes
+    params: {<<: *get, queryParameters: {parameters: [{name: status, value: won}, {name: sort_by, value: update_time}, {name: sort_direction, value: desc}, {name: limit, value: "200"}]}}
+  - name: Wait for all reads
+    type: merge
+    after: [Read reps, Read reminders, Read snoozes, Get open deals, Get stages, Get won deals]
+    params: {}
+
+  - name: Shortlist
+    section: 2. Check the last real contact
+    type: code
+    code: |
+      // Field edits do not count as contact. Activities are read only for deals that look quiet or late.
+      const { rules, maxChecks } = $('Settings').first().json;
+      const now = new Date().toISOString();
+      const iso = (v) => (!v ? null : /[zZ]|[+-][0-9]{2}:[0-9]{2}$/.test(v) ? v : `${v.replace(' ', 'T')}Z`);
+      const stages = $('Get stages').first().json.data.map((x) => ({ id: x.id, name: x.name, limitDays: x.is_deal_rot_enabled ? x.days_to_rotten : null }));
+      const today = Date.parse(now.slice(0, 10));
+      const deals = $('Get open deals').first().json.data.map((d) => {
+        const mails = [iso(d.last_incoming_mail_time), iso(d.last_outgoing_mail_time)].filter(Boolean).sort((a, b) => Date.parse(b) - Date.parse(a));
+        return { id: d.id, title: d.title, value: d.value ?? 0, currency: d.currency, ownerId: d.owner_id, stageId: d.stage_id, addedAt: iso(d.add_time), stageChangedAt: iso(d.stage_change_time), lastMailAt: mails[0] ?? null, closeDate: d.expected_close_date || null, nextActivityDate: d.next_activity_date || null };
+      }).filter((d) => {
+        const limit = stages.find((x) => x.id === d.stageId)?.limitDays || rules.defaultLimitDays;
+        const last = Math.max(...[d.addedAt, d.stageChangedAt, d.lastMailAt].filter(Boolean).map((x) => Date.parse(x)));
+        return Date.parse(now) - last > (limit - 1) * 86400000 || (d.closeDate !== null && Date.parse(d.closeDate) <= today);
+      }).slice(0, maxChecks);
+      return [{ json: { now, deals, stages } }];
+  - {name: "Any quiet or late deals?", type: if, when: "$json.deals.length > 0"}
+  - name: One item per deal
+    type: splitOut
+    after: "Any quiet or late deals?:true"
+    params: {fieldToSplitOut: deals, options: {}}
+  - name: Get finished activities
+    type: httpRequest
+    params:
+      <<: *get
+      url: "={{ $('Settings').first().json.api }}/activities"
+      queryParameters: {parameters: [{name: deal_id, value: "={{ $json.id }}"}, {name: done, value: "true"}, {name: sort_by, value: due_date}, {name: sort_direction, value: desc}, {name: limit, value: "20"}]}
+      options: {batching: {batch: {batchSize: 5, batchInterval: 1000}}}
+  - name: Build input
+    type: code
+    code: |
+      const { now, deals, stages } = $('Shortlist').first().json;
+      const { rules, contactTypes } = $('Settings').first().json;
+      const rows = (name, key) => $(name).all().map((i) => i.json).filter((r) => r[key]);
+      const lastContact = $input.all().map((i) => (i.json.data ?? []).filter((a) => contactTypes.includes(a.type) && a.marked_as_done_time).map((a) => a.marked_as_done_time).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null);
+      const open = $('Get open deals').first().json;
+      return [{ json: {
+        now, stages, deals: deals.map((d, i) => ({ ...d, lastContactAt: lastContact[i] })),
+        reps: rows('Read reps', 'ownerId').map((r) => ({ ownerId: Number(r.ownerId), name: r.name, slackId: r.slackId, managerSlackId: r.managerSlackId, awayUntil: r.awayUntil || null })),
+        nudges: rows('Read reminders', 'dealId').map((r) => ({ loggedAt: r.loggedAt, dealId: Number(r.dealId), kind: r.kind, step: Number(r.step), outcome: r.outcome })),
+        snoozes: rows('Read snoozes', 'dealId').filter((r) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(r.until)).map((r) => ({ dealId: Number(r.dealId), until: r.until })),
+        wonDays: $('Get won deals').first().json.data.filter((d) => d.won_time).map((d) => Math.floor((Date.parse(d.won_time) - Date.parse(d.add_time)) / 86400000)),
+        listCut: Boolean(open.additional_data?.next_cursor), settings: rules,
+      } }];
+
+  - {name: Decide reminders, section: 3. Decide and remind, type: logic}
+  - name: Messages
+    type: code
+    code: |
+      return $input.first().json.messages.map((json) => ({ json }));
+  - name: Send reminder
+    type: slack
+    note: One message per person
+    params: {select: user, user: {__rl: true, mode: id, value: "={{ $json.slackId }}"}, text: "={{ $json.text }}"}
+  - name: Tasks
+    type: code
+    after: Decide reminders
+    code: |
+      return $input.first().json.tasks.map((json) => ({ json }));
+  - name: Create task
+    type: httpRequest
+    note: A task is not customer contact, so it does not reset the count
+    params: &write
+      method: POST
+      url: "={{ $('Settings').first().json.api }}/activities"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ subject: $json.subject, type: 'task', owner_id: $json.ownerId, deal_id: $json.dealId, due_date: $json.dueDate, note: $json.note }) }}"
+  - name: Reminder rows
+    type: code
+    after: Decide reminders
+    code: |
+      return $input.first().json.log.map((json) => ({ json }));
+  - name: Log reminders
+    type: googleSheets
+    note: Runs after the messages, so a failed run is repeated
+    params: {operation: append, documentId: *sheet, sheetName: *log, columns: {mappingMode: autoMapInputData, value: {}}}
+  - {name: "Anything for operations?", type: if, after: Decide reminders, when: "$json.opsMessage !== null"}
+  - name: Tell operations
+    type: slack
+    after: "Anything for operations?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.opsChannel }}"}, text: "={{ $json.opsMessage }}"}
+
+  - {name: "A deal to close?", section: 4. Ask the manager to close or keep, type: if, after: Decide reminders, when: "$json.close !== null"}
+  - name: Log question
+    type: googleSheets
+    after: "A deal to close?:true"
+    note: So it is not asked again tomorrow
+    params: &row
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", dealId: "={{ $('Decide reminders').first().json.close.dealId }}", kind: quiet, step: 4, ownerId: "={{ $('Decide reminders').first().json.close.ownerId }}", outcome: asked}, schema: []}
+  - name: Ask manager
+    type: slack
+    params:
+      operation: sendAndWait
+      select: user
+      user: {__rl: true, mode: id, value: "={{ $('Decide reminders').first().json.close.managerSlackId }}"}
+      message: "={{ $('Decide reminders').first().json.close.question }}"
+      approvalOptions: {values: {approvalType: double, approveLabel: Close as lost, disapproveLabel: Keep open}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 5, resumeUnit: days}}}
+  - {name: "Close it?", type: if, when: "$json.data?.approved === true"}
+  - name: Log kept
+    type: googleSheets
+    after: "Close it?:false"
+    note: No answer within 5 days also counts as keep
+    params: {<<: *row, columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", dealId: "={{ $('Decide reminders').first().json.close.dealId }}", kind: quiet, step: 4, ownerId: "={{ $('Decide reminders').first().json.close.ownerId }}", outcome: kept}, schema: []}}
+  - name: Tell the rep it stays
+    type: slack
+    params: {select: user, user: {__rl: true, mode: id, value: "={{ $('Decide reminders').first().json.close.repSlackId }}"}, text: "=Deal {{ $('Decide reminders').first().json.close.dealId }} stays open. Reminders about it stop for {{ $('Settings').first().json.rules.keepDays }} days."}
+
+  - name: Read deal again
+    section: 5. Close it if nothing changed
+    type: httpRequest
+    after: "Close it?:true"
+    note: The answer may come days later
+    params:
+      url: "={{ $('Settings').first().json.api }}/deals/{{ $('Decide reminders').first().json.close.dealId }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+  - {name: "Still open and unmoved?", type: if, when: "$json.data.status === 'open' && ($json.data.stage_change_time || null) === $('Decide reminders').first().json.close.stageChangedAt"}
+  - name: Mark as lost
+    type: httpRequest
+    after: "Still open and unmoved?:true"
+    params:
+      <<: *write
+      method: PATCH
+      url: "={{ $('Settings').first().json.api }}/deals/{{ $('Decide reminders').first().json.close.dealId }}"
+      jsonBody: "={{ JSON.stringify({ status: 'lost', lost_reason: 'No customer contact after three reminders' }) }}"
+  - name: Log closed
+    type: googleSheets
+    params: {<<: *row, columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", dealId: "={{ $('Decide reminders').first().json.close.dealId }}", kind: quiet, step: 4, ownerId: "={{ $('Decide reminders').first().json.close.ownerId }}", outcome: lost}, schema: []}}
+  - name: Tell the rep
+    type: slack
+    params: {select: user, user: {__rl: true, mode: id, value: "={{ $('Decide reminders').first().json.close.repSlackId }}"}, text: "=Deal {{ $('Decide reminders').first().json.close.dealId }} was closed as lost by your manager after three reminders without customer contact. Reopen it in Pipedrive if that is wrong."}
+  - name: Say it moved
+    type: slack
+    after: "Still open and unmoved?:false"
+    params: {select: user, user: {__rl: true, mode: id, value: "={{ $('Decide reminders').first().json.close.managerSlackId }}"}, text: "=Deal {{ $('Decide reminders').first().json.close.dealId }} changed while you were deciding, so it was not closed."}

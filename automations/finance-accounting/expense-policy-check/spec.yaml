@@ -1,0 +1,78 @@
+title: Expense report check against policy, receipts and earlier claims
+summary: Checks every line of an expense report when it is submitted, returns simple mistakes to the employee, sends doubts to finance, and gives the manager one clear question.
+effort: L
+tags: [expenses, receipts, ocr, claude, policy]
+problem: >
+  Managers approve expense reports without opening the receipts, because opening them takes longer than the money seems worth. Finance finds
+  the problems weeks later. The hotel was over the limit. Two people claimed the same dinner. The taxi was split into three claims so that no receipt was
+  needed. Typing a rule into a form does not help much, because the difficult checks need other data: what the receipt really says, what a night in that city costs,
+  the exchange rate on the day, and what everybody else has claimed.
+who: [Finance teams, Managers who approve expenses, Companies that reimburse staff through payroll]
+bottlenecks:
+  - {before: A clerk opens each receipt and compares it with the claim, after: "Receipts are read, and the total counts only when the words that prove it are found in the receipt text"}
+  - {before: "An employee waits a week to hear that guest names are missing", after: "Simple mistakes go back at once, all in one email"}
+  - {before: One hotel limit for every city, after: "US hotel nights are compared with the GSA rate for that city and month"}
+  - {before: Nobody can see that a colleague claimed the same dinner, after: Every line is compared with the claims of all employees}
+trigger: {type: webhook, detail: "The expense form or tool posts a report with a revision number. Each revision is handled once."}
+inputs:
+  - {name: report, type: "{id, revision, employee, submittedOn}", source: Webhook, required: true}
+  - {name: lines, type: "array of {id, date, category, merchant, amount, currency, nights, guests, reason, hasReceipt, federalRate}", source: Webhook and GSA, required: true, notes: "Up to 16 lines. federalRate is the GSA nightly rate, or null outside the US"}
+  - {name: person, type: "{name, manager} or null", source: People tab, required: true, notes: The manager never comes from the form}
+  - {name: policy, type: "array of {category, limit, per, needsGuests, receiptAlways}", source: Policy tab, required: true, notes: "per is claim, day, night or person"}
+  - {name: history, type: "array of {reportId, employee, date, merchant, amount, currency}", source: Postgres, required: true, notes: Open and approved claims of everybody in the same period}
+  - {name: rates, type: "object of day to rates", source: Frankfurter (ECB rates), required: true}
+  - {name: receipts, type: "array of {lineId, text, read}", source: Google Vision and Claude, required: true, notes: "read is null when the receipt could not be read"}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: route, type: "finance, employee or manager", destination: Routing, notes: Who has to act first}
+  - {name: findings, type: "array of {lineId, level, text}", destination: Postgres and messages}
+  - {name: lines and total, type: array and number, destination: Postgres and To pay tab, notes: Amounts in the home currency}
+  - {name: fixCount, type: number, destination: Routing, notes: Corrections still open after finance has cleared a doubt}
+  - {name: "financeText, managerText and employeeText", type: text, destination: Slack and Gmail}
+steps:
+  - {name: Report submitted, kind: trigger, detail: "Checks the form fields and answers 400, 202 or duplicate.", make: Custom webhook, zapier: Catch Hook}
+  - {name: Collect rules and rates, kind: fetch, detail: "Reads people, policy, earlier claims, ECB rates and GSA lodging rates.", make: "Google Sheets, PostgreSQL, HTTP", zapier: "Google Sheets, PostgreSQL, Webhooks"}
+  - {name: Read receipt text, kind: fetch, detail: "Sends all receipt photos to Google Vision in one request.", make: Google Cloud Vision, zapier: Webhooks by Zapier}
+  - {name: Extract receipt facts, kind: ai, detail: "Finds date, total, currency and items that policy excludes, each with the words that show it.", make: Anthropic Claude, zapier: Anthropic Claude}
+  - {name: Check against policy, kind: logic, detail: "Runs all checks on all lines, so the employee hears everything at once.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Who acts first, kind: decision, detail: "Finance if there is a doubt, the employee if something must be corrected, otherwise the manager.", make: Router, zapier: Paths}
+  - {name: Ask finance, kind: human, detail: "Shows matches and unread receipts. If finance clears them, the report continues to the employee or the manager.", make: Slack, zapier: Slack}
+  - {name: Ask manager, kind: human, detail: "One question with the exceptions and the reasons given for them.", make: Slack, zapier: Slack}
+  - {name: Queue for reimbursement, kind: store, detail: Adds the approved total to the list that payroll pays from., make: Google Sheets, zapier: Google Sheets}
+  - {name: Save the outcome, kind: store, detail: "Keeps the status and every finding, and emails the employee.", make: PostgreSQL and Gmail, zapier: PostgreSQL and Gmail}
+ai: {role: "Finds the date, total, currency and excluded items in the text of each receipt.", guardrail: "A total counts only if the quoted words are in the receipt text and contain exactly that figure. Excluded items need a quote that is there too. Anything else goes to finance, and a person approves every payment."}
+decision_rules:
+  - "A receipt is needed from 75 in home currency, and always for categories marked so, such as lodging. This follows the US tax rule for travel expenses."
+  - "Claims without a receipt at the same place on the same day are added up. If they reach 75 together, each needs a receipt."
+  - "Lines older than 60 days at submission go to the manager as an exception. The IRS counts 60 days as a reasonable time to account for expenses."
+  - "A US hotel night is compared with the GSA rate for the city and month, then with the state's standard rate. Elsewhere the policy limit applies."
+  - "Limits are per claim, per night, per person at the table (guests plus the employee) or per day for all claims in the category."
+  - "Over the limit with a reason goes to the manager. Over the limit without one goes back to the employee."
+  - "The same merchant, date, amount and currency in another report, or twice in this one, goes to finance."
+  - "Claiming more than the receipt shows, another currency, or a date more than 1 day off goes back to the employee. Hotel dates are not compared."
+  - "Foreign amounts use the last ECB rate on or before the day of the expense, up to 7 days back."
+  - "Someone who is their own manager, or is not in the People tab, needs finance first."
+failure_modes:
+  - {what: Google Vision or Claude does not answer, handling: "The receipts count as unread and finance is asked to read them. Nothing is approved by default"}
+  - {what: A receipt was made or altered with software, handling: This flow cannot tell. It only compares the claim with what the picture says}
+  - {what: Two colleagues did have the same meal at the same price, handling: "Finance clears the match, and the report goes on. The employee gets neutral words, not an accusation"}
+  - {what: Nobody answers in Slack, handling: "After 5 days it counts as no, and the employee is told how to send it again"}
+  - {what: The GSA or ECB service is down, handling: "The run fails with the report in state checking. Set an error workflow in n8n. The employee sends the next revision, or you run it again after 14 days"}
+idempotency: "Report and revision are the key. A second copy is answered as duplicate. A corrected report has a new revision, and its own earlier revisions are not counted as duplicates."
+security: "Receipts are fetched only from your own receipt store, and that store must let Google read the image by link, so use links that expire. Receipt text goes to Google and Anthropic. Text on a receipt is treated as data, and it cannot approve anything. Slack shows names and spending, so keep both channels private."
+limits: "One photo per line and 16 lines per report, the most that Vision takes in one request. PDF receipts must be converted first. GSA rates cover the contiguous US only and exclude hotel tax. The categories, limits and the 75 and 60 day values are examples of a US policy. Slack approvals are not tied to one person: anyone in the channel can press the button."
+metrics: [Hours from submission to decision, Share of reports returned to the employee, Matches that finance confirmed, Receipts that could not be read]
+setup:
+  - "Create the tables: CREATE TABLE expense_reports (report_id text, revision int, employee text NOT NULL, status text NOT NULL, findings jsonb, received_at timestamptz NOT NULL, decided_at timestamptz, PRIMARY KEY (report_id, revision)); CREATE TABLE expense_lines (report_id text, revision int, line_id text, spent_on date NOT NULL, merchant text NOT NULL, category text, amount numeric NOT NULL, currency text NOT NULL, home_amount numeric, PRIMARY KEY (report_id, revision, line_id))."
+  - "Create a Google Sheet with three tabs. People: email, name, manager. Policy: category, limit, per, needsGuests, receiptAlways. To pay: reportId, employee, total, currency, approvedAt."
+  - "Get a free GSA key at open.gsa.gov (header x-api-key) and a Google Vision key (header x-goog-api-key). Restrict the Vision key to that API."
+  - "Send from your form: reportId, revision, employee and lines with date, category, merchant, amount, currency, city, state, nights, guests, reason and receiptUrl. Set a secret header on the webhook."
+  - "Set receiptStore to the start of your own receipt links, and connect Google Sheets, Postgres, Slack, Gmail and Anthropic."
+  - "Run last month's reports through it first, and adjust the limits until the findings match your own judgement."
+sources:
+  - {title: "IRS Publication 463: travel, gift and car expenses", url: "https://www.irs.gov/publications/p463", note: "Receipts for lodging and for other expenses of 75 dollars or more, and 60 days to account for them"}
+  - {title: "ICAEW: telltale signs of expenses fraud", url: "https://www.icaew.com/insights/viewpoints-on-the-news/2026/feb-2026/telltale-signs-of-expenses-fraud", note: "Double claims, thin evidence and made-up receipts, and why claims should be compared with each other"}
+  - {title: "GSA per diem API", url: "https://open.gsa.gov/api/perdiem/", note: "Lodging rates by city, month and fiscal year"}
+  - {title: "Google Cloud Vision: images.annotate", url: "https://docs.cloud.google.com/vision/docs/reference/rest/v1/images/annotate", note: "Reads the receipt photos"}
+  - {title: "Google Cloud Vision quotas", url: "https://docs.cloud.google.com/vision/quotas", note: 16 images per request}
+  - {title: "n8n template: receipt scanning and analysis", url: "https://n8n.io/workflows/7990", note: "A popular simple version. It stores what the receipt says but does not compare it with a claim or a policy"}

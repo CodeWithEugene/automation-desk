@@ -1,0 +1,61 @@
+title: Disk-full forecast with one ticket per volume
+summary: Works out every hour how long each volume has before it runs out of space or inodes, pages only for the urgent ones, keeps one Jira ticket per volume and says when monitoring itself is blind.
+effort: M
+tags: [prometheus, capacity, disk, pagerduty, jira]
+problem: >
+  A fixed "disk over 90%" alert is late for a volume that fills in two hours and noisy for one that has sat at 91% for a year.
+  Trend alerts help, but a single window is fooled by a clean-up or a short burst, the same volume alerts again and again,
+  and nobody notices when a host stops reporting at all.
+who: [On-call engineers, Platform and infrastructure teams, Database administrators]
+bottlenecks:
+  - {before: A percentage threshold fires when it is too late or never stops firing, after: "Each volume gets hours-until-full from its own trend, checked against a second window"}
+  - {before: A clean-up makes the trend look like it is falling, after: "Only the data since the last jump in free space is used"}
+  - {before: The same full disk opens new alerts all week, after: "One ticket per volume, commented when it gets worse, calmer or recovers"}
+  - {before: A host that stops exporting looks healthy, after: "Registered volumes without metrics are listed, and an unreadable Prometheus is reported"}
+trigger: {type: schedule, detail: "Every hour."}
+inputs:
+  - {name: volumes, type: "array of {instance, mountpoint, sizeBytes, free, inodesTotal, inodesFree}", source: Prometheus with node_exporter, required: true, notes: "free and inodesFree are [unix time, value] points over 24 hours"}
+  - {name: registered, type: "array of {key, owner, pageable, muteUntil}", source: Volumes tab, required: false, notes: "Who owns a volume, whether it may page, and a date until which new tickets are held"}
+  - {name: findings, type: "array of {key, level, issueKey}", source: Findings tab, required: false, notes: "The last row per volume, unless it is ok"}
+  - {name: metricsError, type: "text or null", source: Prometheus, required: true, notes: Set when any of the four queries failed}
+  - {name: now, type: text, source: Clock, required: true, notes: ISO time}
+outputs:
+  - {name: pages and resolves, type: array, destination: PagerDuty}
+  - {name: "tickets, updates and recoveries", type: array, destination: "Jira and the Findings tab"}
+  - {name: missing, type: array, destination: Slack, notes: Registered volumes with no metrics}
+  - {name: message, type: text, destination: Slack, notes: Empty when nothing changed}
+steps:
+  - {name: Hourly schedule, kind: trigger, detail: Sets a 24 hour window with one sample an hour., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Read what is known, kind: store, detail: Reads volume owners and the findings already open., make: Google Sheets, zapier: Google Sheets}
+  - {name: Query Prometheus, kind: fetch, detail: "Free bytes, size, free inodes and inode totals.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Forecast each volume, kind: logic, detail: "Fits a line to the last 6 hours and to the data since the last clean-up, then grades the volume.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Page and clear, kind: action, detail: Opens a PagerDuty incident for a new urgent volume and resolves it when the urgency passes., make: HTTP, zapier: PagerDuty}
+  - {name: Track in Jira, kind: action, detail: "Opens one ticket per volume and comments on changes. A person closes it.", make: "Jira, Google Sheets", zapier: "Jira, Google Sheets"}
+  - {name: Summarise, kind: action, detail: One Slack message when something changed., make: Slack, zapier: Slack}
+decision_rules:
+  - "A rise in free space of more than 5% of the volume is a clean-up or resize. Only data after the last one is used."
+  - "Hours left come from a least-squares line: over the last 6 hours (at least 3 samples) and over all data kept (at least 4)."
+  - "Page: under 3% free, or 4 hours or less on the 6 hour trend, or 24 hours or less confirmed by 48 hours or less on the longer trend while at most 40% is free."
+  - "Ticket: under 10% free, or 14 days or less on the longer trend, or 24 hours or less on an unconfirmed recent burst."
+  - "Inodes are graded the same way. The worse of space and inodes counts."
+  - "A page clears only at 5% free or more with over 48 hours left on the recent trend. A ticket clears only at 12% or more with over 21 days left."
+  - "A volume marked not pageable gets an urgent ticket instead of a page. A muted volume gets no new ticket, but can still page."
+failure_modes:
+  - {what: Prometheus is down or a query fails, handling: "Nothing is forecast or cleared. Slack is told that monitoring is blind, once per run"}
+  - {what: A host stops exporting, handling: "Registered volumes with no series are listed, at 08:00 UTC or with other changes. Keep a separate target-down alert"}
+  - {what: "Jira fails after the page was sent", handling: "No row is written, so the next run tries again. PagerDuty merges the repeat by its dedup key"}
+  - {what: A volume has fewer than 4 samples, handling: "No trend is used and an open finding is not cleared. The percent-free rules still apply"}
+  - {what: Growth comes in daily steps, handling: "A straight line misreads it. Widen the window in the queries or mute the volume and watch it by hand"}
+idempotency: The last Findings row per volume is its state. A run with the same data sends no new page, ticket or comment. A failure between Jira and the sheet can open a second ticket on the next run.
+security: Needs a read token for Prometheus and a Jira account that can create issues. The PagerDuty routing key lives in a credential. No file contents are read.
+limits: "A linear trend over one day. It does not learn weekly patterns, does not see read-only remounts, and never deletes or grows anything."
+metrics: [Disks that filled without warning, Pages that needed no action, Hours of notice before a volume filled]
+setup:
+  - "Create a Google Sheet with tabs Volumes (instance, mountpoint, owner, pageable, muteUntil) and Findings (key, level, issueKey, hoursLeft, loggedAt)."
+  - "Set the Prometheus address, sheet ID, Slack channel and Jira project in Settings. Add the Prometheus token as a header credential."
+  - "Store the PagerDuty Events API v2 key in a Custom Auth credential as {\"body\": {\"routing_key\": \"...\"}}. The programs read PAGERDUTY_ROUTING_KEY and PROMETHEUS_TOKEN."
+  - "Run it for a few days against your own volumes and mute the ones with known sawtooth patterns."
+sources:
+  - {title: "node_exporter mixin alert rules", url: "https://raw.githubusercontent.com/prometheus/node_exporter/master/docs/node-mixin/alerts/alerts.libsonnet", note: "How this is usually done: percent free combined with predict_linear, for bytes and inodes"}
+  - {title: "Prometheus HTTP API", url: "https://prometheus.io/docs/prometheus/latest/querying/api/", note: Range query parameters and the matrix response}
+  - {title: "PagerDuty: send an alert event", url: "https://docs.pagerduty.com/developer/send-alert-event", note: Events API v2 endpoint and dedup keys}
