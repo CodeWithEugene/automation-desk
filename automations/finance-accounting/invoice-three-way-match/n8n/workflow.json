@@ -1,0 +1,1765 @@
+{
+  "name": "Three-way match of supplier invoices",
+  "nodes": [
+    {
+      "id": "5aca54ca-33f4-58fe-b1b5-6b362043d19d",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Three-way match of supplier invoices\nCompares every draft supplier invoice in ERPNext with its purchase order and goods receipt each hour, posts the ones that agree, and sends each mismatch to the person who can fix it.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the table: CREATE TABLE ap_match_log (id bigserial PRIMARY KEY, invoice text NOT NULL, status text NOT NULL, stage int NOT NULL, reasons text NOT NULL, decided_at timestamptz NOT NULL).\n2. In ERPNext, create an API user with the access described under Security. Store the header Authorization: token KEY:SECRET as a Header Auth credential.\n3. Create draft purchase invoices from the order or receipt, so that each line keeps its Purchase Order link.\n4. Put your ERPNext address, Slack channel, tolerances and addresses in Settings. For Python and Rust, MATCH_RULES holds the same rules as JSON.\n5. Start with the approval amount at 0, so that a person confirms every match. Raise it once you trust the results.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 541
+      }
+    },
+    {
+      "id": "5056502c-76e0-552a-a0bd-d521bf5b06a1",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find invoices to match",
+        "width": 1420,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "8c46d1ea-c6e4-510a-adde-5973248ca4da",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect the other two documents",
+        "width": 940,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "d2116749-1a42-5e34-85b2-aa403dfd5572",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 940,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "0e6a8532-8419-5f1a-acdf-7cf9e848d5ce",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3470,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Post, dispute or chase",
+        "width": 700,
+        "height": 890,
+        "color": 5
+      }
+    },
+    {
+      "id": "6e0cffcd-cc26-5899-bda2-622c89189742",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Approve large invoices",
+        "width": 1660,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "bb9785b7-e6ca-551b-8ccd-a8bff6a14700",
+      "name": "Every working hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7-18 * * 1-5"
+            }
+          ]
+        }
+      },
+      "notes": "Repeats, so an invoice is matched soon after its goods are booked in",
+      "notesInFlow": true
+    },
+    {
+      "id": "1af5570c-b7d3-5618-aeab-01be97df7287",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"erpUrl\": \"https://erp.example.com\",\n  \"slackChannel\": \"#accounts-payable\",\n  \"rules\": {\n    \"companyCurrency\": \"KES\",\n    \"priceTolerancePct\": 2,\n    \"qtyTolerancePct\": 1,\n    \"toleranceAmount\": 500,\n    \"maxToleratedAmount\": 1000,\n    \"approvalAmount\": 500000,\n    \"chaseAfterDays\": 3,\n    \"escalateAfterDays\": 7,\n    \"serviceItemGroups\": [\n      \"Services\"\n    ],\n    \"receivingEmail\": \"stores@example.com\",\n    \"financeEmail\": \"ap@example.com\"\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "2d26ab17-65ff-51cd-ab9c-e1b7d6da9309",
+      "name": "List draft invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.erpUrl }}/api/resource/Purchase%20Invoice",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "[\"name\"]"
+            },
+            {
+              "name": "filters",
+              "value": "[[\"docstatus\",\"=\",0],[\"is_return\",\"=\",0]]"
+            },
+            {
+              "name": "order_by",
+              "value": "bill_date asc"
+            },
+            {
+              "name": "limit_page_length",
+              "value": "50"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "a2ad44a1-a001-5fa6-ac78-2a4c532aa4b8",
+      "name": "Any drafts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d761174b-2915-5603-b900-712381a4df4d",
+              "leftValue": "={{ $json.data.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "408528c1-61c2-5d4d-9219-1b71d293c937",
+      "name": "One item per draft",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "f902b74e-ed58-5d4e-8c5a-ccdddd8d79fb",
+      "name": "Read invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.name) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "The list has no lines, so each invoice is read in full",
+      "notesInFlow": true
+    },
+    {
+      "id": "b6fb2131-7100-5502-9db0-fad029b21029",
+      "name": "Plan lookups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst docs = $input.all().map((i) => i.json.data);\nconst unique = (list) => { const u = [...new Set(list.filter(Boolean))]; return u.length ? u : ['']; };\nreturn [{ json: {\n  now, orders: unique(docs.flatMap((d) => d.items.map((l) => l.purchase_order))), suppliers: unique(docs.map((d) => d.supplier)), invoices: docs.map((d) => d.name),\n  since: new Date(Date.parse(now) - 365 * 86400000).toISOString().slice(0, 10),\n} }];"
+      }
+    },
+    {
+      "id": "4b65fb45-9b5b-5127-b2f7-7b2d802c3748",
+      "name": "Read orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Order",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "[\"name\",\"supplier\",\"currency\",\"status\",\"owner\",\"net_total\",\"total_taxes_and_charges\",\"`tabPurchase Order Item`.`name` as po_line\",\"`tabPurchase Order Item`.`item_group` as item_group\",\"`tabPurchase Order Item`.`stock_qty` as stock_qty\",\"`tabPurchase Order Item`.`net_rate` as net_rate\",\"`tabPurchase Order Item`.`conversion_factor` as conversion_factor\"]"
+            },
+            {
+              "name": "filters",
+              "value": "={{ JSON.stringify([['name', 'in', $json.orders]]) }}"
+            },
+            {
+              "name": "limit_page_length",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "What was agreed. One row per order line",
+      "notesInFlow": true
+    },
+    {
+      "id": "b4489f97-b4f9-51ce-9a44-575bf1ff65a0",
+      "name": "Read receipts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Receipt",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "[\"name\",\"`tabPurchase Receipt Item`.`purchase_order_item` as po_line\",\"`tabPurchase Receipt Item`.`stock_qty` as stock_qty\",\"`tabPurchase Receipt Item`.`rejected_qty` as rejected_qty\",\"`tabPurchase Receipt Item`.`conversion_factor` as conversion_factor\"]"
+            },
+            {
+              "name": "filters",
+              "value": "={{ JSON.stringify([['docstatus', '=', 1], ['Purchase Receipt Item', 'purchase_order', 'in', $json.orders]]) }}"
+            },
+            {
+              "name": "limit_page_length",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "What arrived. Returns are negative rows",
+      "notesInFlow": true
+    },
+    {
+      "id": "09d03fca-c3f3-5bd5-bca5-8ab95db0f042",
+      "name": "Read billed lines",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "[\"name\",\"`tabPurchase Invoice Item`.`po_detail` as po_line\",\"`tabPurchase Invoice Item`.`stock_qty` as stock_qty\"]"
+            },
+            {
+              "name": "filters",
+              "value": "={{ JSON.stringify([['docstatus', '=', 1], ['Purchase Invoice Item', 'purchase_order', 'in', $json.orders]]) }}"
+            },
+            {
+              "name": "limit_page_length",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "What was already invoiced on the same orders",
+      "notesInFlow": true
+    },
+    {
+      "id": "d032745f-2542-5c79-b44a-4ae650276b7e",
+      "name": "Read posted numbers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        600
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "[\"name\",\"supplier\",\"bill_no\"]"
+            },
+            {
+              "name": "filters",
+              "value": "={{ JSON.stringify([['docstatus', '=', 1], ['is_return', '=', 0], ['supplier', 'in', $json.suppliers], ['posting_date', '>=', $json.since]]) }}"
+            },
+            {
+              "name": "limit_page_length",
+              "value": "1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "A year of invoice numbers, to catch duplicates typed differently",
+      "notesInFlow": true
+    },
+    {
+      "id": "5b434def-92fb-535c-8f02-b88fb2e8665b",
+      "name": "Read earlier decisions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1740,
+        800
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT ON (invoice) invoice, status, stage, reasons FROM ap_match_log WHERE invoice IN (SELECT json_array_elements_text($1::json)) ORDER BY invoice, decided_at DESC",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.invoices)] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "So nobody is told the same thing every hour",
+      "notesInFlow": true
+    },
+    {
+      "id": "b797990b-daff-5b54-a419-b0bd791008a7",
+      "name": "Wait for all records",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "da8beca0-d08e-5d3a-8a31-5e6ec0dc1269",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const rows = (name) => {\n  const data = $(name).first().json.data;\n  if (data.length >= 1000) throw new Error(`${name} returned 1000 rows or more. Narrow the query before trusting a match`);\n  return data;\n};\nconst unit = (rate, factor) => Math.round((rate / (factor || 1) + Number.EPSILON) * 1e6) / 1e6; // price per stock unit\nreturn [{ json: {\n  now: $('Plan lookups').first().json.now,\n  settings: $('Settings').first().json.rules,\n  invoices: $('Read invoice').all().map((i) => i.json.data).map((d) => ({\n    name: d.name, supplier: d.supplier, supplierName: d.supplier_name, billNo: d.bill_no ?? '', billDate: d.bill_date || d.posting_date,\n    currency: d.currency, conversionRate: d.conversion_rate, charges: d.total_taxes_and_charges ?? 0, total: d.grand_total,\n    lines: d.items.map((l) => ({ item: l.item_code || l.item_name, qty: l.stock_qty, price: unit(l.net_rate, l.conversion_factor), order: l.purchase_order ?? null, poLine: l.po_detail ?? null })),\n  })),\n  orderLines: rows('Read orders').map((o) => ({ line: o.po_line, order: o.name, supplier: o.supplier, currency: o.currency, status: o.status, buyer: o.owner, orderNet: o.net_total, orderCharges: o.total_taxes_and_charges ?? 0, itemGroup: o.item_group ?? '', qty: o.stock_qty, price: unit(o.net_rate, o.conversion_factor) })),\n  receipts: rows('Read receipts').map((r) => ({ poLine: r.po_line, accepted: r.stock_qty, rejected: r.rejected_qty * (r.conversion_factor || 1) })),\n  billed: rows('Read billed lines').map((b) => ({ poLine: b.po_line, qty: b.stock_qty })),\n  posted: rows('Read posted numbers').map((p) => ({ name: p.name, supplier: p.supplier, billNo: p.bill_no ?? '' })),\n  earlier: $('Read earlier decisions').all().map((i) => i.json).filter((e) => e.invoice).map((e) => ({ invoice: e.invoice, status: e.status, stage: Number(e.stage), reasons: e.reasons })),\n} }];"
+      }
+    },
+    {
+      "id": "ed1620dd-2d3a-54f4-85be-473bc2b7a28e",
+      "name": "Match three documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 2) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst sum = (list, f) => list.reduce((s, x) => s + f(x), 0);\nconst daysBetween = (from, to) => Math.floor((Date.parse(to.slice(0, 10)) - Date.parse(from.slice(0, 10))) / 86400000);\n// \"KT/097\", \"kt 097\" and \"KT-097\" are the same supplier document.\nconst plainNumber = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');\nconst CLOSED = ['Draft', 'On Hold', 'Closed', 'Cancelled'];\n\nfunction orderProblem(line, order, invoice) {\n  if (!line.poLine) return 'no purchase order on this line';\n  if (!order) return `order line not found on ${line.order}`;\n  if (order.supplier !== invoice.supplier) return `${order.order} belongs to ${order.supplier}`;\n  if (CLOSED.includes(order.status)) return `${order.order} is ${order.status.toLowerCase()}`;\n  if (order.currency !== invoice.currency) return `invoiced in ${invoice.currency}, ordered in ${order.currency}`;\n  return null;\n}\n\nmodule.exports = function run({ now, settings: s, invoices, orderLines, receipts, billed, posted, earlier }) {\n  const claimed = {}; // quantity taken by invoices matched earlier in this run\n  const seen = posted.map((p) => ({ name: p.name, key: `${p.supplier}|${plainNumber(p.billNo)}` }));\n  const queue = [...invoices].sort((a, b) => (a.billDate + a.name < b.billDate + b.name ? -1 : 1));\n\n  const results = queue.map((inv) => {\n    const found = { block: [], dispute: [], wait: [] };\n    const taken = [];\n    let [tolerated, expectedCharges, buyer] = [0, 0, null];\n\n    if (!plainNumber(inv.billNo)) found.block.push('supplier invoice number is missing');\n    else {\n      const key = `${inv.supplier}|${plainNumber(inv.billNo)}`;\n      const twin = seen.find((x) => x.key === key);\n      if (twin) found.block.push(`same supplier and invoice number as ${twin.name}`);\n      seen.push({ name: inv.name, key });\n    }\n    if (!inv.lines.length) found.block.push('the invoice has no lines');\n\n    for (const line of inv.lines) {\n      const order = orderLines.find((o) => o.line === line.poLine);\n      if (order && !buyer && order.buyer.includes('@')) buyer = order.buyer;\n      const problem = orderProblem(line, order, inv);\n      if (problem) { found.block.push(`${line.item}: ${problem}`); continue; }\n      const used = (t) => t.line === line.poLine;\n      const base = (amount) => round(amount * inv.conversionRate);\n      if (order.orderNet > 0) expectedCharges += (line.qty * line.price * order.orderCharges) / order.orderNet;\n\n      const over = line.price - order.price;\n      const overPct = order.price > 0 ? round((over / order.price) * 100) : over > 0 ? 100 : 0;\n      const overValue = base(over * line.qty);\n      if (overPct > s.priceTolerancePct || overValue > s.toleranceAmount) found.dispute.push(`${line.item}: price ${round(line.price)} against ${round(order.price)} ordered, ${overPct}% or ${overValue} ${s.companyCurrency} too much`);\n      else if (overValue > 0) tolerated += overValue;\n\n      // Accepted goods only. The order's own received_qty also counts rejected goods.\n      const mine = receipts.filter((r) => r.poLine === line.poLine);\n      const [accepted, rejected] = [sum(mine, (r) => r.accepted), sum(mine, (r) => r.rejected)];\n      const gone = sum(billed.filter((b) => b.poLine === line.poLine), (b) => b.qty) + (claimed[line.poLine] ?? 0) + sum(taken.filter(used), (t) => t.qty);\n      const service = s.serviceItemGroups.includes(order.itemGroup);\n      const left = Math.max(0, order.qty - gone);\n      const ready = service ? left : Math.max(0, accepted - gone);\n      const short = round(line.qty - ready, 3);\n      if (short > 0) {\n        const shortValue = base(short * line.price);\n        if ((short / line.qty) * 100 <= s.qtyTolerancePct && shortValue <= s.toleranceAmount) tolerated += shortValue;\n        else if (line.qty > left) found.dispute.push(`${line.item}: ${line.qty} invoiced, only ${round(left, 3)} ordered and not yet billed`);\n        else if (rejected > 0 && accepted + rejected - gone >= line.qty) found.dispute.push(`${line.item}: ${short} of ${line.qty} were rejected at receipt`);\n        else found.wait.push(`${line.item}: ${short} of ${line.qty} not booked in yet`);\n      }\n      taken.push({ line: line.poLine, qty: line.qty });\n    }\n\n    if (!found.block.length) {\n      const extra = round((inv.charges - expectedCharges) * inv.conversionRate);\n      if (extra > s.toleranceAmount) found.dispute.push(`tax and charges are ${extra} ${s.companyCurrency} above the order's share`);\n      else if (extra > 0) tolerated += extra;\n      tolerated = round(tolerated);\n      if (tolerated > s.maxToleratedAmount) found.dispute.push(`small differences add up to ${tolerated} ${s.companyCurrency}, limit ${s.maxToleratedAmount}`);\n    }\n\n    const status = found.block.length ? 'block' : found.dispute.length ? 'dispute' : found.wait.length ? 'wait' : 'match';\n    if (status === 'match') for (const t of taken) claimed[t.line] = (claimed[t.line] ?? 0) + t.qty;\n    const reasons = [...found.block, ...found.dispute, ...found.wait];\n    const days = daysBetween(inv.billDate, now);\n    const stage = status !== 'wait' ? 0 : days >= s.escalateAfterDays ? 2 : days >= s.chaseAfterDays ? 1 : 0;\n\n    const last = earlier.find((e) => e.invoice === inv.name);\n    let route = { block: 'block', dispute: 'dispute', wait: stage ? 'chase' : 'quiet', match: 'post' }[status];\n    if (status === 'match') {\n      if (last?.status === 'declined') route = 'unchanged';\n      else if (inv.total * inv.conversionRate >= s.approvalAmount) route = 'approve';\n    } else if (last?.status === status && (status === 'wait' ? last.stage >= stage : last.reasons === reasons.join('; '))) route = 'unchanged';\n\n    const head = `${inv.supplierName} invoice ${inv.billNo || 'without a number'} (${inv.name}), ${round(inv.total)} ${inv.currency}`;\n    const owner = buyer ?? s.financeEmail;\n    const ask = {\n      chase: stage === 2 ? `It has waited ${days} days. Please confirm the delivery or cancel the rest of the order.` : 'If the goods arrived, please book the receipt. The invoice is matched again every hour.',\n      dispute: 'The invoice is on hold. Please agree a credit note with the supplier, or correct the order or receipt.',\n      block: 'The invoice is on hold and cannot be matched. Please check it before anything is posted.',\n    }[route];\n    return {\n      invoice: inv.name, status, stage, route, reasons, tolerated: status === 'match' ? tolerated : 0, days,\n      to: route === 'chase' && stage === 1 ? s.receivingEmail : owner,\n      subject: route === 'chase' ? `Goods not booked in: ${inv.billNo}, ${inv.supplierName}` : `Invoice on hold: ${inv.billNo}, ${inv.supplierName}`,\n      head, text: ask ? [`${head}.`, ...reasons.map((r) => `- ${r}`), ask].join('\\n') : head,\n    };\n  });\n\n  const count = (route) => results.filter((r) => r.route === route).length;\n  const approvals = results.filter((r) => r.route === 'approve');\n  return {\n    results, approvals,\n    changes: results.filter((r) => !['approve', 'unchanged'].includes(r.route)),\n    approvalText: approvals.length ? [`${approvals.length} matched invoice(s) at or above ${s.approvalAmount} ${s.companyCurrency}. Order, receipt and price agree. Post them?`, ...approvals.map((r) => `- ${r.head}`)].join('\\n') : '',\n    summary: `Invoice matching: ${count('post')} posted, ${count('approve')} sent for approval, ${count('dispute')} disputed, ${count('block')} blocked, ${count('chase')} chased, ${count('quiet')} waiting for goods, ${count('unchanged')} unchanged.`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "6b753f97-ef8f-5a46-b4ad-5a9378c0f61e",
+      "name": "Anything new?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c11dcc2d-ae0e-5228-9b22-39d084f7fa6f",
+              "leftValue": "={{ $json.changes.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d0eb288c-6a64-5751-b64d-173324fb7309",
+      "name": "One item per change",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "changes",
+        "options": {}
+      }
+    },
+    {
+      "id": "27bc625d-791d-5c9c-9558-7a168456907c",
+      "name": "Route by outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 5,
+        "output": "={{ ['post', 'dispute', 'block', 'chase', 'quiet'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "17ee559f-dd55-5b84-9a0d-5ea90df2ef28",
+      "name": "Post run summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3000,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.summary }}"
+      }
+    },
+    {
+      "id": "4b50af6f-76fe-598d-b71d-f739738c7ad4",
+      "name": "Post invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ docstatus: 1 }) }}"
+      },
+      "notes": "Books the payable. Payment is a separate step in ERPNext",
+      "notesInFlow": true
+    },
+    {
+      "id": "bb043c90-bae0-5ac9-a144-69ca69df416c",
+      "name": "Hold disputed invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3540,
+        200
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ on_hold: 1, hold_comment: $json.reasons.join('; ') }) }}"
+      }
+    },
+    {
+      "id": "7c4299e9-2a5d-56f3-9f0d-a50e170a6347",
+      "name": "Email buyer",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3780,
+        200
+      ],
+      "parameters": {
+        "sendTo": "={{ $('One item per change').item.json.to }}",
+        "subject": "={{ $('One item per change').item.json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('One item per change').item.json.text }}"
+      },
+      "notes": "The person who raised the order",
+      "notesInFlow": true
+    },
+    {
+      "id": "33211ba2-d354-58a0-a087-534d9515bedb",
+      "name": "Hold blocked invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3540,
+        400
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ on_hold: 1, hold_comment: $json.reasons.join('; ') }) }}"
+      }
+    },
+    {
+      "id": "6278ee46-3e39-534f-b340-6d47afec620a",
+      "name": "Alert accounts payable",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: {{ $('One item per change').item.json.text }}"
+      }
+    },
+    {
+      "id": "330ffbf3-bf46-5020-b6dd-8104e9a0a871",
+      "name": "Chase the receipt",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3540,
+        600
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      },
+      "notes": "Stores first, then the buyer",
+      "notesInFlow": true
+    },
+    {
+      "id": "7c42d975-749b-51ce-aac1-04e79995d0b2",
+      "name": "Save decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ap_match_log (invoice, status, stage, reasons, decided_at) VALUES ($1, $2, $3::int, $4, $5::timestamptz) RETURNING invoice",
+        "options": {
+          "queryReplacement": "={{ [$('One item per change').item.json.invoice, $('One item per change').item.json.status, $('One item per change').item.json.stage, $('One item per change').item.json.reasons.join('; '), $('Build input').first().json.now] }}"
+        }
+      },
+      "notes": "Runs after the action, so a failed action is tried again",
+      "notesInFlow": true
+    },
+    {
+      "id": "17f7f315-7c8b-5430-a4c1-b3b6bef271b5",
+      "name": "Any large matches?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5943f5fd-81c2-575b-bb85-b825d8ca168a",
+              "leftValue": "={{ $json.approvals.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "925b7650-5e26-5f99-8d35-94949c9f169e",
+      "name": "Ask finance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.approvalText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 45,
+              "resumeUnit": "minutes"
+            }
+          }
+        }
+      },
+      "notes": "One message for all large matches",
+      "notesInFlow": true
+    },
+    {
+      "id": "f06f32ac-86c5-504d-9180-85ffb422ab7e",
+      "name": "Decision made?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8d5d0495-e581-5eae-9c54-cee9706ca8c9",
+              "leftValue": "={{ typeof $json.data?.approved === 'boolean' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c684b807-e2e2-55f9-996a-4ffe5eb4e234",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4ccafa03-def6-5281-a80f-7fbec81254eb",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2fe5c822-675c-50f6-93d4-1bbfbf533179",
+      "name": "Approved invoices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Match three documents').first().json.approvals.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "fab2b70b-36e5-5189-854f-189f987a7566",
+      "name": "Post approved invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ docstatus: 1 }) }}"
+      }
+    },
+    {
+      "id": "efc5ae69-802d-59fe-bf34-8f3fac3e5463",
+      "name": "Save approval",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ap_match_log (invoice, status, stage, reasons, decided_at) VALUES ($1, 'match', 0, 'approved by finance', $2::timestamptz) RETURNING invoice",
+        "options": {
+          "queryReplacement": "={{ [$('Approved invoices').item.json.invoice, $('Build input').first().json.now] }}"
+        }
+      }
+    },
+    {
+      "id": "28f2f68f-3f8b-5ece-93b9-4b1e3a3a8420",
+      "name": "Save refusal",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5280,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ap_match_log (invoice, status, stage, reasons, decided_at) SELECT value, 'declined', 0, 'declined by finance', $2::timestamptz FROM json_array_elements_text($1::json) RETURNING invoice",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Match three documents').first().json.approvals.map((a) => a.invoice)), $('Build input').first().json.now] }}"
+        }
+      },
+      "notes": "Remembered, so the question is not asked again",
+      "notesInFlow": true
+    },
+    {
+      "id": "ceaf2294-c3bc-5556-83f1-2226253d03d3",
+      "name": "Confirm refusal",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=Not posted. These stay as drafts for accounts payable:\n{{ $('Match three documents').first().json.approvals.map((a) => '- ' + a.head).join('\\n') }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every working hour": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "List draft invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List draft invoices": {
+      "main": [
+        [
+          {
+            "node": "Any drafts?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any drafts?": {
+      "main": [
+        [
+          {
+            "node": "One item per draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per draft": {
+      "main": [
+        [
+          {
+            "node": "Read invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read invoice": {
+      "main": [
+        [
+          {
+            "node": "Plan lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan lookups": {
+      "main": [
+        [
+          {
+            "node": "Read orders",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read receipts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read billed lines",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read posted numbers",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read earlier decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read orders": {
+      "main": [
+        [
+          {
+            "node": "Wait for all records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read receipts": {
+      "main": [
+        [
+          {
+            "node": "Wait for all records",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read billed lines": {
+      "main": [
+        [
+          {
+            "node": "Wait for all records",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read posted numbers": {
+      "main": [
+        [
+          {
+            "node": "Wait for all records",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Read earlier decisions": {
+      "main": [
+        [
+          {
+            "node": "Wait for all records",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for all records": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Match three documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match three documents": {
+      "main": [
+        [
+          {
+            "node": "Anything new?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any large matches?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything new?": {
+      "main": [
+        [
+          {
+            "node": "One item per change",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post run summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per change": {
+      "main": [
+        [
+          {
+            "node": "Route by outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by outcome": {
+      "main": [
+        [
+          {
+            "node": "Post invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hold disputed invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hold blocked invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chase the receipt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hold disputed invoice": {
+      "main": [
+        [
+          {
+            "node": "Email buyer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hold blocked invoice": {
+      "main": [
+        [
+          {
+            "node": "Alert accounts payable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post invoice": {
+      "main": [
+        [
+          {
+            "node": "Save decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email buyer": {
+      "main": [
+        [
+          {
+            "node": "Save decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert accounts payable": {
+      "main": [
+        [
+          {
+            "node": "Save decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chase the receipt": {
+      "main": [
+        [
+          {
+            "node": "Save decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any large matches?": {
+      "main": [
+        [
+          {
+            "node": "Ask finance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask finance": {
+      "main": [
+        [
+          {
+            "node": "Decision made?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision made?": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Approved invoices",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save refusal",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Confirm refusal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved invoices": {
+      "main": [
+        [
+          {
+            "node": "Post approved invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post approved invoice": {
+      "main": [
+        [
+          {
+            "node": "Save approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every working hour": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "List draft invoices": [
+      {
+        "json": {
+          "data": [
+            {
+              "name": "ACC-PINV-2026-00036"
+            },
+            {
+              "name": "ACC-PINV-2026-00041"
+            },
+            {
+              "name": "ACC-PINV-2026-00043"
+            },
+            {
+              "name": "ACC-PINV-2026-00044"
+            },
+            {
+              "name": "ACC-PINV-2026-00045"
+            },
+            {
+              "name": "ACC-PINV-2026-00047"
+            }
+          ]
+        }
+      }
+    ],
+    "Read invoice": [
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00036",
+            "supplier": "KILIMA",
+            "supplier_name": "Kilima Traders",
+            "bill_no": "KT/097",
+            "bill_date": "2026-03-02",
+            "posting_date": "2026-03-02",
+            "currency": "KES",
+            "conversion_rate": 1.0,
+            "docstatus": 0,
+            "total_taxes_and_charges": 1280,
+            "grand_total": 9280,
+            "items": [
+              {
+                "item_code": "PAPER-A4",
+                "item_name": "PAPER-A4",
+                "stock_qty": 100,
+                "net_rate": 400,
+                "conversion_factor": 5,
+                "purchase_order": "PUR-ORD-2026-00012",
+                "po_detail": "pol-101"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00041",
+            "supplier": "KILIMA",
+            "supplier_name": "Kilima Traders",
+            "bill_no": "KT-118",
+            "bill_date": "2026-03-05",
+            "posting_date": "2026-03-05",
+            "currency": "KES",
+            "conversion_rate": 1.0,
+            "docstatus": 0,
+            "total_taxes_and_charges": 6440,
+            "grand_total": 46690,
+            "items": [
+              {
+                "item_code": "PAPER-A4",
+                "item_name": "PAPER-A4",
+                "stock_qty": 500,
+                "net_rate": 402.5,
+                "conversion_factor": 5,
+                "purchase_order": "PUR-ORD-2026-00012",
+                "po_detail": "pol-101"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00043",
+            "supplier": "KILIMA",
+            "supplier_name": "Kilima Traders",
+            "bill_no": "KT-121",
+            "bill_date": "2026-03-08",
+            "posting_date": "2026-03-08",
+            "currency": "KES",
+            "conversion_rate": 1.0,
+            "docstatus": 0,
+            "total_taxes_and_charges": 9600,
+            "grand_total": 69600,
+            "items": [
+              {
+                "item_code": "TONER-85A",
+                "item_name": "TONER-85A",
+                "stock_qty": 20,
+                "net_rate": 3000,
+                "conversion_factor": 1,
+                "purchase_order": "PUR-ORD-2026-00012",
+                "po_detail": "pol-102"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00044",
+            "supplier": "SAVANNA",
+            "supplier_name": "Savanna Steel",
+            "bill_no": "INV-7702",
+            "bill_date": "2026-03-09",
+            "posting_date": "2026-03-09",
+            "currency": "KES",
+            "conversion_rate": 1.0,
+            "docstatus": 0,
+            "total_taxes_and_charges": 144000,
+            "grand_total": 1044000,
+            "items": [
+              {
+                "item_code": "SHEET-2MM",
+                "item_name": "SHEET-2MM",
+                "stock_qty": 200,
+                "net_rate": 4500,
+                "conversion_factor": 1,
+                "purchase_order": "PUR-ORD-2026-00015",
+                "po_detail": "pol-201"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00045",
+            "supplier": "RIFT",
+            "supplier_name": "Rift Valley Packaging",
+            "bill_no": "RV-3310",
+            "bill_date": "2026-03-10",
+            "posting_date": "2026-03-10",
+            "currency": "KES",
+            "conversion_rate": 1.0,
+            "docstatus": 0,
+            "total_taxes_and_charges": 8800,
+            "grand_total": 63800,
+            "items": [
+              {
+                "item_code": "CARTON-L",
+                "item_name": "CARTON-L",
+                "stock_qty": 1000,
+                "net_rate": 55,
+                "conversion_factor": 1,
+                "purchase_order": "PUR-ORD-2026-00018",
+                "po_detail": "pol-301"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00047",
+            "supplier": "SAVANNA",
+            "supplier_name": "Savanna Steel",
+            "bill_no": "INV-7709",
+            "bill_date": "2026-03-11",
+            "posting_date": "2026-03-11",
+            "currency": "KES",
+            "conversion_rate": 1.0,
+            "docstatus": 0,
+            "total_taxes_and_charges": 3200,
+            "grand_total": 23200,
+            "items": [
+              {
+                "item_code": "BOLT-M12",
+                "item_name": "BOLT-M12",
+                "stock_qty": 1000,
+                "net_rate": 20,
+                "conversion_factor": 1,
+                "purchase_order": "PUR-ORD-2026-00015",
+                "po_detail": "pol-202"
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Read orders": [
+      {
+        "json": {
+          "data": [
+            {
+              "name": "PUR-ORD-2026-00012",
+              "supplier": "KILIMA",
+              "currency": "KES",
+              "status": "To Receive and Bill",
+              "owner": "amina@example.com",
+              "net_total": 108000,
+              "total_taxes_and_charges": 17280,
+              "po_line": "pol-101",
+              "item_group": "Consumable",
+              "stock_qty": 600,
+              "net_rate": 400,
+              "conversion_factor": 5
+            },
+            {
+              "name": "PUR-ORD-2026-00012",
+              "supplier": "KILIMA",
+              "currency": "KES",
+              "status": "To Receive and Bill",
+              "owner": "amina@example.com",
+              "net_total": 108000,
+              "total_taxes_and_charges": 17280,
+              "po_line": "pol-102",
+              "item_group": "Consumable",
+              "stock_qty": 20,
+              "net_rate": 3000,
+              "conversion_factor": 1
+            },
+            {
+              "name": "PUR-ORD-2026-00015",
+              "supplier": "SAVANNA",
+              "currency": "KES",
+              "status": "To Receive and Bill",
+              "owner": "brian@example.com",
+              "net_total": 920000,
+              "total_taxes_and_charges": 147200,
+              "po_line": "pol-201",
+              "item_group": "Raw Material",
+              "stock_qty": 200,
+              "net_rate": 4500,
+              "conversion_factor": 1
+            },
+            {
+              "name": "PUR-ORD-2026-00015",
+              "supplier": "SAVANNA",
+              "currency": "KES",
+              "status": "To Receive and Bill",
+              "owner": "brian@example.com",
+              "net_total": 920000,
+              "total_taxes_and_charges": 147200,
+              "po_line": "pol-202",
+              "item_group": "Raw Material",
+              "stock_qty": 1000,
+              "net_rate": 20,
+              "conversion_factor": 1
+            },
+            {
+              "name": "PUR-ORD-2026-00018",
+              "supplier": "RIFT",
+              "currency": "KES",
+              "status": "To Receive and Bill",
+              "owner": "brian@example.com",
+              "net_total": 50000,
+              "total_taxes_and_charges": 8000,
+              "po_line": "pol-301",
+              "item_group": "Consumable",
+              "stock_qty": 1000,
+              "net_rate": 50,
+              "conversion_factor": 1
+            }
+          ]
+        }
+      }
+    ],
+    "Read receipts": [
+      {
+        "json": {
+          "data": [
+            {
+              "name": "MAT-PRE-2026-00021",
+              "po_line": "pol-101",
+              "stock_qty": 600,
+              "rejected_qty": 0,
+              "conversion_factor": 5
+            },
+            {
+              "name": "MAT-PRE-2026-00022",
+              "po_line": "pol-102",
+              "stock_qty": 12,
+              "rejected_qty": 0,
+              "conversion_factor": 1
+            },
+            {
+              "name": "MAT-PRE-2026-00025",
+              "po_line": "pol-201",
+              "stock_qty": 200,
+              "rejected_qty": 0,
+              "conversion_factor": 1
+            },
+            {
+              "name": "MAT-PRE-2026-00027",
+              "po_line": "pol-301",
+              "stock_qty": 1000,
+              "rejected_qty": 0,
+              "conversion_factor": 1
+            }
+          ]
+        }
+      }
+    ],
+    "Read billed lines": [
+      {
+        "json": {
+          "data": [
+            {
+              "name": "ACC-PINV-2026-00019",
+              "po_line": "pol-101",
+              "stock_qty": 100
+            }
+          ]
+        }
+      }
+    ],
+    "Read posted numbers": [
+      {
+        "json": {
+          "data": [
+            {
+              "name": "ACC-PINV-2026-00019",
+              "supplier": "KILIMA",
+              "bill_no": "KT-097"
+            }
+          ]
+        }
+      }
+    ],
+    "Read earlier decisions": [
+      {
+        "json": {
+          "invoice": "ACC-PINV-2026-00043",
+          "status": "wait",
+          "stage": 0,
+          "reasons": "TONER-85A: 20 of 20 not booked in yet"
+        }
+      }
+    ],
+    "Post run summary": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post invoice": [
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00041",
+            "docstatus": 1
+          }
+        }
+      }
+    ],
+    "Hold disputed invoice": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email buyer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Hold blocked invoice": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Alert accounts payable": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Chase the receipt": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save decision": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask finance": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Post approved invoice": [
+      {
+        "json": {
+          "data": {
+            "name": "ACC-PINV-2026-00044",
+            "docstatus": 1
+          }
+        }
+      }
+    ],
+    "Save approval": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Confirm refusal": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

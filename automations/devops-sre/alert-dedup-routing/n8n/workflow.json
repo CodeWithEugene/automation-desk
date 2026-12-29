@@ -1,0 +1,1320 @@
+{
+  "name": "Alert deduplication and routing",
+  "nodes": [
+    {
+      "id": "d28e1851-c488-5a84-b84b-e5fab62800f4",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Alert deduplication and routing\nTakes every Alertmanager delivery, works out what is new since people were last told, and sends one page, one team message or nothing, with the reason for each decision kept in Postgres.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run [schema.sql](schema.sql) in PostgreSQL 14 or later. Then fill service_routes with service, team, Slack channel and tier.\n2. In Alertmanager add a webhook receiver with the workflow's production URL, send_resolved: true and http_config.authorization with your token. Set repeat_interval to 1h, because this flow now decides who hears a repeat.\n3. Connect the webhook's Header Auth credential: name Authorization, value Bearer and your token.\n4. In PagerDuty create an Events API v2 integration. Store its key in a Custom Auth credential as {\"body\": {\"routing_key\": \"...\"}} and use it on both PagerDuty nodes. The Python and Rust versions read PAGERDUTY_ROUTING_KEY and DATABASE_URL.\n5. Set the triage and platform channels in Settings and connect Slack and Postgres.\n6. Run it for a week next to your current route. Read alert_decisions, adjust the limits, then switch over.\n7. Delete alert_deliveries rows older than a week with a nightly job.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 635
+      }
+    },
+    {
+      "id": "5a191e6f-bb04-53f7-83b9-f92aa61039e5",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive and check",
+        "width": 1660,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "3b626b0d-df2d-51f9-ade0-e95a7409a781",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Handle each delivery once",
+        "width": 1180,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "b76876dd-69e0-5926-87d6-16fe6cbc0ed3",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2930,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Load what is known",
+        "width": 700,
+        "height": 690,
+        "color": 4
+      }
+    },
+    {
+      "id": "5be7a1d8-9067-50bd-bf3b-64f65829e322",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 220,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "b8e0eed3-72ef-51ae-bcbb-8d10313d4d8e",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4010,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Tell people",
+        "width": 460,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "2acc4e4e-541f-5794-8111-0cb139e341a6",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4550,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Remember and answer",
+        "width": 1420,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "fc2bf49d-3344-5e04-a7ea-3d57187fbc02",
+      "name": "Alertmanager webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alertmanager",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "289221c4-c452-5471-a057-fa0202ad9260",
+      "notes": "Alertmanager sends the bearer token as an Authorization header",
+      "notesInFlow": true
+    },
+    {
+      "id": "b21b195b-8258-5c94-a59a-2c76dbff4d53",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"defaultChannel\": \"#alerts-triage\",\n  \"platformChannel\": \"#platform\",\n  \"keyLabels\": [\n    \"alertname\",\n    \"cluster\",\n    \"namespace\",\n    \"service\",\n    \"environment\"\n  ],\n  \"pageMaxTier\": 2,\n  \"reminderMinutes\": {\n    \"critical\": 60,\n    \"error\": 240,\n    \"warning\": 1440\n  },\n  \"flapWindowMinutes\": 60,\n  \"flapStart\": 6,\n  \"flapStop\": 3,\n  \"stormSize\": 4,\n  \"staleHours\": 24\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f5c8c45b-dde2-529c-9db9-bb11cbd976ab",
+      "name": "Normalise alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst settings = $('Settings').first().json;\nconst body = $('Alertmanager webhook').first().json.body;\n\n// FNV-1a keeps a shortened or cleaned key distinct from its neighbours.\nconst fnv = (s) => [...Buffer.from(s, 'utf8')].reduce((h, b) => Math.imul(h ^ b, 0x01000193) >>> 0, 0x811c9dc5).toString(16).padStart(8, '0');\n// PagerDuty allows 255 characters in a dedup key.\nconst safeKey = (raw) => { const s = raw.replace(/[^\\x21-\\x7e]/gu, '_'); return s === raw && s.length <= 255 ? s : `${s.slice(0, 240)}#${fnv(raw)}`; };\nconst levels = { page: 'critical', critical: 'critical', crit: 'critical', error: 'error', high: 'error', major: 'error', warning: 'warning', warn: 'warning', info: 'info', none: 'info' };\nconst places = { prod: 'production', live: 'production', production: 'production' };\nconst text = (...options) => options.find((v) => typeof v === 'string' && v) ?? '';\n\nconst alerts = body && Array.isArray(body.alerts) ? body.alerts : [];\nlet problem = alerts.length ? null : 'the payload has no alerts';\nalerts.forEach((a, i) => {\n  const ok = ['firing', 'resolved'].includes(a?.status) && text(a.fingerprint) && text(a.labels?.alertname) && !Number.isNaN(Date.parse(a.startsAt));\n  if (!ok && !problem) problem = `alert ${i + 1} lacks a valid status, fingerprint, startsAt or alertname`;\n});\nif (problem) return [{ json: { ok: false, problem } }];\n\nconst groupKey = text(body.groupKey);\nreturn [{ json: {\n  ok: true, now, settings,\n  delivery: {\n    // The same content from a retry or a second Alertmanager gives the same text. Postgres hashes it.\n    text: [text(body.receiver), groupKey, ...alerts.map((a) => `${a.fingerprint} ${a.status} ${a.startsAt}`).sort((a, b) => (a < b ? -1 : 1))].join('\\n'),\n    stormKey: `storm|${fnv(groupKey)}`, truncated: Number(body.truncatedAlerts) || 0,\n  },\n  alerts: alerts.map((a) => {\n    const labels = a.labels, notes = a.annotations ?? {};\n    const environment = text(labels.environment, labels.env) || 'unknown';\n    return {\n      key: safeKey(settings.keyLabels.filter((l) => text(labels[l])).map((l) => `${l}=${labels[l]}`).join('|')),\n      fingerprint: a.fingerprint, status: a.status, name: labels.alertname, service: text(labels.service, labels.job) || 'unknown',\n      environment: places[environment.toLowerCase()] ?? environment.toLowerCase(), severity: levels[text(labels.severity).toLowerCase()] ?? 'error',\n      summary: text(notes.summary, notes.description, notes.message), runbookUrl: text(notes.runbook_url), sourceUrl: text(a.generatorURL),\n      startsAt: `${new Date(a.startsAt).toISOString().slice(0, 19)}Z`,\n    };\n  }),\n} }];"
+      }
+    },
+    {
+      "id": "07efb2e5-4818-5cca-9dd4-32ea6a866fb5",
+      "name": "Readable payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ab65bee0-760a-5700-b787-248f8aed3a5b",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9603557f-0eac-5280-a63d-d4e5537a5a29",
+      "name": "Keep rejected payload",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO alert_rejects (problem, payload) VALUES ($1, $2::jsonb) RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$json.problem, JSON.stringify($('Alertmanager webhook').first().json.body ?? null)] }}"
+        }
+      }
+    },
+    {
+      "id": "aae518b3-c811-5104-853f-4f80b54b3a27",
+      "name": "Warn platform team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.platformChannel }}"
+        },
+        "text": "=:warning: An alert delivery could not be read: {{ $('Normalise alerts').first().json.problem }}. It is saved in alert_rejects. Check Alertmanager directly."
+      }
+    },
+    {
+      "id": "da72db72-8773-5b30-adb7-7763b30d2b27",
+      "name": "Answer rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'rejected', problem: $('Normalise alerts').first().json.problem } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "notes": "Alertmanager does not retry a 400",
+      "notesInFlow": true
+    },
+    {
+      "id": "d4521acf-327f-5d30-a7c3-d0694fa3f8b2",
+      "name": "Claim delivery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO alert_deliveries AS d (delivery_id, claimed_at, finished)\nVALUES (encode(sha256(convert_to($1, 'UTF8')), 'hex'), now(), false)\nON CONFLICT (delivery_id) DO UPDATE SET claimed_at = now(), finished = false\nWHERE (d.finished AND d.claimed_at < now() - interval '4 minutes') OR (NOT d.finished AND d.claimed_at < now() - interval '2 minutes')\nRETURNING delivery_id AS \"deliveryId\"",
+        "options": {
+          "queryReplacement": "={{ [$json.delivery.text] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "No row back means a copy is done or in progress",
+      "notesInFlow": true
+    },
+    {
+      "id": "6680166b-47b9-5eb0-a961-1bc5b0ed560f",
+      "name": "Ours to handle?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cc14033e-23f6-5732-951c-a1b0e7e963ca",
+              "leftValue": "={{ Boolean($json.deliveryId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "73e3ca07-9f3e-529c-b52d-0047f72c0600",
+      "name": "Look up other copy",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT finished FROM alert_deliveries WHERE delivery_id = encode(sha256(convert_to($1, 'UTF8')), 'hex')",
+        "options": {
+          "queryReplacement": "={{ [$('Normalise alerts').first().json.delivery.text] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "5d4385eb-b3a9-5ed2-bb67-7668676189d6",
+      "name": "Copy finished?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1b5e29ac-dedb-532e-9f6a-8fbf712db6c0",
+              "leftValue": "={{ $json.finished === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b26e1a00-1cc5-5603-bad3-9bd90b906146",
+      "name": "Answer duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'duplicate' } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "58cea7e7-6847-5b15-a188-401bf5eb8c4b",
+      "name": "Ask for a retry",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2700,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'busy' } }}",
+        "options": {
+          "responseCode": 503
+        }
+      },
+      "notes": "If the other copy crashed, the retry takes over after 2 minutes",
+      "notesInFlow": true
+    },
+    {
+      "id": "4bacbb59-c48d-54a0-8803-763279e08c1f",
+      "name": "Read alert state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH mine AS (SELECT * FROM alert_state WHERE alert_key IN (SELECT jsonb_array_elements_text($1::jsonb)))\nSELECT alert_key AS \"alertKey\", severity, notified_severity AS \"notifiedSeverity\", notified_open AS \"notifiedOpen\", open, changes, flapping, occurrences, page_key AS \"pageKey\",\n  to_char(opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"openedAt\",\n  to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"lastSeenAt\",\n  to_char(last_notified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"lastNotifiedAt\"\nFROM alert_state\nWHERE alert_key IN (SELECT alert_key FROM mine) OR page_key = $2 OR page_key IN (SELECT page_key FROM mine)\nORDER BY alert_key",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify([...new Set($('Normalise alerts').first().json.alerts.map((a) => a.key))]), $('Normalise alerts').first().json.delivery.stormKey] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "These alerts, plus everything that shares a page with them",
+      "notesInFlow": true
+    },
+    {
+      "id": "1e7a027a-8cd3-59bb-ac52-8e1aebbf33a3",
+      "name": "Read service routes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3000,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT service, team, channel, tier FROM service_routes WHERE service IN (SELECT jsonb_array_elements_text($1::jsonb)) ORDER BY service",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify([...new Set($('Normalise alerts').first().json.alerts.map((a) => a.service))])] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "f14758f0-5a56-5027-823b-53b83b51189e",
+      "name": "Read maintenance windows",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3000,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT service, environment, alertname, reason,\n  to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"startsAt\",\n  to_char(ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"endsAt\"\nFROM maintenance_windows WHERE ends_at > now() ORDER BY starts_at, id"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "b980a21d-9cd1-5cd8-b6b7-3d556337774d",
+      "name": "Wait for context",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "7fc7782f-1d62-5d19-a878-268e12d0bb88",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// A query without rows still sends one empty item, so drop those.\nconst rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined);\nconst { now, delivery, alerts, settings } = $('Normalise alerts').first().json;\nconst { defaultChannel, pageMaxTier, reminderMinutes, flapWindowMinutes, flapStart, flapStop, stormSize, staleHours } = settings;\nreturn [{ json: {\n  now, delivery, alerts, states: rows('Read alert state', 'alertKey'), services: rows('Read service routes', 'service'), windows: rows('Read maintenance windows', 'startsAt'),\n  settings: { defaultChannel, pageMaxTier, reminderMinutes, flapWindowMinutes, flapStart, flapStop, stormSize, staleHours },\n} }];"
+      }
+    },
+    {
+      "id": "a5d09d6f-8d2f-516a-b63e-585cdf127120",
+      "name": "Decide per alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst RANK = { info: 0, warning: 1, error: 2, critical: 3 };\nconst ICON = { page: ':rotating_light:', notify: ':warning:', unstable: ':wavy_dash:', resolve: ':white_check_mark:' };\nconst minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;\nconst escape = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); // Slack's three control characters\nconst order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);\n\nfunction inWindow(w, lead, now) {\n  const fits = (want, got) => want === null || want === got;\n  return fits(w.service, lead.service) && fits(w.environment, lead.environment) && fits(w.alertname, lead.name) && minutes(w.startsAt, now) >= 0 && minutes(now, w.endsAt) > 0;\n}\n\n// What to do about one alert key, given what is open now and what people were already told.\nfunction choose({ lead, prior, open, wasOpen, severity, changes, flapping, mayPage, window }, now, cfg) {\n  const isOpen = open.length > 0;\n  const told = prior?.lastNotifiedAt ?? null;\n  const tell = mayPage ? 'page' : 'notify';\n  const churn = `${changes.length} changes in ${cfg.flapWindowMinutes} min`;\n  if (!wasOpen && !isOpen) return ['ignore', 'Resolved, but never opened here'];\n  if (isOpen && window) return ['hold', `Maintenance: ${window.reason}`];\n  if (flapping) {\n    if (isOpen && mayPage && !prior?.pageKey) return ['page', `Unstable: ${churn}`];\n    if (!prior?.flapping && severity !== 'info') return ['unstable', `Unstable: ${churn}. Muted until it settles`];\n    return ['hold', `Still unstable: ${churn}`];\n  }\n  if (!isOpen) return told ? ['resolve', `Resolved after ${Math.floor(minutes(prior.openedAt, now))} min`] : ['hold', 'Closed before anyone was told'];\n  if (severity === 'info') return ['hold', 'Info level is only recorded'];\n  if (!wasOpen) return [tell, 'New'];\n  if (!told) return [tell, 'Still firing, and nobody was told yet'];\n  if (RANK[severity] > RANK[prior.notifiedSeverity]) return [tell, `Raised from ${prior.notifiedSeverity} to ${severity}`];\n  if (open.length >= 2 * Math.max(1, prior.notifiedOpen)) return ['notify', `Spread from ${prior.notifiedOpen} to ${open.length} instances`];\n  if (minutes(told, now) >= cfg.reminderMinutes[severity]) return ['notify', `Still firing after ${Math.floor(minutes(prior.openedAt, now))} min`];\n  return ['hold', `Repeat for ${lead.name}`];\n}\n\nfunction judge(alertKey, alerts, prior, input) {\n  const { now, services, windows, settings: cfg } = input;\n  const firing = alerts.filter((a) => a.status === 'firing');\n  const lead = [...(firing.length ? firing : alerts)].sort((a, b) => RANK[b.severity] - RANK[a.severity] || order(a.fingerprint, b.fingerprint))[0];\n  const live = new Set(firing.map((a) => a.fingerprint));\n  const gone = new Set(alerts.map((a) => a.fingerprint).filter((f) => !live.has(f)));\n  const before = prior?.open ?? [];\n  const open = [...new Set([...before, ...live])].filter((f) => !gone.has(f)).sort(order);\n  const wasOpen = before.length > 0;\n  const severity = firing.length ? lead.severity : prior?.severity ?? lead.severity;\n  const stamp = `${now.slice(0, 19)}Z`;\n  const changes = (prior?.changes ?? []).filter((c) => minutes(c, now) < cfg.flapWindowMinutes);\n  if (wasOpen !== open.length > 0) changes.push(stamp);\n  const flapping = changes.length >= (prior?.flapping ? cfg.flapStop : cfg.flapStart);\n  const owner = services.find((s) => s.service === lead.service);\n  const route = owner ?? { team: 'unowned', channel: cfg.defaultChannel, tier: 1 };\n  const mayPage = severity === 'critical' && lead.environment === 'production' && route.tier <= cfg.pageMaxTier;\n  const [action, reason] = choose({ lead, prior, open, wasOpen, severity, changes, flapping, mayPage, window: windows.find((w) => inWindow(w, lead, now)) }, now, cfg);\n\n  const keep = (wasOpen || prior?.flapping) && (open.length > 0 || flapping) ? prior : null; // what people know carries over until the alert closes\n  const said = ['page', 'notify', 'unstable'].includes(action);\n  const state = {\n    alertKey, severity, open, changes, flapping,\n    notifiedSeverity: said ? severity : keep?.notifiedSeverity ?? null,\n    notifiedOpen: said ? open.length : keep?.notifiedOpen ?? 0,\n    lastNotifiedAt: said ? stamp : keep?.lastNotifiedAt ?? null,\n    pageKey: action === 'page' ? alertKey : keep?.pageKey ?? null,\n    openedAt: wasOpen ? prior.openedAt : lead.startsAt, lastSeenAt: stamp, occurrences: (prior?.occurrences ?? 0) + 1,\n  };\n  return { alertKey, lead, prior, state, action, reason, severity, owned: Boolean(owner), route };\n}\n\nfunction line({ lead, state, action, reason, severity, owned }, grouped) {\n  const rows = [`${ICON[action]} *${escape(lead.name)}* on ${escape(lead.service)} (${escape(lead.environment)}, ${severity}, ${state.open.length} open). ${escape(reason)}.${action === 'page' && grouped ? ' Grouped into one page.' : ''}`];\n  if (action !== 'resolve') {\n    if (lead.summary) rows.push(`> ${escape(lead.summary)}`);\n    if (lead.runbookUrl) rows.push(`> Runbook: ${escape(lead.runbookUrl)}`);\n    if (!owned) rows.push(`> No owner on record. Add ${escape(lead.service)} to service_routes.`);\n    if (action === 'unstable' && state.pageKey) rows.push('> The page stays open. Close it by hand once this is fixed.');\n  }\n  return rows.join('\\n');\n}\n\nmodule.exports = function run(input) {\n  const { now, delivery, settings: cfg } = input;\n  const recent = new Map(input.states.filter((s) => minutes(s.lastSeenAt, now) <= cfg.staleHours * 60).map((s) => [s.alertKey, s]));\n  const keys = [...new Set(input.alerts.map((a) => a.key))].sort(order);\n  const judged = keys.map((key) => judge(key, input.alerts.filter((a) => a.key === key), recent.get(key) ?? null, input));\n\n  // Many new pages at once are one problem, so they share one incident. Later arrivals join it while it is open.\n  const paging = judged.filter((j) => j.action === 'page');\n  const stormOpen = [...recent.values()].some((s) => s.pageKey === delivery.stormKey && s.open.length > 0);\n  const grouped = paging.length > 0 && (stormOpen || paging.length >= cfg.stormSize);\n  if (grouped) for (const j of paging) j.state.pageKey = delivery.stormKey;\n  const describe = (j) => ({\n    dedupKey: j.state.pageKey, summary: [...`${j.lead.name} on ${j.lead.service}: ${j.lead.summary || j.reason}`].slice(0, 1000).join(''), source: j.lead.service, component: j.lead.service, group: j.lead.environment, class: j.lead.name, timestamp: j.lead.startsAt,\n    links: [['Runbook', j.lead.runbookUrl], ['Alert source', j.lead.sourceUrl]].filter(([, href]) => href).map(([text, href]) => ({ href, text })),\n    details: { team: j.route.team, reason: j.reason, alerts: [j.alertKey] },\n  });\n  let pages = paging.map(describe);\n  if (grouped) {\n    const names = [...new Set(paging.map((j) => `${j.lead.name} on ${j.lead.service}`))];\n    pages = [{ ...pages[0], summary: [...`${paging.length} critical alert(s) in one storm: ${names.join(', ')}`].slice(0, 1000).join(''), class: 'alert storm', details: { team: [...new Set(paging.map((j) => j.route.team))].join(', '), reason: 'Grouped storm', alerts: paging.map((j) => j.alertKey) } }];\n  }\n\n  // A shared incident closes only when nothing in it is open any more.\n  const after = new Map([...recent, ...judged.map((j) => [j.alertKey, j.state])]);\n  const closing = [...new Set(judged.filter((j) => j.action === 'resolve' && j.prior.pageKey).map((j) => j.prior.pageKey))];\n  const resolves = closing.filter((key) => ![...after.values()].some((s) => s.pageKey === key && s.open.length > 0)).map((dedupKey) => ({ dedupKey }));\n\n  const channels = new Map();\n  const post = (channel, text) => channels.set(channel, [...(channels.get(channel) ?? []), text]);\n  const told = judged.filter((j) => ICON[j.action]);\n  for (const j of told) post(j.route.channel, line(j, grouped));\n  if (delivery.truncated > 0) post(cfg.defaultChannel, `:scissors: Alertmanager cut ${delivery.truncated} alert(s) from this delivery. Raise max_alerts or split the group.`);\n  const posts = [...channels].map(([channel, lines]) => ({ channel, text: lines.join('\\n') }));\n\n  return {\n    status: pages.length || resolves.length || posts.length ? 'send' : 'quiet',\n    counts: { alerts: input.alerts.length, keys: keys.length, told: told.length, held: keys.length - told.length },\n    decisions: judged.map((j) => ({ alertKey: j.alertKey, action: j.action, reason: j.reason, service: j.lead.service, team: j.route.team })),\n    pages, resolves, posts, states: judged.filter((j) => j.action !== 'ignore').map((j) => j.state),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "30ebf762-12e2-51b2-b10c-621c275bc6f9",
+      "name": "One item per page",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "pages",
+        "options": {}
+      }
+    },
+    {
+      "id": "5c872ea9-a66f-51aa-ad65-8908252b95ef",
+      "name": "Page on-call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'trigger', dedup_key: $json.dedupKey, links: $json.links, payload: { summary: $json.summary, source: $json.source, severity: 'critical', timestamp: $json.timestamp, component: $json.component, group: $json.group, class: $json.class, custom_details: $json.details } }) }}",
+        "options": {}
+      },
+      "notes": "The credential adds routing_key to the body",
+      "notesInFlow": true
+    },
+    {
+      "id": "4cd63a56-30ed-5649-b80d-308566566c4c",
+      "name": "One item per closed incident",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "resolves",
+        "options": {}
+      }
+    },
+    {
+      "id": "cc1a0a58-5494-5b7f-ba9f-481594dcf180",
+      "name": "Close incident",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4320,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://events.pagerduty.com/v2/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_action: 'resolve', dedup_key: $json.dedupKey }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "db6e6dab-37f4-569c-8342-bf4ebfc9a104",
+      "name": "One item per channel",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "posts",
+        "options": {}
+      }
+    },
+    {
+      "id": "845924ad-bda2-51f3-b606-8864d79fc8be",
+      "name": "Post to team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4320,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "unfurl_links": false
+        }
+      },
+      "notes": "One message per team, however many alerts",
+      "notesInFlow": true
+    },
+    {
+      "id": "72453741-9722-53ae-a052-6b71fbfc02ac",
+      "name": "Wait for messages",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      },
+      "notes": "State is saved only after people were told, so a crash repeats rather than loses",
+      "notesInFlow": true
+    },
+    {
+      "id": "b79dc499-f2c2-5209-9614-4b5e5eb3e01e",
+      "name": "Rows to save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const out = $('Decide per alert').first().json;\nconst { now, delivery } = $('Normalise alerts').first().json;\nreturn [{ json: { states: JSON.stringify(out.states), decisions: JSON.stringify(out.decisions), counts: out.counts, now, delivery } }];"
+      }
+    },
+    {
+      "id": "44cfdede-0563-5716-bb96-650e25009d48",
+      "name": "Save alert state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO alert_state (alert_key, severity, notified_severity, notified_open, open, opened_at, last_seen_at, last_notified_at, page_key, changes, flapping, occurrences)\nSELECT \"alertKey\", severity, \"notifiedSeverity\", \"notifiedOpen\", open, \"openedAt\", \"lastSeenAt\", \"lastNotifiedAt\", \"pageKey\", changes, flapping, occurrences\nFROM jsonb_to_recordset($1::jsonb) AS r(\"alertKey\" text, severity text, \"notifiedSeverity\" text, \"notifiedOpen\" int, open jsonb, \"openedAt\" timestamptz, \"lastSeenAt\" timestamptz, \"lastNotifiedAt\" timestamptz, \"pageKey\" text, changes jsonb, flapping boolean, occurrences int)\nON CONFLICT (alert_key) DO UPDATE SET severity = EXCLUDED.severity, notified_severity = EXCLUDED.notified_severity, notified_open = EXCLUDED.notified_open, open = EXCLUDED.open, opened_at = EXCLUDED.opened_at,\n  last_seen_at = EXCLUDED.last_seen_at, last_notified_at = EXCLUDED.last_notified_at, page_key = EXCLUDED.page_key, changes = EXCLUDED.changes, flapping = EXCLUDED.flapping, occurrences = EXCLUDED.occurrences\nWHERE alert_state.last_seen_at <= EXCLUDED.last_seen_at\nRETURNING alert_key",
+        "options": {
+          "queryReplacement": "={{ [$json.states] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "ed98bae0-c91b-5ea2-a09c-f3c24649c31c",
+      "name": "Log every decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO alert_decisions (alert_key, action, reason, service, team, decided_at)\nSELECT \"alertKey\", action, reason, service, team, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r(\"alertKey\" text, action text, reason text, service text, team text)\nRETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$('Rows to save').first().json.decisions, $('Rows to save').first().json.now] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "f3df9a51-d8f3-5d24-9979-e704d2106059",
+      "name": "Finish delivery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE alert_deliveries SET finished = true WHERE delivery_id = encode(sha256(convert_to($1, 'UTF8')), 'hex') RETURNING delivery_id",
+        "options": {
+          "queryReplacement": "={{ [$('Rows to save').first().json.delivery.text] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "d7221d70-7a6b-53a3-90a1-17f5fc3b8903",
+      "name": "Answer accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { result: 'accepted', counts: $('Rows to save').first().json.counts } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Alertmanager webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Normalise alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise alerts": {
+      "main": [
+        [
+          {
+            "node": "Readable payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Readable payload?": {
+      "main": [
+        [
+          {
+            "node": "Claim delivery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Keep rejected payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep rejected payload": {
+      "main": [
+        [
+          {
+            "node": "Warn platform team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warn platform team": {
+      "main": [
+        [
+          {
+            "node": "Answer rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim delivery": {
+      "main": [
+        [
+          {
+            "node": "Ours to handle?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ours to handle?": {
+      "main": [
+        [
+          {
+            "node": "Read alert state",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read service routes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read maintenance windows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Look up other copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up other copy": {
+      "main": [
+        [
+          {
+            "node": "Copy finished?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy finished?": {
+      "main": [
+        [
+          {
+            "node": "Answer duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask for a retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read alert state": {
+      "main": [
+        [
+          {
+            "node": "Wait for context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read service routes": {
+      "main": [
+        [
+          {
+            "node": "Wait for context",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read maintenance windows": {
+      "main": [
+        [
+          {
+            "node": "Wait for context",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for context": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Decide per alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide per alert": {
+      "main": [
+        [
+          {
+            "node": "One item per page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per closed incident",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per channel",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per page": {
+      "main": [
+        [
+          {
+            "node": "Page on-call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per closed incident": {
+      "main": [
+        [
+          {
+            "node": "Close incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per channel": {
+      "main": [
+        [
+          {
+            "node": "Post to team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page on-call": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Close incident": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Post to team": {
+      "main": [
+        [
+          {
+            "node": "Wait for messages",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for messages": {
+      "main": [
+        [
+          {
+            "node": "Rows to save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows to save": {
+      "main": [
+        [
+          {
+            "node": "Save alert state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save alert state": {
+      "main": [
+        [
+          {
+            "node": "Log every decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log every decision": {
+      "main": [
+        [
+          {
+            "node": "Finish delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish delivery": {
+      "main": [
+        [
+          {
+            "node": "Answer accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Alertmanager webhook": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "version": "4",
+            "groupKey": "{}:{cluster=\"eu-1\"}",
+            "truncatedAlerts": 0,
+            "status": "firing",
+            "receiver": "automation-desk",
+            "groupLabels": {
+              "cluster": "eu-1"
+            },
+            "commonLabels": {
+              "cluster": "eu-1",
+              "environment": "prod"
+            },
+            "commonAnnotations": {},
+            "externalURL": "https://alertmanager.example.com",
+            "alerts": [
+              {
+                "status": "firing",
+                "labels": {
+                  "alertname": "CheckoutErrorRate",
+                  "cluster": "eu-1",
+                  "environment": "prod",
+                  "namespace": "shop",
+                  "service": "checkout",
+                  "severity": "critical",
+                  "pod": "checkout-7d9f-b"
+                },
+                "annotations": {
+                  "summary": "More than 5% of checkouts fail",
+                  "runbook_url": "https://runbooks.example.com/checkout-errors"
+                },
+                "startsAt": "2026-03-10T14:18:00.5Z",
+                "endsAt": "0001-01-01T00:00:00Z",
+                "generatorURL": "https://prometheus.example.com/graph?g0.expr=up",
+                "fingerprint": "b2e1d3c5f7a90822"
+              },
+              {
+                "status": "firing",
+                "labels": {
+                  "alertname": "CheckoutErrorRate",
+                  "cluster": "eu-1",
+                  "environment": "prod",
+                  "namespace": "shop",
+                  "service": "checkout",
+                  "severity": "critical",
+                  "pod": "checkout-7d9f-a"
+                },
+                "annotations": {
+                  "summary": "More than 5% of checkouts fail",
+                  "runbook_url": "https://runbooks.example.com/checkout-errors"
+                },
+                "startsAt": "2026-03-10T14:17:30.120Z",
+                "endsAt": "0001-01-01T00:00:00Z",
+                "generatorURL": "https://prometheus.example.com/graph?g0.expr=up",
+                "fingerprint": "a1f0c2d4e6b80911"
+              },
+              {
+                "status": "firing",
+                "labels": {
+                  "alertname": "PaymentsLatencyHigh",
+                  "cluster": "eu-1",
+                  "environment": "prod",
+                  "namespace": "shop",
+                  "service": "payments",
+                  "severity": "warning"
+                },
+                "annotations": {
+                  "summary": "p95 latency above 800 ms"
+                },
+                "startsAt": "2026-03-10T12:00:00Z",
+                "endsAt": "0001-01-01T00:00:00Z",
+                "generatorURL": "https://prometheus.example.com/graph?g0.expr=up",
+                "fingerprint": "c3a2b4d6e8f01733"
+              },
+              {
+                "status": "resolved",
+                "labels": {
+                  "alertname": "SearchQueueBacklog",
+                  "cluster": "eu-1",
+                  "environment": "prod",
+                  "namespace": "shop",
+                  "service": "search",
+                  "severity": "critical"
+                },
+                "annotations": {
+                  "summary": "Index queue above 10,000 messages"
+                },
+                "startsAt": "2026-03-10T13:35:00Z",
+                "endsAt": "2026-03-10T14:19:30Z",
+                "generatorURL": "https://prometheus.example.com/graph?g0.expr=up",
+                "fingerprint": "d4b3c5e7f9a12644"
+              },
+              {
+                "status": "firing",
+                "labels": {
+                  "alertname": "DiskAlmostFull",
+                  "cluster": "eu-1",
+                  "environment": "prod",
+                  "namespace": "back-office",
+                  "service": "legacy-reports",
+                  "severity": "warning"
+                },
+                "annotations": {
+                  "summary": "Less than 10% free on /data & falling"
+                },
+                "startsAt": "2026-03-10T14:16:00Z",
+                "endsAt": "0001-01-01T00:00:00Z",
+                "generatorURL": "https://prometheus.example.com/graph?g0.expr=up",
+                "fingerprint": "e5c4d6f8a0b23555"
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Keep rejected payload": [
+      {
+        "json": {
+          "id": 1
+        }
+      }
+    ],
+    "Warn platform team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Claim delivery": [
+      {
+        "json": {
+          "deliveryId": "5f1c0d"
+        }
+      }
+    ],
+    "Look up other copy": [
+      {
+        "json": {
+          "finished": true
+        }
+      }
+    ],
+    "Read alert state": [
+      {
+        "json": {
+          "alertKey": "alertname=PaymentsLatencyHigh|cluster=eu-1|namespace=shop|service=payments|environment=prod",
+          "severity": "warning",
+          "notifiedSeverity": "warning",
+          "notifiedOpen": 1,
+          "open": [
+            "c3a2b4d6e8f01733"
+          ],
+          "changes": [],
+          "flapping": false,
+          "occurrences": 3,
+          "pageKey": null,
+          "openedAt": "2026-03-10T12:00:00Z",
+          "lastSeenAt": "2026-03-10T14:15:00Z",
+          "lastNotifiedAt": "2026-03-10T14:00:00Z"
+        }
+      },
+      {
+        "json": {
+          "alertKey": "alertname=SearchQueueBacklog|cluster=eu-1|namespace=shop|service=search|environment=prod",
+          "severity": "critical",
+          "notifiedSeverity": "critical",
+          "notifiedOpen": 1,
+          "open": [
+            "d4b3c5e7f9a12644"
+          ],
+          "changes": [
+            "2026-03-10T13:36:00Z"
+          ],
+          "flapping": false,
+          "occurrences": 3,
+          "pageKey": "alertname=SearchQueueBacklog|cluster=eu-1|namespace=shop|service=search|environment=prod",
+          "openedAt": "2026-03-10T13:35:00Z",
+          "lastSeenAt": "2026-03-10T14:15:00Z",
+          "lastNotifiedAt": "2026-03-10T13:36:00Z"
+        }
+      }
+    ],
+    "Read service routes": [
+      {
+        "json": {
+          "service": "checkout",
+          "team": "checkout",
+          "channel": "#team-checkout",
+          "tier": 1
+        }
+      },
+      {
+        "json": {
+          "service": "payments",
+          "team": "payments",
+          "channel": "#team-payments",
+          "tier": 1
+        }
+      },
+      {
+        "json": {
+          "service": "search",
+          "team": "discovery",
+          "channel": "#team-discovery",
+          "tier": 2
+        }
+      }
+    ],
+    "Read maintenance windows": [
+      {
+        "json": {
+          "service": "warehouse",
+          "environment": null,
+          "alertname": null,
+          "reason": "Database upgrade",
+          "startsAt": "2026-03-10T22:00:00Z",
+          "endsAt": "2026-03-10T23:00:00Z"
+        }
+      }
+    ],
+    "Page on-call": [
+      {
+        "json": {
+          "status": "success",
+          "message": "Event processed",
+          "dedup_key": "alertname=CheckoutErrorRate|cluster=eu-1|namespace=shop|service=checkout|environment=prod"
+        }
+      }
+    ],
+    "Close incident": [
+      {
+        "json": {
+          "status": "success",
+          "message": "Event processed",
+          "dedup_key": "alertname=SearchQueueBacklog|cluster=eu-1|namespace=shop|service=search|environment=prod"
+        }
+      }
+    ],
+    "Post to team": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save alert state": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log every decision": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Finish delivery": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

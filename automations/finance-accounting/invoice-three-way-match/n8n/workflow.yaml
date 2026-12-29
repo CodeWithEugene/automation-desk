@@ -1,0 +1,246 @@
+nodes:
+  - name: Every working hour
+    section: 1. Find invoices to match
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "0 7-18 * * 1-5"}]}}
+    note: Repeats, so an invoice is matched soon after its goods are booked in
+  - name: Settings
+    type: set
+    json:
+      erpUrl: https://erp.example.com
+      slackChannel: "#accounts-payable"
+      rules: {companyCurrency: KES, priceTolerancePct: 2, qtyTolerancePct: 1, toleranceAmount: 500, maxToleratedAmount: 1000, approvalAmount: 500000, chaseAfterDays: 3, escalateAfterDays: 7, serviceItemGroups: [Services], receivingEmail: stores@example.com, financeEmail: ap@example.com}
+  - name: List draft invoices
+    type: httpRequest
+    params:
+      url: "={{ $json.erpUrl }}/api/resource/Purchase%20Invoice"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: fields, value: '["name"]'}
+          - {name: filters, value: '[["docstatus","=",0],["is_return","=",0]]'}
+          - {name: order_by, value: bill_date asc}
+          - {name: limit_page_length, value: "50"}
+  - {name: "Any drafts?", type: if, when: "$json.data.length > 0"}
+  - {name: One item per draft, type: splitOut, after: "Any drafts?:true", params: {fieldToSplitOut: data, options: {}}}
+  - name: Read invoice
+    type: httpRequest
+    note: The list has no lines, so each invoice is read in full
+    params:
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.name) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+
+  - name: Plan lookups
+    section: 2. Collect the other two documents
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const docs = $input.all().map((i) => i.json.data);
+      const unique = (list) => { const u = [...new Set(list.filter(Boolean))]; return u.length ? u : ['']; };
+      return [{ json: {
+        now, orders: unique(docs.flatMap((d) => d.items.map((l) => l.purchase_order))), suppliers: unique(docs.map((d) => d.supplier)), invoices: docs.map((d) => d.name),
+        since: new Date(Date.parse(now) - 365 * 86400000).toISOString().slice(0, 10),
+      } }];
+  - name: Read orders
+    type: httpRequest
+    note: What was agreed. One row per order line
+    params:
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Order"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: fields, value: '["name","supplier","currency","status","owner","net_total","total_taxes_and_charges","`tabPurchase Order Item`.`name` as po_line","`tabPurchase Order Item`.`item_group` as item_group","`tabPurchase Order Item`.`stock_qty` as stock_qty","`tabPurchase Order Item`.`net_rate` as net_rate","`tabPurchase Order Item`.`conversion_factor` as conversion_factor"]'}
+          - {name: filters, value: "={{ JSON.stringify([['name', 'in', $json.orders]]) }}"}
+          - {name: limit_page_length, value: "1000"}
+  - name: Read receipts
+    type: httpRequest
+    after: Plan lookups
+    note: What arrived. Returns are negative rows
+    params:
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Receipt"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: fields, value: '["name","`tabPurchase Receipt Item`.`purchase_order_item` as po_line","`tabPurchase Receipt Item`.`stock_qty` as stock_qty","`tabPurchase Receipt Item`.`rejected_qty` as rejected_qty","`tabPurchase Receipt Item`.`conversion_factor` as conversion_factor"]'}
+          - {name: filters, value: "={{ JSON.stringify([['docstatus', '=', 1], ['Purchase Receipt Item', 'purchase_order', 'in', $json.orders]]) }}"}
+          - {name: limit_page_length, value: "1000"}
+  - name: Read billed lines
+    type: httpRequest
+    after: Plan lookups
+    note: What was already invoiced on the same orders
+    params:
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: fields, value: '["name","`tabPurchase Invoice Item`.`po_detail` as po_line","`tabPurchase Invoice Item`.`stock_qty` as stock_qty"]'}
+          - {name: filters, value: "={{ JSON.stringify([['docstatus', '=', 1], ['Purchase Invoice Item', 'purchase_order', 'in', $json.orders]]) }}"}
+          - {name: limit_page_length, value: "1000"}
+  - name: Read posted numbers
+    type: httpRequest
+    after: Plan lookups
+    note: A year of invoice numbers, to catch duplicates typed differently
+    params:
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: fields, value: '["name","supplier","bill_no"]'}
+          - {name: filters, value: "={{ JSON.stringify([['docstatus', '=', 1], ['is_return', '=', 0], ['supplier', 'in', $json.suppliers], ['posting_date', '>=', $json.since]]) }}"}
+          - {name: limit_page_length, value: "1000"}
+  - name: Read earlier decisions
+    type: postgres
+    after: Plan lookups
+    always: true
+    note: So nobody is told the same thing every hour
+    params:
+      operation: executeQuery
+      query: SELECT DISTINCT ON (invoice) invoice, status, stage, reasons FROM ap_match_log WHERE invoice IN (SELECT json_array_elements_text($1::json)) ORDER BY invoice, decided_at DESC
+      options: {queryReplacement: "={{ [JSON.stringify($json.invoices)] }}"}
+  - {name: Wait for all records, type: merge, after: [Read orders, Read receipts, Read billed lines, Read posted numbers, Read earlier decisions], params: {}}
+  - name: Build input
+    type: code
+    code: |
+      const rows = (name) => {
+        const data = $(name).first().json.data;
+        if (data.length >= 1000) throw new Error(`${name} returned 1000 rows or more. Narrow the query before trusting a match`);
+        return data;
+      };
+      const unit = (rate, factor) => Math.round((rate / (factor || 1) + Number.EPSILON) * 1e6) / 1e6; // price per stock unit
+      return [{ json: {
+        now: $('Plan lookups').first().json.now,
+        settings: $('Settings').first().json.rules,
+        invoices: $('Read invoice').all().map((i) => i.json.data).map((d) => ({
+          name: d.name, supplier: d.supplier, supplierName: d.supplier_name, billNo: d.bill_no ?? '', billDate: d.bill_date || d.posting_date,
+          currency: d.currency, conversionRate: d.conversion_rate, charges: d.total_taxes_and_charges ?? 0, total: d.grand_total,
+          lines: d.items.map((l) => ({ item: l.item_code || l.item_name, qty: l.stock_qty, price: unit(l.net_rate, l.conversion_factor), order: l.purchase_order ?? null, poLine: l.po_detail ?? null })),
+        })),
+        orderLines: rows('Read orders').map((o) => ({ line: o.po_line, order: o.name, supplier: o.supplier, currency: o.currency, status: o.status, buyer: o.owner, orderNet: o.net_total, orderCharges: o.total_taxes_and_charges ?? 0, itemGroup: o.item_group ?? '', qty: o.stock_qty, price: unit(o.net_rate, o.conversion_factor) })),
+        receipts: rows('Read receipts').map((r) => ({ poLine: r.po_line, accepted: r.stock_qty, rejected: r.rejected_qty * (r.conversion_factor || 1) })),
+        billed: rows('Read billed lines').map((b) => ({ poLine: b.po_line, qty: b.stock_qty })),
+        posted: rows('Read posted numbers').map((p) => ({ name: p.name, supplier: p.supplier, billNo: p.bill_no ?? '' })),
+        earlier: $('Read earlier decisions').all().map((i) => i.json).filter((e) => e.invoice).map((e) => ({ invoice: e.invoice, status: e.status, stage: Number(e.stage), reasons: e.reasons })),
+      } }];
+
+  - {name: Match three documents, section: 3. Decide, type: logic}
+  - {name: "Anything new?", type: if, when: "$json.changes.length > 0"}
+  - {name: One item per change, type: splitOut, after: "Anything new?:true", params: {fieldToSplitOut: changes, options: {}}}
+  - {name: Route by outcome, type: switch, route: "['post', 'dispute', 'block', 'chase', 'quiet'].indexOf($json.route)", outputs: 5}
+  - name: Post run summary
+    type: slack
+    after: "Anything new?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.summary }}"}
+
+  - name: Post invoice
+    section: 4. Post, dispute or chase
+    type: httpRequest
+    after: "Route by outcome:0"
+    note: Books the payable. Payment is a separate step in ERPNext
+    params:
+      method: PUT
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ docstatus: 1 }) }}"
+  - name: Hold disputed invoice
+    type: httpRequest
+    after: "Route by outcome:1"
+    params:
+      method: PUT
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ on_hold: 1, hold_comment: $json.reasons.join('; ') }) }}"
+  - name: Email buyer
+    type: gmail
+    note: The person who raised the order
+    params: {sendTo: "={{ $('One item per change').item.json.to }}", subject: "={{ $('One item per change').item.json.subject }}", emailType: text, message: "={{ $('One item per change').item.json.text }}"}
+  - name: Hold blocked invoice
+    type: httpRequest
+    after: "Route by outcome:2"
+    params:
+      method: PUT
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ on_hold: 1, hold_comment: $json.reasons.join('; ') }) }}"
+  - name: Alert accounts payable
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: {{ $('One item per change').item.json.text }}"}
+  - name: Chase the receipt
+    type: gmail
+    after: "Route by outcome:3"
+    note: Stores first, then the buyer
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Save decision
+    type: postgres
+    after: [Post invoice, Email buyer, Alert accounts payable, Chase the receipt, "Route by outcome:4"]
+    note: Runs after the action, so a failed action is tried again
+    params:
+      operation: executeQuery
+      query: INSERT INTO ap_match_log (invoice, status, stage, reasons, decided_at) VALUES ($1, $2, $3::int, $4, $5::timestamptz) RETURNING invoice
+      options: {queryReplacement: "={{ [$('One item per change').item.json.invoice, $('One item per change').item.json.status, $('One item per change').item.json.stage, $('One item per change').item.json.reasons.join('; '), $('Build input').first().json.now] }}"}
+
+  - {name: "Any large matches?", section: 5. Approve large invoices, type: if, after: Match three documents, when: "$json.approvals.length > 0"}
+  - name: Ask finance
+    type: slack
+    after: "Any large matches?:true"
+    note: One message for all large matches
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.approvalText }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 45, resumeUnit: minutes}}}
+  - {name: "Decision made?", type: if, when: "typeof $json.data?.approved === 'boolean'"}
+  - {name: "Approved?", type: if, after: "Decision made?:true", when: "$json.data.approved"}
+  - name: Approved invoices
+    type: code
+    after: "Approved?:true"
+    code: "return $('Match three documents').first().json.approvals.map((json) => ({ json }));"
+  - name: Post approved invoice
+    type: httpRequest
+    params:
+      method: PUT
+      url: "={{ $('Settings').first().json.erpUrl }}/api/resource/Purchase%20Invoice/{{ encodeURIComponent($json.invoice) }}"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ docstatus: 1 }) }}"
+  - name: Save approval
+    type: postgres
+    params:
+      operation: executeQuery
+      query: INSERT INTO ap_match_log (invoice, status, stage, reasons, decided_at) VALUES ($1, 'match', 0, 'approved by finance', $2::timestamptz) RETURNING invoice
+      options: {queryReplacement: "={{ [$('Approved invoices').item.json.invoice, $('Build input').first().json.now] }}"}
+  - name: Save refusal
+    type: postgres
+    after: "Approved?:false"
+    note: Remembered, so the question is not asked again
+    params:
+      operation: executeQuery
+      query: INSERT INTO ap_match_log (invoice, status, stage, reasons, decided_at) SELECT value, 'declined', 0, 'declined by finance', $2::timestamptz FROM json_array_elements_text($1::json) RETURNING invoice
+      options: {queryReplacement: "={{ [JSON.stringify($('Match three documents').first().json.approvals.map((a) => a.invoice)), $('Build input').first().json.now] }}"}
+  - name: Confirm refusal
+    type: slack
+    after: "Approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=Not posted. These stay as drafts for accounts payable:\n{{ $('Match three documents').first().json.approvals.map((a) => '- ' + a.head).join('\\n') }}"}

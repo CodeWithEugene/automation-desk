@@ -1,0 +1,237 @@
+nodes:
+  - name: Every week
+    section: 1. Pick a backup
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: weeks, triggerAtDay: [2], triggerAtHour: 6}]}}
+  - name: Settings
+    type: set
+    json:
+      clusterId: 9cc10173-e9ea-4176-9dbc-a4cee4c4ff30
+      databaseName: shop
+      runnerIp: 203.0.113.10
+      firstWaitMinutes: 20
+      secondWaitMinutes: 40
+      channel: "#database"
+      escalationChannel: "#engineering-leads"
+      ownerEmail: database-owner@example.com
+      jiraProjectId: "10000"
+      jiraIssueTypeId: "10001"
+      rpoHours: 26
+      rtoMinutes: 60
+      minSizePct: 70
+      maxRowGapPct: 0.5
+      maxLagMinutes: 60
+      escalateAfter: 2
+      tables: [{name: public.orders, timeColumn: created_at}, {name: public.customers, timeColumn: created_at}, {name: public.payments, timeColumn: paid_at}]
+  - name: Read earlier drills
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "startedAt", status, to_char(backup_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "backupAt", copy_id AS "copyId"
+        FROM restore_drills WHERE cluster_id = $1 AND status <> 'skipped' ORDER BY started_at DESC LIMIT 20
+      options: {queryReplacement: "={{ [$json.clusterId] }}"}
+  - name: List backups
+    type: httpRequest
+    after: Settings
+    params: {url: "=https://api.digitalocean.com/v2/databases/{{ $json.clusterId }}/backups", authentication: genericCredentialType, genericAuthType: httpHeaderAuth, options: {}}
+  - name: Read source cluster
+    type: httpRequest
+    after: Settings
+    params: {url: "=https://api.digitalocean.com/v2/databases/{{ $json.clusterId }}", authentication: genericCredentialType, genericAuthType: httpHeaderAuth, options: {}}
+  - name: Find old copies
+    type: httpRequest
+    after: Settings
+    note: Copies left behind by a crashed or paused drill
+    params: {url: "https://api.digitalocean.com/v2/databases?tag_name=restore-drill", authentication: genericCredentialType, genericAuthType: httpHeaderAuth, options: {}}
+  - name: Wait for facts
+    type: merge
+    after: [Read earlier drills, List backups, Read source cluster, Find old copies]
+    params: {}
+  - name: Plan drill
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const settings = $('Settings').first().json;
+      const source = $('Read source cluster').first().json.database;
+      const earlier = $('Read earlier drills').all().map((i) => i.json).filter((d) => d.startedAt);
+      const iso = (s) => `${new Date(s).toISOString().slice(0, 19)}Z`;
+      const backups = $('List backups').first().json.backups.map((b) => ({ raw: b.created_at, createdAt: iso(b.created_at), sizeGb: b.size_gigabytes })).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+      const [latest, previous] = backups;
+      const alreadyTested = Boolean(latest) && earlier.some((d) => d.backupAt === latest.createdAt);
+      const fresh = Boolean(latest) && Date.parse(now) - Date.parse(latest.createdAt) <= settings.rpoHours * 3600000;
+      return [{ json: {
+        now, cluster: { id: source.id, name: source.name }, earlier: earlier.map(({ startedAt, status }) => ({ startedAt, status })),
+        backup: latest ? { createdAt: latest.createdAt, sizeGb: latest.sizeGb, previousSizeGb: previous?.sizeGb ?? null, alreadyTested } : null,
+        leftovers: ($('Find old copies').first().json.databases ?? []).map((d) => ({ name: d.name, createdAt: iso(d.created_at) })),
+        // A tested backup is skipped only while it is fresh. If no newer one appeared in time, that is the finding.
+        done: alreadyTested && fresh, restorable: Boolean(latest) && !alreadyTested,
+        request: latest ? {
+          name: `restore-drill-${source.name}-${now.slice(0, 10).replaceAll('-', '')}`.slice(0, 60), engine: source.engine, version: source.version, region: source.region, size: source.size, storage_size_mib: source.storage_size_mib, num_nodes: 1,
+          tags: ['restore-drill'], rules: [{ type: 'ip_addr', value: settings.runnerIp }], backup_restore: { database_name: source.name, backup_created_at: latest.raw },
+        } : null,
+      } }];
+  - {name: "Something to test?", type: if, when: "!$json.done"}
+  - name: Log skipped drill
+    type: postgres
+    after: "Something to test?:false"
+    params:
+      operation: executeQuery
+      query: "INSERT INTO restore_drills (cluster_id, started_at, status, backup_at) VALUES ($1, $2::timestamptz, 'skipped', $3::timestamptz) RETURNING id"
+      options: {queryReplacement: "={{ [$json.cluster.id, $json.now, $json.backup.createdAt] }}"}
+  - {name: "Untested backup?", type: if, after: "Something to test?:true", when: "$json.restorable"}
+
+  - name: Create test copy
+    section: 2. Restore into a new cluster
+    type: httpRequest
+    after: "Untested backup?:true"
+    note: One node, tagged, reachable only from the runner
+    params:
+      method: POST
+      url: https://api.digitalocean.com/v2/databases
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.request) }}"
+      options: {}
+  - name: Wait for restore
+    type: wait
+    params: {amount: "={{ $('Settings').first().json.firstWaitMinutes }}", unit: minutes}
+  - name: Check copy
+    type: httpRequest
+    params: {url: "=https://api.digitalocean.com/v2/databases/{{ $('Create test copy').first().json.database.id }}", authentication: genericCredentialType, genericAuthType: httpHeaderAuth, options: {}}
+  - {name: "Online?", type: if, when: "$json.database.status === 'online'"}
+  - name: Wait longer
+    type: wait
+    after: "Online?:false"
+    params: {amount: "={{ $('Settings').first().json.secondWaitMinutes }}", unit: minutes}
+  - name: Check copy again
+    type: httpRequest
+    params: {url: "=https://api.digitalocean.com/v2/databases/{{ $('Create test copy').first().json.database.id }}", authentication: genericCredentialType, genericAuthType: httpHeaderAuth, options: {}}
+  - name: Copy details
+    type: code
+    after: ["Online?:true", Check copy again]
+    note: Restore time runs from the create request to this check
+    code: |
+      const copy = $input.first().json.database;
+      const started = $('Create test copy').first().json.database.created_at;
+      const { host, port, user, password } = copy.connection ?? {};
+      return [{ json: { copyId: copy.id, online: copy.status === 'online', minutes: Math.floor((Date.parse(new Date().toISOString()) - Date.parse(started)) / 60000), host, port, user, password } }];
+  - {name: "Copy usable?", type: if, when: $json.online}
+
+  - name: Measure source
+    section: 3. Compare with the source
+    type: postgres
+    after: "Copy usable?:true"
+    note: Read-only user. Counts rows up to the backup time
+    params: &measure
+      operation: executeQuery
+      query: |-
+        WITH wanted AS (SELECT name, "timeColumn", to_regclass(name) AS rel FROM jsonb_to_recordset($1::jsonb) AS t(name text, "timeColumn" text)),
+        ours AS (SELECT oid FROM pg_namespace WHERE nspname <> 'information_schema' AND nspname !~ '^pg_')
+        SELECT 'table' AS kind, w.name, (xpath('/row/n/text()', q.x))[1]::text::float8 AS count, (xpath('/row/newest/text()', q.x))[1]::text AS newest
+        FROM wanted w LEFT JOIN LATERAL (SELECT query_to_xml(format('SELECT count(*) AS n, to_char(max(%1$I) AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS"Z"'') AS newest FROM %2$s WHERE %1$I <= %3$L::timestamptz', w."timeColumn", w.rel, $2::text), false, true, '') AS x WHERE w.rel IS NOT NULL) q ON true
+        UNION ALL SELECT 'objects', 'tables', count(*)::float8, NULL FROM pg_class WHERE relkind IN ('r', 'p') AND relnamespace IN (SELECT oid FROM ours)
+        UNION ALL SELECT 'objects', 'indexes', count(*)::float8, NULL FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace IN (SELECT oid FROM ours)
+        UNION ALL SELECT 'objects', 'constraints', count(*)::float8, NULL FROM pg_constraint WHERE connamespace IN (SELECT oid FROM ours)
+        UNION ALL SELECT 'objects', 'functions', count(*)::float8, NULL FROM pg_proc WHERE pronamespace IN (SELECT oid FROM ours)
+        UNION ALL SELECT 'objects', 'invalid indexes', count(*)::float8, NULL FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE NOT i.indisvalid AND c.relnamespace IN (SELECT oid FROM ours)
+      options: {queryReplacement: "={{ [JSON.stringify($('Settings').first().json.tables), $('Plan drill').first().json.backup.createdAt] }}"}
+  - name: Measure copy
+    type: postgres
+    after: "Copy usable?:true"
+    note: Credential fields use expressions such as $json.host
+    params: *measure
+  - name: Wait for both
+    type: merge
+    after: [Measure source, Measure copy]
+    params: {}
+  - name: Build input
+    type: code
+    after: ["Untested backup?:false", "Copy usable?:false", Wait for both]
+    code: |
+      const { now, cluster, backup, earlier, leftovers, restorable } = $('Plan drill').first().json;
+      const { rpoHours, rtoMinutes, minSizePct, maxRowGapPct, maxLagMinutes, escalateAfter, tables } = $('Settings').first().json;
+      const copy = restorable ? $('Copy details').first().json : null;
+      const measured = (name) => (copy?.online ? $(name).all().map((i) => i.json) : []);
+      return [{ json: {
+        now, cluster, backup, earlier, leftovers, restore: copy && { copyId: copy.copyId, online: copy.online, minutes: copy.minutes },
+        source: measured('Measure source'), restored: measured('Measure copy'), settings: { rpoHours, rtoMinutes, minSizePct, maxRowGapPct, maxLagMinutes, escalateAfter, tables },
+      } }];
+
+  - {name: Judge the backup, section: 4. Decide and record, type: logic}
+  - name: Save drill
+    type: postgres
+    note: Evidence is kept before anyone is asked anything
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO restore_drills (cluster_id, started_at, status, backup_at, backup_age_hours, restore_minutes, copy_id, findings, tables)
+        SELECT "clusterId", "startedAt", status, "backupAt", "backupAgeHours", "restoreMinutes", "copyId", findings, tables
+        FROM jsonb_to_record($1::jsonb) AS r("clusterId" text, "startedAt" timestamptz, status text, "backupAt" timestamptz, "backupAgeHours" numeric, "restoreMinutes" numeric, "copyId" text, findings jsonb, tables jsonb)
+        RETURNING id
+      options:
+        queryReplacement: "={{ [JSON.stringify({ clusterId: $('Build input').first().json.cluster.id, startedAt: $('Build input').first().json.now, status: $json.status, backupAt: $('Build input').first().json.backup?.createdAt ?? null, backupAgeHours: $json.backupAgeHours, restoreMinutes: $json.restoreMinutes, copyId: $json.copyId, findings: $json.findings, tables: $json.tables })] }}"
+  - {name: Route by result, type: switch, route: "['pass', 'degraded', 'fail'].indexOf($('Judge the backup').first().json.status)", outputs: 3}
+
+  - name: Post result
+    section: 5. Tell people
+    type: slack
+    after: ["Route by result:0", "Route by result:1", "Route by result:2"]
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "={{ $('Judge the backup').first().json.message }}"}
+  - name: Open ticket
+    type: jira
+    after: ["Route by result:1", "Route by result:2"]
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Restore drill for {{ $('Build input').first().json.cluster.name }}: {{ $('Judge the backup').first().json.status }}"
+      additionalFields: {description: "={{ $('Judge the backup').first().json.message }}"}
+  - name: Email data owner
+    type: gmail
+    after: "Route by result:2"
+    params: {sendTo: "={{ $('Settings').first().json.ownerEmail }}", subject: "=Backup of {{ $('Build input').first().json.cluster.name }} could not be verified", emailType: text, message: "={{ $('Judge the backup').first().json.message }}"}
+  - {name: "Failing repeatedly?", type: if, after: "Route by result:2", when: "$('Judge the backup').first().json.escalate"}
+  - name: Escalate
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.escalationChannel }}"}, text: "=:rotating_light: {{ $('Judge the backup').first().json.message }}"}
+
+  - {name: "Failed copy to keep?", section: 6. Clean up, type: if, after: "Route by result:2", when: "Boolean($('Judge the backup').first().json.copyId)"}
+  - name: Ask to delete copy
+    type: slack
+    note: No answer within 2 days keeps the copy, and the next drill lists it
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}
+      message: "=The failed copy {{ $('Plan drill').first().json.request.name }} is still running, so you can look into it. It holds production data and costs money.\n\nDelete it now?"
+      approvalOptions: {values: {approvalType: double, approveLabel: Delete, disapproveLabel: Keep}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 2, resumeUnit: days}}}
+  - {name: "Delete it?", type: if, when: "$json.data?.approved === true"}
+  - name: Say it stays
+    type: slack
+    after: "Delete it?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "=The copy {{ $('Plan drill').first().json.request.name }} stays. Delete it by hand when you are done."}
+  - {name: "Copy made?", type: if, after: ["Route by result:0", "Route by result:1"], when: "Boolean($('Judge the backup').first().json.copyId)"}
+  - name: Confirm target
+    type: code
+    after: ["Copy made?:true", "Delete it?:true"]
+    note: Refuses anything that is not a drill copy
+    code: |
+      const copy = $('Create test copy').first().json.database;
+      if (!copy.name.startsWith('restore-drill-') || copy.id === $('Settings').first().json.clusterId) throw new Error(`Refusing to delete ${copy.name}`);
+      return [{ json: { copyId: copy.id, name: copy.name } }];
+  - name: Delete copy
+    type: httpRequest
+    always: true
+    params: {method: DELETE, url: "=https://api.digitalocean.com/v2/databases/{{ $json.copyId }}", authentication: genericCredentialType, genericAuthType: httpHeaderAuth, options: {}}
+  - {name: Let deletion finish, type: wait, params: {amount: 2, unit: minutes}}
+  - name: List remaining copies
+    type: httpRequest
+    params: {url: "https://api.digitalocean.com/v2/databases?tag_name=restore-drill", authentication: genericCredentialType, genericAuthType: httpHeaderAuth, options: {}}
+  - {name: "Still there?", type: if, when: "($json.databases ?? []).some((d) => d.id === $('Confirm target').first().json.copyId)"}
+  - name: Warn about copy
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.channel }}"}, text: "=:warning: {{ $('Confirm target').first().json.name }} was deleted but is still listed. Check it by hand, because it holds production data."}

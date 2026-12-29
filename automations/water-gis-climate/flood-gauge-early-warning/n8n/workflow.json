@@ -1,0 +1,2373 @@
+{
+  "name": "Flood gauge early warning",
+  "nodes": [
+    {
+      "id": "b4ecb81e-1029-5a3f-a58c-0e076292f37a",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Flood gauge early warning\nEvery 15 minutes, reads river gauges and official forecasts, turns stage, rate of rise and expected crest into one flood level per site, and tells the right people when that level changes.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with a Gauges tab: nwsId, usgsId, name, contactEmail, riseFtPerHour, actionFt, minorFt, moderateFt, majorFt. Find both IDs on the gauge page at water.noaa.gov. Leave stages blank to use the official ones.\n2. Create the state table: CREATE TABLE flood_state (gauge_id text PRIMARY KEY, level int NOT NULL, opened_at timestamptz, notified_at timestamptz, peak_ft numeric, page_key text, escalated_at timestamptz, faults text, faults_at timestamptz, stages jsonb).\n3. Create the log table: CREATE TABLE flood_log (decided_at timestamptz, gauge_id text, level int, basis text, action text, stage_ft numeric, rate_ft_per_hour numeric, crest_ft numeric, faults text, PRIMARY KEY (decided_at, gauge_id)).\n4. Request a free USGS API key and store it as a header credential named X-Api-Key. Connect Google Sheets, Postgres, PagerDuty, Slack, Gmail and Jira. For the code versions, PAGERDUTY_AUTH holds the whole header value, Token token=...\n5. Create a check at healthchecks.io or a similar watchdog with a 15 minute period and a 30 minute grace time, and put its address in Settings.\n6. Replay a past flood for each gauge, set riseFtPerHour from it, and agree with each contact what every level means on their site.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 590
+      }
+    },
+    {
+      "id": "32db6355-1200-5b14-af97-e06386e3583b",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 940,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "0675aae4-e76c-5a2c-9d80-8acb164c540d",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect stages, forecasts and memory",
+        "width": 940,
+        "height": 1090,
+        "color": 3
+      }
+    },
+    {
+      "id": "778f1563-1731-51fa-821c-495b52ce860a",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 220,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "beb9f0b6-8331-5e9a-8103-9d38e9525be1",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2270,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Tell people about the water",
+        "width": 940,
+        "height": 1090,
+        "color": 5
+      }
+    },
+    {
+      "id": "4076ee57-3bb7-5582-9fa3-0ba3a284bc54",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3290,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Look after the gauges",
+        "width": 700,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "772a9b73-ba35-5fd7-bbb8-8142813a97c7",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4070,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Escalate unanswered pages",
+        "width": 460,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "66dbe825-a1c7-5d1b-a71f-607e74a99b76",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4610,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Remember and prove the run finished",
+        "width": 220,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "d90d5741-826a-5375-a795-60f33091750d",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "notes": "Most USGS gauges record every 15 minutes",
+      "notesInFlow": true
+    },
+    {
+      "id": "a7e73f97-e07d-5b27-bc82-0d6b534494e5",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#flood-watch\",\n  \"deputyEmail\": \"deputy@example.com\",\n  \"pagerDutyService\": \"YOUR_SERVICE_ID\",\n  \"pagerDutyFrom\": \"duty@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"heartbeatUrl\": \"https://hc-ping.com/YOUR_CHECK_ID\",\n  \"defaultRiseLimit\": 1,\n  \"limits\": {\n    \"spikeFt\": 2,\n    \"staleMinutes\": 120,\n    \"rateWindowHours\": 2,\n    \"projectionHours\": 3,\n    \"lookaheadHours\": 48,\n    \"forecastFirmHours\": 24,\n    \"forecastMaxAgeHours\": 30,\n    \"hysteresisFt\": 0.3,\n    \"holdMinutes\": 180,\n    \"updateHours\": 6,\n    \"ackMinutes\": 15,\n    \"datumToleranceFt\": 0.5\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f39f0fb9-2ed2-5c58-9b84-b9b888289027",
+      "name": "Read gauge list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Gauges"
+        }
+      }
+    },
+    {
+      "id": "24262a5d-2a33-5638-b03b-bdba3d71711d",
+      "name": "Plan requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst seen = new Set();\n// A sheet may turn 03085152 into a number and lose the zero.\nconst gauges = $input.all().map((i) => ({ ...i.json, usgsId: String(i.json.usgsId).padStart(8, '0') })).filter((g) => g.nwsId && !seen.has(g.nwsId) && seen.add(g.nwsId));\nif (!gauges.length) throw new Error('The Gauges tab has no rows with an nwsId');\nreturn [{ json: { now, gauges, usgsIds: gauges.map((g) => `USGS-${g.usgsId}`).join(',') } }];"
+      },
+      "notes": "A gauge listed twice is used once",
+      "notesInFlow": true
+    },
+    {
+      "id": "9465224d-af49-5ade-aec2-199f1898efd1",
+      "name": "Read gauge state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT gauge_id, level, to_char(opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"') AS opened_at, to_char(notified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"') AS notified_at, peak_ft::float8 AS peak_ft, page_key, to_char(escalated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"') AS escalated_at, faults, to_char(faults_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"') AS faults_at, stages FROM flood_state"
+      },
+      "alwaysOutputData": true,
+      "notes": "What earlier runs saw and sent",
+      "notesInFlow": true
+    },
+    {
+      "id": "73bd1319-e63f-5f23-93bb-f39fc61a1632",
+      "name": "Fetch USGS stages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous/items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "f",
+              "value": "json"
+            },
+            {
+              "name": "monitoring_location_id",
+              "value": "={{ $json.usgsIds }}"
+            },
+            {
+              "name": "parameter_code",
+              "value": "00065"
+            },
+            {
+              "name": "time",
+              "value": "PT6H"
+            },
+            {
+              "name": "properties",
+              "value": "monitoring_location_id,time_series_id,time,value,unit_of_measure"
+            },
+            {
+              "name": "limit",
+              "value": "10000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "One request for all gauges",
+      "notesInFlow": true
+    },
+    {
+      "id": "8d0fe59c-3f60-5f20-906b-221c3a27ab34",
+      "name": "Fetch open pages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        400
+      ],
+      "parameters": {
+        "url": "https://api.pagerduty.com/incidents",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "pagerDutyApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "service_ids[]",
+              "value": "={{ $('Settings').first().json.pagerDutyService }}"
+            },
+            {
+              "name": "statuses[]",
+              "value": "triggered"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Triggered means nobody has acknowledged it",
+      "notesInFlow": true
+    },
+    {
+      "id": "bddb9afa-c95b-55a5-ab5c-ca78a614a105",
+      "name": "One item per gauge",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1020,
+        600
+      ],
+      "parameters": {
+        "fieldToSplitOut": "gauges",
+        "options": {}
+      }
+    },
+    {
+      "id": "1d497c6d-41ea-5174-a53d-ea395158b0dc",
+      "name": "Fetch flood stages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        600
+      ],
+      "parameters": {
+        "url": "=https://api.water.noaa.gov/nwps/v1/gauges/{{ encodeURIComponent($json.nwsId) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Also gives a second reading of the same water",
+      "notesInFlow": true
+    },
+    {
+      "id": "4d89af09-0457-5352-ae64-6b4b647c9263",
+      "name": "Fetch river forecast",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        800
+      ],
+      "parameters": {
+        "url": "=https://api.water.noaa.gov/nwps/v1/gauges/{{ encodeURIComponent($json.nwsId) }}/stageflow/forecast",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Many small streams have none",
+      "notesInFlow": true
+    },
+    {
+      "id": "148c8c9d-472d-50fd-a8b7-a21394376445",
+      "name": "Wait for all sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 5
+      }
+    },
+    {
+      "id": "8162a190-a9e0-5144-8ee4-797afaaf0128",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, gauges } = $('Plan requests').first().json;\nconst settings = $('Settings').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst [states, stages, forecasts] = [all('Read gauge state'), all('Fetch flood stages'), all('Fetch river forecast')];\nconst usgs = $('Fetch USGS stages').first().json.features.map((f) => f.properties);\nconst iso = (t) => new Date(t).toISOString().slice(0, 16) + 'Z';\nconst real = (v) => (typeof v === 'number' && v > -900 ? v : null); // the NWS writes -999 and -9999 for \"none\"\nconst limit = (v) => (typeof v === 'number' ? v : null);\n\n// A site can carry several stage sensors, such as pool and tailwater. Use the one that agrees with the NWS.\nconst readingsOf = (g, nws) => {\n  const series = new Map();\n  for (const p of usgs) {\n    const ft = p.value === null || p.value === '' ? NaN : Number(p.value);\n    if (p.monitoring_location_id !== `USGS-${g.usgsId}` || p.unit_of_measure !== 'ft' || !(ft > -900)) continue;\n    if (!series.has(p.time_series_id)) series.set(p.time_series_id, new Map());\n    series.get(p.time_series_id).set(iso(p.time), ft);\n  }\n  const lists = [...series].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([, m]) => [...m].map(([time, ft]) => ({ time, ft })).sort((a, b) => (a.time < b.time ? -1 : 1)));\n  const gap = (list) => (nws ? Math.abs(list.at(-1).ft - nws.ft) : 0);\n  return lists.reduce((best, list) => (best === null || gap(list) < gap(best) ? list : best), null) ?? [];\n};\n\nreturn [{ json: {\n  now: iso(now),\n  gauges: gauges.map((g, i) => {\n    const s = states.find((r) => r.gauge_id === g.nwsId) ?? {};\n    const [nwsStages, seen, f] = [stages[i].flood?.categories ?? {}, stages[i].status?.observed ?? {}, forecasts[i]];\n    const nws = real(seen.primary) !== null && seen.primaryUnit === 'ft' ? { ft: seen.primary, time: iso(seen.validTime) } : null;\n    const points = f.primaryUnits === 'ft' ? f.data.filter((p) => real(p.primary) !== null).map((p) => ({ time: iso(p.validTime), ft: p.primary })) : [];\n    return {\n      id: g.nwsId, name: g.name, contact: g.contactEmail ?? '', riseLimit: limit(g.riseFtPerHour) ?? settings.defaultRiseLimit,\n      stages: ['action', 'minor', 'moderate', 'major'].map((c, n) => limit(g[`${c}Ft`]) ?? real(nwsStages[c]?.stage) ?? s.stages?.[n] ?? null),\n      nws, readings: readingsOf(g, nws), forecast: points.length ? { issued: iso(f.issuedTime), points } : null,\n      state: { level: s.level ?? 0, openedAt: s.opened_at ?? null, notifiedAt: s.notified_at ?? null, peakFt: s.peak_ft ?? null, pageKey: s.page_key ?? null, escalatedAt: s.escalated_at ?? null, faults: s.faults ? s.faults.split(',') : [], faultsAt: s.faults_at ?? null },\n    };\n  }),\n  openPages: $('Fetch open pages').first().json.incidents.map((p) => ({ key: p.incident_key, createdAt: iso(p.created_at) })),\n  settings: settings.limits,\n} }];"
+      }
+    },
+    {
+      "id": "56d06ea1-778c-5a03-88cb-4e9afc44bd84",
+      "name": "Assess every gauge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst LABELS = ['No flooding', 'Action stage', 'Minor flooding', 'Moderate flooding', 'Major flooding'];\nconst NOTICE = 'Automated notice from provisional gauge data. Follow official National Weather Service warnings.';\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;\nconst utc = (t) => `${t.slice(0, 10)} ${t.slice(11, 16)} UTC`;\n\n// Drops one-reading spikes. A jump in the newest reading cannot be judged yet, so it is held back and reported.\nfunction clean(readings, spikeFt) {\n  const kept = readings.filter((r, i) => {\n    const [a, b] = [readings[i - 1], readings[i + 1]];\n    if (!a || !b) return true;\n    const [up, down] = [r.ft - a.ft, r.ft - b.ft];\n    return !(Math.abs(up) > spikeFt && Math.abs(down) > spikeFt && up * down > 0 && Math.abs(a.ft - b.ft) <= spikeFt);\n  });\n  const [last, before] = [kept.at(-1), kept.at(-2)];\n  if (!before || Math.abs(last.ft - before.ft) <= spikeFt || minutes(before.time, last.time) > 30) return { kept, jump: null };\n  return { kept: kept.slice(0, -1), jump: { from: before.ft, to: last.ft } };\n}\n\n// Least-squares slope in ft per hour, so that waves and rounding do not look like a rise.\nfunction riseRate(readings, windowHours) {\n  if (!readings.length) return null;\n  const end = readings.at(-1).time;\n  const points = readings.map((r) => ({ x: -minutes(r.time, end) / 60, y: r.ft })).filter((p) => p.x >= -windowHours);\n  if (points.length < 4 || -points[0].x < windowHours / 2) return null;\n  const mean = (key) => points.reduce((s, p) => s + p[key], 0) / points.length;\n  const [mx, my] = [mean('x'), mean('y')];\n  return points.reduce((s, p) => s + (p.x - mx) * (p.y - my), 0) / points.reduce((s, p) => s + (p.x - mx) * (p.x - mx), 0);\n}\n\nfunction assess(g, now, openPages, cfg) {\n  const { state } = g;\n  const faults = [];\n  const known = g.stages.filter((s) => s !== null);\n  const ordered = known.every((s, i) => i === 0 || s > known[i - 1]);\n  const stages = ordered ? g.stages : [null, null, null, null];\n  const usable = ordered && known.length > 0;\n  const category = (ft) => stages.reduce((level, s, i) => (s !== null && ft >= s ? i + 1 : level), 0);\n\n  const { kept, jump } = clean(g.readings, cfg.spikeFt);\n  const newest = kept.at(-1) ?? null;\n  const age = newest ? minutes(newest.time, now) : null;\n  const stage = newest && age <= cfg.staleMinutes ? newest.ft : null;\n  const rate = stage === null ? null : riseRate(kept, cfg.rateWindowHours);\n\n  if (!newest) faults.push({ code: 'no-data', text: 'no usable reading in the last 6 hours' });\n  else if (stage === null) faults.push({ code: 'stale', text: `the last reading, ${newest.ft} ft, is ${round(age / 60)} h old` });\n  if (jump) faults.push({ code: 'jump', text: `jumped from ${jump.from} to ${jump.to} ft in one reading, waiting for the next reading to confirm it` });\n  if (!ordered) faults.push({ code: 'order', text: 'flood stages are out of order' });\n  else if (!usable) faults.push({ code: 'stages', text: 'no flood stages in the gauge list or from the National Weather Service' });\n  if (!g.contact) faults.push({ code: 'contact', text: 'no contact email in the gauge list' });\n  // The two services should show the same water. If not, the stages may belong to another datum or sensor.\n  if (g.nws && kept.length) {\n    const near = kept.reduce((best, r) => (Math.abs(minutes(r.time, g.nws.time)) < Math.abs(minutes(best.time, g.nws.time)) ? r : best));\n    if (Math.abs(minutes(near.time, g.nws.time)) <= 30 && Math.abs(round(near.ft - g.nws.ft, 2)) > cfg.datumToleranceFt) {\n      faults.push({ code: 'datum', text: `USGS reads ${near.ft} ft where the National Weather Service shows ${g.nws.ft} ft, so the flood stages may not apply` });\n    }\n  }\n\n  const observed = stage === null ? 0 : category(stage);\n  const next = stages.findIndex((s, i) => i + 1 > observed && s !== null) + 1; // 0 when there is none\n  let [projected, fastOnly] = [0, false];\n  if (rate !== null && rate >= g.riseLimit) {\n    const ahead = category(stage + rate * cfg.projectionHours);\n    projected = Math.max(1, Math.min(ahead, next || observed)); // a straight line is trusted for one category only\n    fastOnly = ahead === 0;\n  }\n  let [crest, forecast] = [null, 0];\n  if (g.forecast && minutes(g.forecast.issued, now) <= cfg.forecastMaxAgeHours * 60) {\n    const points = g.forecast.points.filter((p) => minutes(now, p.time) > 0 && minutes(now, p.time) <= cfg.lookaheadHours * 60);\n    crest = points.reduce((best, p) => (best === null || p.ft > best.ft ? p : best), null);\n    forecast = crest ? category(crest.ft) : 0;\n    if (forecast > 1 && minutes(now, points.find((p) => p.ft >= stages[forecast - 1]).time) > cfg.forecastFirmHours * 60) forecast = 1;\n  }\n\n  let level = Math.max(observed, projected, forecast);\n  let basis = level === 0 ? 'none' : observed === level ? 'observed' : projected === level ? (fastOnly ? 'rise' : 'projected') : 'forecast';\n  if (state.level > level) {\n    const line = stages[state.level - 1];\n    const blind = stage === null || (!usable && state.level >= 2);\n    if (blind || (line !== null && stage > line - cfg.hysteresisFt) || minutes(state.notifiedAt, now) < cfg.holdMinutes) [level, basis] = [state.level, 'held'];\n  }\n\n  const same = level === state.level;\n  let kind = 'none';\n  if (level > state.level) kind = state.level === 0 ? 'new' : 'raise';\n  else if (level < state.level) kind = level === 0 ? 'clear' : 'lower';\n  else if (level >= 2 && minutes(state.notifiedAt, now) >= cfg.updateHours * 60) kind = 'update';\n\n  const openedAt = level === 0 ? null : state.level === 0 ? now : state.openedAt;\n  const peaks = [state.peakFt, stage].filter((x) => x !== null);\n  const peak = peaks.length ? Math.max(...peaks) : null;\n  const severe = level >= 3 && (kind === 'new' || kind === 'raise');\n  const pageKey = level === 0 ? null : severe ? `flood-${g.id}-${openedAt}-${level}` : state.pageKey;\n\n  let change = null;\n  if (kind !== 'none') {\n    const label = LABELS[level];\n    const title = kind === 'clear' ? `Back below action stage at ${g.name}` : kind === 'lower' ? `Down to ${label.toLowerCase()} at ${g.name}` : kind === 'update' ? `Still ${label.toLowerCase()} at ${g.name}`\n      : basis === 'rise' ? `Fast rise at ${g.name}` : `${label} ${{ observed: 'reached', projected: 'expected soon', forecast: 'forecast' }[basis]} at ${g.name}`;\n    const lines = [];\n    if (stage === null) lines.push('No current reading from this gauge.');\n    else {\n      const r = rate === null ? null : round(rate);\n      const trend = r === null ? 'trend unknown' : r >= 0.1 ? `rising ${r} ft/h` : r <= -0.1 ? `falling ${Math.abs(r)} ft/h` : 'steady';\n      lines.push(`Stage ${stage} ft at ${utc(newest.time)}, ${trend}.`);\n      if (next && kind !== 'clear') {\n        const hours = r !== null && r >= 0.1 ? round((stages[next - 1] - stage) / rate) : null;\n        lines.push(`${LABELS[next]} starts at ${stages[next - 1]} ft${hours !== null && hours <= 24 ? `, about ${hours} h away at this rate` : ''}.`);\n      }\n    }\n    if (crest && category(crest.ft) > 0) lines.push(`Forecast crest ${crest.ft} ft (${LABELS[category(crest.ft)].toLowerCase()}) at ${utc(crest.time)}.`);\n    if (kind === 'clear' && peak !== null) lines.push(`The highest stage seen was ${peak} ft.`);\n    const route = kind === 'clear' ? 'clear' : severe ? 'severe' : Math.max(level, state.level) >= 2 ? 'flood' : 'watch';\n    change = { gaugeId: g.id, name: g.name, kind, route, level, previousLevel: state.level, basis, contact: g.contact, email: Boolean(g.contact) && Math.max(level, state.level) >= 2, pageKey: severe ? pageKey : null, title, text: [...lines, NOTICE].join('\\n') };\n  }\n\n  const codes = faults.map((f) => f.code);\n  const tell = codes.some((c) => !state.faults.includes(c)) || (codes.length > 0 && minutes(state.faultsAt, now) >= 1440);\n  const blindInFlood = state.level >= 2 && (codes.includes('stale') || codes.includes('no-data'));\n  const fault = tell ? {\n    gaugeId: g.id, name: g.name, codes: codes.join(','), page: blindInFlood || (jump !== null && jump.to > jump.from && category(jump.to) >= 2), ticket: codes.some((c) => c !== 'jump'),\n    key: `gauge-${g.id}-${now}`, title: `Gauge problem at ${g.name}${blindInFlood ? ' during high water' : ''}`, text: faults.map((f) => `- ${f.text}`).join('\\n'),\n  } : null;\n\n  const page = openPages.find((p) => p.key === state.pageKey);\n  const waited = page ? Math.floor(minutes(page.createdAt, now)) : 0;\n  const late = state.pageKey !== null && pageKey === state.pageKey && page !== undefined && state.escalatedAt === null && waited >= cfg.ackMinutes;\n  const escalation = late ? { gaugeId: g.id, name: g.name, title: `Unanswered flood page for ${g.name}`, text: `Nobody has acknowledged the page after ${waited} minutes. Current level: ${LABELS[level].toLowerCase()}${stage === null ? ', no current reading' : `, ${stage} ft`}. Please call the duty officer.` } : null;\n\n  const row = {\n    decidedAt: now, gaugeId: g.id, level, basis, action: kind, stageFt: stage, rateFtPerHour: rate === null ? null : round(rate, 2), crestFt: crest ? crest.ft : null,\n    openedAt, notifiedAt: kind === 'none' ? (same && level > 0 ? state.notifiedAt : null) : now, peakFt: level === 0 ? null : peak, pageKey,\n    escalatedAt: late ? now : pageKey === state.pageKey ? state.escalatedAt : null, faults: codes.join(','), faultsAt: tell ? now : codes.length ? state.faultsAt : null, stages: usable ? g.stages : null,\n  };\n  return { change, fault, escalation, row };\n}\n\nmodule.exports = function run({ now, gauges, openPages, settings }) {\n  const results = gauges.map((g) => assess(g, now, openPages, settings));\n  const pick = (key) => results.map((r) => r[key]).filter((x) => x !== null);\n  const [changes, faults, escalations] = [pick('change'), pick('fault'), pick('escalation')];\n  return { highestLevel: Math.max(0, ...results.map((r) => r.row.level)), changes, faults, escalations, rows: pick('row') };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "10e9643d-84db-54fe-bb89-552394a1a0b9",
+      "name": "One item per change",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "changes",
+        "options": {}
+      },
+      "notes": "Nothing passes when no level changed",
+      "notesInFlow": true
+    },
+    {
+      "id": "f4f3db80-cefe-5d60-b292-fa67a507ad24",
+      "name": "Route by severity",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ ['clear', 'watch', 'flood', 'severe'].indexOf($json.route) }}"
+      }
+    },
+    {
+      "id": "4d5ff0b7-8348-5d4e-a344-a517411b48cf",
+      "name": "Page duty officer",
+      "type": "n8n-nodes-base.pagerDuty",
+      "typeVersion": 1,
+      "position": [
+        2820,
+        0
+      ],
+      "parameters": {
+        "title": "={{ $json.title }}",
+        "serviceId": "={{ $('Settings').first().json.pagerDutyService }}",
+        "email": "={{ $('Settings').first().json.pagerDutyFrom }}",
+        "additionalFields": {
+          "incidentKey": "={{ $json.pageKey }}",
+          "urgency": "high",
+          "details": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "ee2a71c3-77fe-5090-9f79-b7f996b9c250",
+      "name": "Post flood alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2820,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:rotating_light: *{{ $json.title }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "a230a457-de3c-5d29-a5cd-f7dc6a63baba",
+      "name": "Post watch note",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2820,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:eyes: *{{ $json.title }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "8e860c3f-0dc9-53b1-93e0-ea1e3217ea57",
+      "name": "Post all clear",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2820,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:white_check_mark: *{{ $json.title }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "c3e16d08-0388-5bcb-b1fa-a2c94765f2fa",
+      "name": "Tell site contact?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2820,
+        800
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8b6baf72-7263-5a10-a13c-01b8706abaf2",
+              "leftValue": "={{ $json.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "notes": "Contacts hear about flooding and its end, not about every watch",
+      "notesInFlow": true
+    },
+    {
+      "id": "c3fdef29-6676-5a44-b561-78481150e615",
+      "name": "Email site contact",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3060,
+        800
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.contact }}",
+        "subject": "={{ $json.title }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "171acdc1-b766-5ec6-a470-92b3cd089c9e",
+      "name": "One item per gauge fault",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "faults",
+        "options": {}
+      }
+    },
+    {
+      "id": "477850ff-2d62-5394-bdff-4563624fa3da",
+      "name": "Blind or jumping in a flood?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f9a33355-9cb9-5c91-80b2-949a4885bcf6",
+              "leftValue": "={{ $json.page }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "40176aa0-27b6-5a1c-bf08-10443ec4b4a1",
+      "name": "Page about gauge",
+      "type": "n8n-nodes-base.pagerDuty",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "title": "={{ $json.title }}",
+        "serviceId": "={{ $('Settings').first().json.pagerDutyService }}",
+        "email": "={{ $('Settings').first().json.pagerDutyFrom }}",
+        "additionalFields": {
+          "incidentKey": "={{ $json.key }}",
+          "urgency": "high",
+          "details": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "6d7aa860-47af-52d3-8e8b-3d3e742fc07f",
+      "name": "Post gauge problem",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3600,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:wrench: *{{ $json.title }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "1cff82cd-364c-593e-ae72-31371eac8d38",
+      "name": "Needs a technician?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3600,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b0c12d60-1c7d-53bd-a012-5bd4b8122d79",
+              "leftValue": "={{ $json.ticket }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ec5a9d88-0d42-5a68-af7d-72ed95253957",
+      "name": "Open repair ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.title }}",
+        "additionalFields": {
+          "description": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "2ba2a22d-7e00-51d1-9b00-864cff6d5624",
+      "name": "One item per unanswered page",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "escalations",
+        "options": {}
+      }
+    },
+    {
+      "id": "4f7f4f6f-70b6-5a24-acb0-78b6b58acbd1",
+      "name": "Email the deputy",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.deputyEmail }}",
+        "subject": "={{ $json.title }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "bcd7411b-8089-5074-8ffa-92a1c273844a",
+      "name": "Post escalation",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4380,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=<!channel> *{{ $json.title }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "f1e773a4-cbb0-5f59-b83c-35301e960b98",
+      "name": "Save gauge state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4680,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO flood_state (gauge_id, level, opened_at, notified_at, peak_ft, page_key, escalated_at, faults, faults_at, stages) SELECT \"gaugeId\", level, \"openedAt\", \"notifiedAt\", \"peakFt\", \"pageKey\", \"escalatedAt\", faults, \"faultsAt\", stages FROM json_to_recordset($1::json) AS r(\"gaugeId\" text, level int, \"openedAt\" timestamptz, \"notifiedAt\" timestamptz, \"peakFt\" numeric, \"pageKey\" text, \"escalatedAt\" timestamptz, faults text, \"faultsAt\" timestamptz, stages jsonb) ON CONFLICT (gauge_id) DO UPDATE SET level = excluded.level, opened_at = excluded.opened_at, notified_at = excluded.notified_at, peak_ft = excluded.peak_ft, page_key = excluded.page_key, escalated_at = excluded.escalated_at, faults = excluded.faults, faults_at = excluded.faults_at, stages = coalesce(excluded.stages, flood_state.stages) RETURNING gauge_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.rows)] }}"
+        }
+      },
+      "notes": "After the messages, so a failed run repeats an alert and never loses one",
+      "notesInFlow": true
+    },
+    {
+      "id": "0c9b4ef0-c9ac-5954-8fd2-d87f88d099de",
+      "name": "Log decisions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4680,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO flood_log (decided_at, gauge_id, level, basis, action, stage_ft, rate_ft_per_hour, crest_ft, faults) SELECT \"decidedAt\", \"gaugeId\", level, basis, action, \"stageFt\", \"rateFtPerHour\", \"crestFt\", faults FROM json_to_recordset($1::json) AS r(\"decidedAt\" timestamptz, \"gaugeId\" text, level int, basis text, action text, \"stageFt\" numeric, \"rateFtPerHour\" numeric, \"crestFt\" numeric, faults text) ON CONFLICT (decided_at, gauge_id) DO NOTHING RETURNING gauge_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.rows)] }}"
+        }
+      },
+      "notes": "One row per gauge and run",
+      "notesInFlow": true
+    },
+    {
+      "id": "717c8a66-01d1-5927-aaa4-83f1a0c01e28",
+      "name": "Ping the watchdog",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4680,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.heartbeatUrl }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Reached only when everything above worked. Silence raises an alarm elsewhere",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read gauge list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read gauge list": {
+      "main": [
+        [
+          {
+            "node": "Plan requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan requests": {
+      "main": [
+        [
+          {
+            "node": "Read gauge state",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch USGS stages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch open pages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per gauge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per gauge": {
+      "main": [
+        [
+          {
+            "node": "Fetch flood stages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch river forecast",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read gauge state": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch USGS stages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch open pages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Fetch flood stages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Fetch river forecast": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Wait for all sources": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Assess every gauge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assess every gauge": {
+      "main": [
+        [
+          {
+            "node": "One item per change",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per gauge fault",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per unanswered page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save gauge state",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log decisions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ping the watchdog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per change": {
+      "main": [
+        [
+          {
+            "node": "Route by severity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by severity": {
+      "main": [
+        [
+          {
+            "node": "Post all clear",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell site contact?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post watch note",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post flood alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell site contact?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Page duty officer",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post flood alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell site contact?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell site contact?": {
+      "main": [
+        [
+          {
+            "node": "Email site contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per gauge fault": {
+      "main": [
+        [
+          {
+            "node": "Blind or jumping in a flood?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post gauge problem",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Needs a technician?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blind or jumping in a flood?": {
+      "main": [
+        [
+          {
+            "node": "Page about gauge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs a technician?": {
+      "main": [
+        [
+          {
+            "node": "Open repair ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per unanswered page": {
+      "main": [
+        [
+          {
+            "node": "Email the deputy",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every 15 minutes": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read gauge list": [
+      {
+        "json": {
+          "nwsId": "PTTP1",
+          "usgsId": "03085152",
+          "name": "Ohio River at Pittsburgh",
+          "contactEmail": "site-a@example.com",
+          "riseFtPerHour": 1,
+          "actionFt": "",
+          "minorFt": "",
+          "moderateFt": "",
+          "majorFt": ""
+        }
+      },
+      {
+        "json": {
+          "nwsId": "CLLP1",
+          "usgsId": "03082500",
+          "name": "Youghiogheny River at Connellsville",
+          "contactEmail": "site-b@example.com",
+          "riseFtPerHour": 2,
+          "actionFt": "",
+          "minorFt": "",
+          "moderateFt": "",
+          "majorFt": ""
+        }
+      },
+      {
+        "json": {
+          "nwsId": "CHRP1",
+          "usgsId": "03075000",
+          "name": "Monongahela River at Charleroi",
+          "contactEmail": "site-c@example.com",
+          "riseFtPerHour": "",
+          "actionFt": "",
+          "minorFt": "",
+          "moderateFt": "",
+          "majorFt": ""
+        }
+      },
+      {
+        "json": {
+          "nwsId": "SHRP1",
+          "usgsId": "03049680",
+          "name": "Allegheny River at Sharpsburg",
+          "contactEmail": "site-d@example.com",
+          "riseFtPerHour": "",
+          "actionFt": "",
+          "minorFt": "",
+          "moderateFt": "",
+          "majorFt": ""
+        }
+      },
+      {
+        "json": {
+          "nwsId": "CARP1",
+          "usgsId": "03085500",
+          "name": "Chartiers Creek at Carnegie",
+          "contactEmail": "site-e@example.com",
+          "riseFtPerHour": 1.5,
+          "actionFt": "",
+          "minorFt": "",
+          "moderateFt": "",
+          "majorFt": ""
+        }
+      },
+      {
+        "json": {
+          "nwsId": "FREP1",
+          "usgsId": "03039040",
+          "name": "Allegheny River at Freeport",
+          "contactEmail": "site-f@example.com",
+          "riseFtPerHour": "",
+          "actionFt": "",
+          "minorFt": "",
+          "moderateFt": "",
+          "majorFt": ""
+        }
+      }
+    ],
+    "Read gauge state": [
+      {
+        "json": {
+          "gauge_id": "PTTP1",
+          "level": 1,
+          "opened_at": "2026-03-04T08:05Z",
+          "notified_at": "2026-03-04T08:05Z",
+          "peak_ft": 18.9,
+          "page_key": null,
+          "escalated_at": null,
+          "faults": "",
+          "faults_at": null,
+          "stages": [
+            18,
+            22,
+            25,
+            28
+          ]
+        }
+      },
+      {
+        "json": {
+          "gauge_id": "CHRP1",
+          "level": 3,
+          "opened_at": "2026-03-04T10:05Z",
+          "notified_at": "2026-03-04T13:35Z",
+          "peak_ft": 31.4,
+          "page_key": "flood-CHRP1-2026-03-04T10:05Z-3",
+          "escalated_at": null,
+          "faults": "",
+          "faults_at": null,
+          "stages": [
+            22.6,
+            28,
+            31,
+            35
+          ]
+        }
+      },
+      {
+        "json": {
+          "gauge_id": "SHRP1",
+          "level": 2,
+          "opened_at": "2026-03-04T10:50Z",
+          "notified_at": "2026-03-04T10:50Z",
+          "peak_ft": 21.4,
+          "page_key": null,
+          "escalated_at": null,
+          "faults": "",
+          "faults_at": null,
+          "stages": [
+            16.3,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      {
+        "json": {
+          "gauge_id": "CARP1",
+          "level": 2,
+          "opened_at": "2026-03-04T02:20Z",
+          "notified_at": "2026-03-04T08:35Z",
+          "peak_ft": 20.4,
+          "page_key": null,
+          "escalated_at": null,
+          "faults": "",
+          "faults_at": null,
+          "stages": [
+            14,
+            20,
+            21,
+            23
+          ]
+        }
+      }
+    ],
+    "Fetch USGS stages": [
+      {
+        "json": {
+          "type": "FeatureCollection",
+          "numberReturned": 63,
+          "features": [
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T12:15:00+00:00",
+                "value": "19.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T12:30:00+00:00",
+                "value": "19.30",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T12:45:00+00:00",
+                "value": "19.60",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T13:00:00+00:00",
+                "value": "27.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T13:15:00+00:00",
+                "value": "20.20",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T13:30:00+00:00",
+                "value": "20.50",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T13:45:00+00:00",
+                "value": "20.80",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T14:00:00+00:00",
+                "value": "21.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085152",
+                "time_series_id": "a1",
+                "time": "2026-03-04T14:15:00+00:00",
+                "value": "21.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T12:15:00+00:00",
+                "value": "14.80",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T12:30:00+00:00",
+                "value": "15.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T12:45:00+00:00",
+                "value": "15.20",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T13:00:00+00:00",
+                "value": "15.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T13:15:00+00:00",
+                "value": "15.60",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T13:30:00+00:00",
+                "value": "15.80",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T13:45:00+00:00",
+                "value": "16.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T14:00:00+00:00",
+                "value": "16.20",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03082500",
+                "time_series_id": "b1",
+                "time": "2026-03-04T14:15:00+00:00",
+                "value": "16.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T12:15:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T12:30:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T12:45:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T13:00:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T13:15:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T13:30:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T13:45:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T14:00:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c1",
+                "time": "2026-03-04T14:15:00+00:00",
+                "value": "9.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T12:15:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T12:30:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T12:45:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T13:00:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T13:15:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T13:30:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T13:45:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T14:00:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03075000",
+                "time_series_id": "c2",
+                "time": "2026-03-04T14:15:00+00:00",
+                "value": "31.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T09:00:00+00:00",
+                "value": "21.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T09:15:00+00:00",
+                "value": "21.05",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T09:30:00+00:00",
+                "value": "21.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T09:45:00+00:00",
+                "value": "21.15",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T10:00:00+00:00",
+                "value": "21.20",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T10:15:00+00:00",
+                "value": "21.25",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T10:30:00+00:00",
+                "value": "21.30",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T10:45:00+00:00",
+                "value": "21.35",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03049680",
+                "time_series_id": "d1",
+                "time": "2026-03-04T11:00:00+00:00",
+                "value": "21.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T12:15:00+00:00",
+                "value": "12.90",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T12:30:00+00:00",
+                "value": "12.80",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T12:45:00+00:00",
+                "value": "12.70",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T13:00:00+00:00",
+                "value": "12.60",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T13:15:00+00:00",
+                "value": "12.50",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T13:30:00+00:00",
+                "value": "12.40",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T13:45:00+00:00",
+                "value": "12.30",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T14:00:00+00:00",
+                "value": "12.20",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03085500",
+                "time_series_id": "e1",
+                "time": "2026-03-04T14:15:00+00:00",
+                "value": "12.10",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T12:15:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T12:30:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T12:45:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T13:00:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T13:15:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T13:30:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T13:45:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T14:00:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": {
+                "monitoring_location_id": "USGS-03039040",
+                "time_series_id": "f1",
+                "time": "2026-03-04T14:15:00+00:00",
+                "value": "13.00",
+                "unit_of_measure": "ft"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Fetch open pages": [
+      {
+        "json": {
+          "incidents": [
+            {
+              "id": "PT4KHLK",
+              "status": "triggered",
+              "incident_key": "flood-CHRP1-2026-03-04T10:05Z-3",
+              "created_at": "2026-03-04T13:40:00Z"
+            }
+          ]
+        }
+      }
+    ],
+    "Fetch flood stages": [
+      {
+        "json": {
+          "lid": "PTTP1",
+          "usgsId": "03085152",
+          "name": "Ohio River at Pittsburgh",
+          "status": {
+            "observed": {
+              "primary": 21.4,
+              "primaryUnit": "ft",
+              "validTime": "2026-03-04T14:15:00Z"
+            }
+          },
+          "flood": {
+            "stageUnits": "ft",
+            "categories": {
+              "action": {
+                "stage": 18,
+                "flow": -9999
+              },
+              "minor": {
+                "stage": 22,
+                "flow": -9999
+              },
+              "moderate": {
+                "stage": 25,
+                "flow": -9999
+              },
+              "major": {
+                "stage": 28,
+                "flow": -9999
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "lid": "CLLP1",
+          "usgsId": "03082500",
+          "name": "Youghiogheny River at Connellsville",
+          "status": {
+            "observed": {
+              "primary": 16.4,
+              "primaryUnit": "ft",
+              "validTime": "2026-03-04T14:15:00Z"
+            }
+          },
+          "flood": {
+            "stageUnits": "ft",
+            "categories": {
+              "action": {
+                "stage": 9,
+                "flow": -9999
+              },
+              "minor": {
+                "stage": 12,
+                "flow": -9999
+              },
+              "moderate": {
+                "stage": 16,
+                "flow": -9999
+              },
+              "major": {
+                "stage": 18,
+                "flow": -9999
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "lid": "CHRP1",
+          "usgsId": "03075000",
+          "name": "Monongahela River at Charleroi",
+          "status": {
+            "observed": {
+              "primary": 31.4,
+              "primaryUnit": "ft",
+              "validTime": "2026-03-04T14:15:00Z"
+            }
+          },
+          "flood": {
+            "stageUnits": "ft",
+            "categories": {
+              "action": {
+                "stage": 22.6,
+                "flow": -9999
+              },
+              "minor": {
+                "stage": 28,
+                "flow": -9999
+              },
+              "moderate": {
+                "stage": 31,
+                "flow": -9999
+              },
+              "major": {
+                "stage": 35,
+                "flow": -9999
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "lid": "SHRP1",
+          "usgsId": "03049680",
+          "name": "Allegheny River at Sharpsburg",
+          "status": {
+            "observed": {
+              "primary": 21.4,
+              "primaryUnit": "ft",
+              "validTime": "2026-03-04T11:00:00Z"
+            }
+          },
+          "flood": {
+            "stageUnits": "ft",
+            "categories": {
+              "action": {
+                "stage": 16.3,
+                "flow": -9999
+              },
+              "minor": {
+                "stage": 21,
+                "flow": -9999
+              },
+              "moderate": {
+                "stage": 22,
+                "flow": -9999
+              },
+              "major": {
+                "stage": 23,
+                "flow": -9999
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "lid": "CARP1",
+          "usgsId": "03085500",
+          "name": "Chartiers Creek at Carnegie",
+          "status": {
+            "observed": {
+              "primary": 12.1,
+              "primaryUnit": "ft",
+              "validTime": "2026-03-04T14:15:00Z"
+            }
+          },
+          "flood": {
+            "stageUnits": "ft",
+            "categories": {
+              "action": {
+                "stage": 14,
+                "flow": -9999
+              },
+              "minor": {
+                "stage": 20,
+                "flow": -9999
+              },
+              "moderate": {
+                "stage": 21,
+                "flow": -9999
+              },
+              "major": {
+                "stage": 23,
+                "flow": -9999
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "lid": "FREP1",
+          "usgsId": "03039040",
+          "name": "Allegheny River at Freeport",
+          "status": {
+            "observed": {
+              "primary": 13.0,
+              "primaryUnit": "ft",
+              "validTime": "2026-03-04T14:15:00Z"
+            }
+          },
+          "flood": {
+            "stageUnits": "ft",
+            "categories": {
+              "action": {
+                "stage": 16,
+                "flow": -9999
+              },
+              "minor": {
+                "stage": 23,
+                "flow": -9999
+              },
+              "moderate": {
+                "stage": 24,
+                "flow": -9999
+              },
+              "major": {
+                "stage": 26,
+                "flow": -9999
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Fetch river forecast": [
+      {
+        "json": {
+          "issuedTime": "2026-03-04T11:05:00Z",
+          "primaryName": "Stage",
+          "primaryUnits": "ft",
+          "data": [
+            {
+              "validTime": "2026-03-04T18:00:00Z",
+              "primary": 22.6
+            },
+            {
+              "validTime": "2026-03-05T00:00:00Z",
+              "primary": 23.4
+            },
+            {
+              "validTime": "2026-03-05T12:00:00Z",
+              "primary": 21.9
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "issuedTime": "0001-01-01T00:00:00Z",
+          "primaryName": "",
+          "primaryUnits": "",
+          "data": []
+        }
+      },
+      {
+        "json": {
+          "issuedTime": "2026-03-04T11:05:00Z",
+          "primaryName": "Tailwater",
+          "primaryUnits": "ft",
+          "data": [
+            {
+              "validTime": "2026-03-04T18:00:00Z",
+              "primary": 31.4
+            },
+            {
+              "validTime": "2026-03-05T00:00:00Z",
+              "primary": 30.2
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "issuedTime": "0001-01-01T00:00:00Z",
+          "primaryName": "",
+          "primaryUnits": "",
+          "data": []
+        }
+      },
+      {
+        "json": {
+          "issuedTime": "0001-01-01T00:00:00Z",
+          "primaryName": "",
+          "primaryUnits": "",
+          "data": []
+        }
+      },
+      {
+        "json": {
+          "issuedTime": "2026-03-04T11:05:00Z",
+          "primaryName": "Pool",
+          "primaryUnits": "ft",
+          "data": [
+            {
+              "validTime": "2026-03-05T06:00:00Z",
+              "primary": 15.2
+            },
+            {
+              "validTime": "2026-03-06T06:00:00Z",
+              "primary": 23.5
+            },
+            {
+              "validTime": "2026-03-06T12:00:00Z",
+              "primary": 22.8
+            }
+          ]
+        }
+      }
+    ],
+    "Page duty officer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post flood alert": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post watch note": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post all clear": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email site contact": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Page about gauge": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post gauge problem": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open repair ticket": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email the deputy": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post escalation": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save gauge state": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log decisions": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ping the watchdog": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

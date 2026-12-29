@@ -1,0 +1,2142 @@
+{
+  "name": "Quality check of delivered rasters",
+  "nodes": [
+    {
+      "id": "9c8232c9-ea53-519b-88f0-95051534bdb7",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Quality check of delivered rasters\nCompares the gdalinfo report of every delivered raster with the order, then accepts the delivery, asks the GIS lead, or returns it with a numbered list of faults and fixes.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the order table: CREATE TABLE raster_products (project text NOT NULL, product text NOT NULL, file_prefix text NOT NULL, epsg int NOT NULL, pixel_size numeric NOT NULL, origin_x numeric NOT NULL, origin_y numeric NOT NULL, nodata text NOT NULL, data_type text NOT NULL, bands int NOT NULL, unit text, min_value numeric NOT NULL, max_value numeric NOT NULL, min_valid_pct numeric NOT NULL, min_coverage_pct numeric NOT NULL, aoi jsonb NOT NULL, resampling text NOT NULL, compression text, supplier_email text NOT NULL, PRIMARY KEY (project, product)).\n2. Create the result table: CREATE TABLE raster_deliveries (project text, delivery_id text, revision int, status text, checked_at timestamptz, files jsonb, findings jsonb, PRIMARY KEY (project, delivery_id, revision)).\n3. Add one row per product. aoi is [west, south, east, north] in the ordered CRS, nodata is text such as -9999 or NaN, and resampling is a gdalwarp method: near for classes, bilinear for elevation, average for coarser grids.\n4. On the file server, run gdalinfo -json -stats and sha256sum for each file. Use GDAL 3.6 or later, which adds the EPSG code to the report. Work on a copy without old statistics.\n5. Post {deliveryId, project, revision, files: [{name, sha256, gdalinfo}]} to the webhook. For very large deliveries keep only size, coordinateSystem, geoTransform, metadata, wgs84Extent, bands and stac.proj:epsg of each report.\n6. Create a Google Sheet with a Register tab and the columns project, deliveryId, revision, product, file, sha256, result, notes, checkedAt.\n7. Put the channel, sheet, Jira project and manager address in Settings, and connect the header credential, Postgres, Slack, Gmail, Google Sheets and Jira.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 628
+      }
+    },
+    {
+      "id": "0bbd33b8-2a60-5317-ae17-5c167d22a8ea",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive the delivery",
+        "width": 1180,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "28f1ad94-57ec-50fb-8297-22642e87f360",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1190,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Find the order and its history",
+        "width": 1180,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "47bd8a3a-f4b0-5eb8-9cef-f1a2e13b4bfe",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Check against the order",
+        "width": 1180,
+        "height": 290,
+        "color": 4
+      }
+    },
+    {
+      "id": "76de39ef-37d4-5427-a3f6-de22dcfdb3e7",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide on concessions",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "59283987-4cbf-51e7-bf81-139d10e0bf5a",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Accept",
+        "width": 700,
+        "height": 890,
+        "color": 6
+      }
+    },
+    {
+      "id": "70348725-b8f3-5f7e-b339-501e2affa868",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5030,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Return to the supplier and record the result",
+        "width": 700,
+        "height": 1090,
+        "color": 7
+      }
+    },
+    {
+      "id": "f39751b4-879e-5fa4-8cb3-892374d63172",
+      "name": "Delivery arrives",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "raster-delivery",
+        "authentication": "headerAuth"
+      },
+      "webhookId": "ae71dff8-eede-5805-bd8d-7bfa464c4866",
+      "notes": "A small script on the file server sends gdalinfo -json -stats for each file",
+      "notesInFlow": true
+    },
+    {
+      "id": "c59d863a-3605-50e0-863c-4f57e13756a5",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"slackChannel\": \"#gis-deliveries\",\n  \"managerEmail\": \"project-manager@example.com\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"limits\": {\n    \"crsMarginDeg\": 1,\n    \"maxDriftPixels\": 0.1,\n    \"maxGridOffsetPixels\": 0.01,\n    \"overviewPixels\": 2048,\n    \"maxOverlapPct\": 0.1,\n    \"maxReturns\": 2\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ee009f90-bd9f-56a8-ad1e-60c7a1ba00cc",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst d = $('Delivery arrives').first().json.body;\nconst plain = (v) => typeof v === 'string' && /^[A-Za-z0-9._\\/-]{1,200}$/.test(v);\nconst problems = [];\nif (!plain(d.deliveryId)) problems.push('deliveryId is missing or has unusual characters');\nif (!plain(d.project)) problems.push('project is missing or has unusual characters');\nif (!Number.isInteger(d.revision) || d.revision < 1) problems.push('revision must be a whole number from 1');\nconst files = Array.isArray(d.files) ? d.files : [];\nif (!files.length) problems.push('the delivery lists no files');\nfiles.forEach((f, i) => {\n  if (!plain(f.name)) problems.push(`file ${i + 1} has no name or unusual characters in it`);\n  else if (!/^[0-9a-f]{64}$/.test(f.sha256 ?? '')) problems.push(`${f.name} has no SHA-256 checksum`);\n  else if (!Array.isArray(f.gdalinfo?.size) || !Array.isArray(f.gdalinfo?.bands)) problems.push(`${f.name} has no gdalinfo report`);\n});\nreturn [{ json: { now, ok: problems.length === 0, problems: problems.slice(0, 10), project: d.project, deliveryId: d.deliveryId, revision: d.revision, files: problems.length ? [] : files } }];"
+      },
+      "notes": "File names and IDs end up in messages, so only plain characters pass",
+      "notesInFlow": true
+    },
+    {
+      "id": "d98e76b3-5012-5c18-8273-460da713c5de",
+      "name": "Request is usable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "345e5f0e-4e95-5516-8ba6-7ab1d7f1f9c1",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5b5b9a08-d5cd-59e8-8aa0-b1d91fdc6c46",
+      "name": "Report bad request",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: A raster delivery could not be read:\n{{ $json.problems.map((p) => '- ' + p).join('\\n') }}"
+      }
+    },
+    {
+      "id": "0cd321a0-d88b-5c71-82ec-23b14b2cc29a",
+      "name": "Read the order",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT product, file_prefix, epsg, pixel_size::float8 AS pixel_size, origin_x::float8 AS origin_x, origin_y::float8 AS origin_y, nodata, data_type, bands, unit, min_value::float8 AS min_value, max_value::float8 AS max_value, min_valid_pct::float8 AS min_valid_pct, min_coverage_pct::float8 AS min_coverage_pct, aoi, resampling, compression, supplier_email FROM raster_products WHERE project = $1 ORDER BY product",
+        "options": {
+          "queryReplacement": "={{ [$json.project] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "One row for each product the supplier owes",
+      "notesInFlow": true
+    },
+    {
+      "id": "3038db02-ea46-59b1-b24e-589905dd9f92",
+      "name": "Read earlier revisions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1260,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT revision, status, files FROM raster_deliveries WHERE project = $1 AND delivery_id = $2 ORDER BY revision",
+        "options": {
+          "queryReplacement": "={{ [$json.project, $json.deliveryId] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "7fd9d661-3651-5540-bf95-a675e0872623",
+      "name": "Wait for order and history",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "262bfc98-5f67-5dec-a80f-89a8f5852cf0",
+      "name": "Compare with history",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const request = $('Check request').first().json;\nconst products = $('Read the order').all().map((i) => i.json).filter((p) => p.product);\nconst earlier = $('Read earlier revisions').all().map((i) => i.json).filter((r) => r.revision);\nconst same = earlier.find((r) => r.revision === request.revision);\nconst codes = new Set(products.map((p) => p.epsg));\nfor (const f of request.files) if (f.gdalinfo.stac?.['proj:epsg']) codes.add(f.gdalinfo.stac['proj:epsg']);\nreturn [{ json: {\n  state: same ? 'repeat' : products.length ? 'new' : 'no-order', status: same ? same.status : '', project: request.project, deliveryId: request.deliveryId, revision: request.revision, products,\n  returns: earlier.filter((r) => r.status === 'returned').length, faultyHashes: earlier.filter((r) => r.status === 'returned').flatMap((r) => r.files.filter((f) => f.faulty).map((f) => f.sha256)), codes: [...codes].sort((a, b) => a - b).map((epsg) => ({ epsg })),\n} }];"
+      }
+    },
+    {
+      "id": "4dd991f3-e80b-56a7-86d5-a3dd37bd80a5",
+      "name": "What is it?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['new', 'repeat', 'no-order'].indexOf($json.state) }}"
+      }
+    },
+    {
+      "id": "f5539d31-cd58-55ea-895e-8353e0d02901",
+      "name": "Say it was checked",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.project }} delivery {{ $json.deliveryId }}, revision {{ $json.revision }} was checked before. Result: {{ $json.status }}. Send changed files as a new revision."
+      },
+      "notes": "A new check needs a new revision number",
+      "notesInFlow": true
+    },
+    {
+      "id": "67764df0-0f6e-53b6-a77a-f72b7aae9018",
+      "name": "Ask for an order",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2220,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: {{ $json.project }} delivery {{ $json.deliveryId }} arrived, but the project has no products in raster_products. Add them and send the delivery again."
+      }
+    },
+    {
+      "id": "b72a3564-f0a6-54a9-be57-789201161045",
+      "name": "One item per CRS",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "codes",
+        "options": {}
+      }
+    },
+    {
+      "id": "4edf3a91-fb0e-5644-a8cb-d6bb7bcb3da7",
+      "name": "Fetch CRS definition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "url": "=https://spatialreference.org/ref/epsg/{{ $json.epsg }}/projjson.json",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Gives the area where the system is used, which exposes wrong labels",
+      "notesInFlow": true
+    },
+    {
+      "id": "ad666d8e-6c7c-5999-8f9d-b9452d73baf0",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const order = $('Compare with history').first().json;\nconst request = $('Check request').first().json;\nconst definitions = $input.all().map((i) => i.json);\n// The order and GDAL both may write no-data as text, for example \"NaN\".\nconst nodata = (v) => (v === null || v === undefined || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : 'NaN');\nconst stat = (v) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));\nconst describe = ({ name, sha256, gdalinfo: g }) => {\n  const ring = g.wgs84Extent?.coordinates?.[0]?.slice(0, 4);\n  const mean = (n) => ring.reduce((s, c) => s + c[n], 0) / ring.length;\n  return {\n    name, sha256, width: g.size[0], height: g.size[1], hasCrs: Boolean(g.coordinateSystem?.wkt), epsg: g.stac?.['proj:epsg'] ?? null, geo: g.geoTransform ?? null, center: ring?.length ? [mean(0), mean(1)] : null,\n    pixelIs: g.metadata?.['']?.AREA_OR_POINT ?? '', compression: g.metadata?.IMAGE_STRUCTURE?.COMPRESSION ?? null, overviews: (g.bands[0]?.overviews ?? []).length > 0,\n    bands: g.bands.map((b) => {\n      const stats = b.metadata?.[''] ?? {}; // exact, where minimum and maximum are rounded to 3 decimals\n      return { type: b.type, nodata: nodata(b.noDataValue), min: stat(stats.STATISTICS_MINIMUM ?? b.minimum), max: stat(stats.STATISTICS_MAXIMUM ?? b.maximum), validPct: stat(stats.STATISTICS_VALID_PERCENT), unit: b.unit ?? '', scale: b.scale ?? 1, offset: b.offset ?? 0 };\n    }),\n  };\n};\nreturn [{ json: {\n  now: request.now, delivery: { id: request.deliveryId, project: request.project, revision: request.revision, supplier: order.products[0].supplier_email, files: request.files.map(describe) },\n  products: order.products.map((p) => ({\n    product: p.product, filePrefix: p.file_prefix, epsg: p.epsg, pixelSize: p.pixel_size, originX: p.origin_x, originY: p.origin_y, nodata: nodata(p.nodata), dataType: p.data_type, bands: p.bands, unit: p.unit ?? '',\n    minValue: p.min_value, maxValue: p.max_value, minValidPct: p.min_valid_pct, minCoveragePct: p.min_coverage_pct, aoi: p.aoi, resampling: p.resampling, compression: p.compression ?? '',\n  })),\n  crs: order.codes.map((c, i) => ({ epsg: c.epsg, bbox: definitions[i]?.bbox })).filter((c) => c.bbox)\n    .map((c) => ({ epsg: c.epsg, bbox: [c.bbox.west_longitude, c.bbox.south_latitude, c.bbox.east_longitude, c.bbox.north_latitude] })),\n  history: { returns: order.returns, faultyHashes: order.faultyHashes }, settings: $('Settings').first().json.limits,\n} }];"
+      }
+    },
+    {
+      "id": "b04445d5-44ca-50f0-a098-a3f861f0b29b",
+      "name": "Judge the delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst RANK = { critical: 0, major: 1, minor: 2 };\nconst FILL_VALUES = [-9999, -99999, -999999, -32768, -32767, 32767, 65535, 1e20]; // values that software commonly writes for \"no data\"\nconst UNITS = { m: 'm', metre: 'm', meter: 'm', metres: 'm', meters: 'm', ft: 'ft', foot: 'ft', feet: 'ft' };\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst near = (a, b) => a === b || (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b)));\nconst unitOf = (u) => UNITS[u.toLowerCase()] ?? u.toLowerCase();\nconst looksEmpty = (v) => Math.abs(v) > 1e37 || FILL_VALUES.some((f) => near(f, v));\nconst huge = (v) => typeof v === 'number' && Math.abs(v) > 1e15;\nconst show = (v) => (huge(v) ? (v < 0 ? 'the lowest float value' : 'the highest float value') : typeof v === 'number' ? String(round(v, 4)) : v);\nconst offGrid = (v, origin, pixel) => Math.abs((v - origin) / pixel - Math.floor((v - origin) / pixel + 0.5));\n\n// Bounds [west, south, east, north] in the CRS of the file.\nfunction boundsOf({ geo, width, height }) {\n  const [x2, y2] = [geo[0] + geo[1] * width, geo[3] + geo[5] * height];\n  return [Math.min(geo[0], x2), Math.min(geo[3], y2), Math.max(geo[0], x2), Math.max(geo[3], y2)];\n}\n\n// Checks for one file. A file in the wrong place or CRS gets no grid checks, because those would only repeat the same fault.\nfunction checkFile(file, p, crs, cfg) {\n  const found = [];\n  const add = (code, severity, text, fix = '') => found.push({ product: p.product, file: file.name, code, severity, text, fix });\n  // -tap snaps to multiples of the pixel size, so it only fits a grid that runs through zero.\n  const snap = Math.max(offGrid(p.originX, 0, p.pixelSize), offGrid(p.originY, 0, p.pixelSize)) < 1e-6 ? '-tap' : '-te XMIN YMIN XMAX YMAX';\n  const warp = `gdalwarp -t_srs EPSG:${p.epsg} -tr ${p.pixelSize} ${p.pixelSize} ${snap} -r ${p.resampling} INPUT OUTPUT`;\n  const onGrid = `Export again on the project grid, or resample with ${warp}`;\n\n  let placed = true;\n  if (!file.geo) { placed = false; add('georeference', 'critical', 'has no georeference'); }\n  else if (file.geo[2] !== 0 || file.geo[4] !== 0) { placed = false; add('rotated', 'critical', 'is rotated, so it does not fit a north-up grid', warp); }\n  if (!file.hasCrs) { placed = false; add('crs', 'critical', 'has no coordinate reference system', `gdal_edit.py -a_srs EPSG:${p.epsg} FILE, only if the coordinates are already in that system`); }\n  else if (file.epsg === null) add('crs-code', 'major', `has a coordinate reference system without an EPSG code, and the order asks for EPSG:${p.epsg}`, 'State the EPSG code, or confirm the datum and projection');\n  else if (file.epsg !== p.epsg) { placed = false; add('crs', 'critical', `is in EPSG:${file.epsg}, and the order asks for EPSG:${p.epsg}`, warp); }\n  const area = crs.find((c) => c.epsg === file.epsg);\n  if (area && file.center) {\n    const [[lon, lat], [w, s, e, n], t] = [file.center, area.bbox, cfg.crsMarginDeg];\n    const inLon = w <= e ? lon >= w - t && lon <= e + t : lon >= w - t || lon <= e + t;\n    if (!inLon || lat < s - t || lat > n + t) { placed = false; add('crs-place', 'critical', `lies at ${round(lat, 2)}, ${round(lon, 2)} (latitude, longitude), outside the area where EPSG:${file.epsg} is used, so its label is probably wrong`, 'Find the true system of the coordinates, then set it with gdal_edit.py -a_srs'); }\n  }\n\n  if (placed) {\n    const [dx, dy] = [Math.abs(file.geo[1]), Math.abs(file.geo[5])];\n    const drift = Math.max(Math.abs(dx - p.pixelSize) * file.width, Math.abs(dy - p.pixelSize) * file.height) / p.pixelSize;\n    if (drift > cfg.maxDriftPixels) add('pixel-size', 'major', `has pixels of ${dx} by ${dy}, and the order asks for ${p.pixelSize}`, onGrid);\n    else {\n      const [east, north] = [offGrid(file.geo[0], p.originX, p.pixelSize), offGrid(file.geo[3], p.originY, p.pixelSize)];\n      if (Math.max(east, north) > cfg.maxGridOffsetPixels) add('grid', 'major', `is off the project grid by ${round(east, 2)} pixels east-west and ${round(north, 2)} north-south`, onGrid);\n    }\n    if (file.geo[5] > 0) add('flipped', 'major', 'is stored from south to north, which many tools misread', 'gdalwarp INPUT OUTPUT writes it north-up');\n  }\n  if (file.pixelIs === 'Point') add('point', 'minor', 'is marked PixelIsPoint, so check that nothing shifted it by half a pixel', 'gdal_edit.py -mo AREA_OR_POINT=Area FILE, if the values describe areas');\n\n  if (file.bands.length !== p.bands) add('bands', 'major', `has ${file.bands.length} band(s), and the order asks for ${p.bands}`);\n  file.bands.forEach((b, i) => {\n    const band = `band ${i + 1}`;\n    if (b.type !== p.dataType) add('data-type', 'major', `stores ${band} as ${b.type}, and the order asks for ${p.dataType}`, `gdal_translate -ot ${p.dataType} INPUT OUTPUT, from the original data if precision was lost`);\n    if (b.nodata === null) add('nodata', 'major', `declares no no-data value in ${band}, and the order asks for ${show(p.nodata)}`, `gdal_edit.py -a_nodata ${huge(p.nodata) ? 'VALUE' : p.nodata} FILE, after checking which value marks the gaps`);\n    else if (!near(b.nodata, p.nodata)) add('nodata', 'major', `declares ${show(b.nodata)} as no-data in ${band}, and the order asks for ${show(p.nodata)}`, `gdalwarp -dstnodata ${huge(p.nodata) ? 'VALUE' : p.nodata} INPUT OUTPUT`);\n    if (b.unit && p.unit && unitOf(b.unit) !== unitOf(p.unit)) add('unit', 'critical', `gives ${band} in ${b.unit}, and the order asks for ${p.unit}`, 'Convert the values, then set the unit with gdal_edit.py -units');\n    if (b.min === null || b.max === null) { add('statistics', 'major', `has no statistics for ${band}, so its values were not checked`, 'Send the output of gdalinfo -json -stats'); return; }\n    // Statistics are of the stored numbers. The order gives real values, so scale and offset come in between.\n    const [low, high] = [b.min, b.max].map((raw) => ({ raw, real: raw * b.scale + b.offset })).sort((x, y) => x.real - y.real);\n    const bad = low.real < p.minValue ? low : high.real > p.maxValue ? high : null;\n    if (bad && looksEmpty(bad.raw)) add('nodata-leak', 'critical', `uses ${show(bad.raw)} as a real value in ${band}, which looks like undeclared no-data`, 'Declare that value with gdal_edit.py -a_nodata, then convert it with gdalwarp -dstnodata');\n    else if (bad) add('range', 'critical', `has values from ${show(low.real)} to ${show(high.real)} in ${band}, outside ${p.minValue} to ${p.maxValue}`, 'Check units, scale factors and outliers');\n    else if (b.min === b.max) add('flat', 'major', `has the single value ${show(low.real)} in all of ${band}`);\n    if (b.validPct !== null && b.validPct < p.minValidPct) add('gaps', 'major', `has data in ${show(b.validPct)}% of ${band}, and the order asks for ${p.minValidPct}%`);\n  });\n\n  if (p.compression && file.compression !== p.compression) add('compression', 'minor', `uses ${file.compression ?? 'no'} compression, and the order asks for ${p.compression}`, `gdal_translate -co COMPRESS=${p.compression} INPUT OUTPUT`);\n  if (Math.max(file.width, file.height) > cfg.overviewPixels && !file.overviews) add('overviews', 'minor', 'has no overviews, so it opens slowly', 'gdaladdo FILE');\n  return { found, placed };\n}\n\n// Exact area covered by a set of rectangles: cut the plane at every edge and test each cell.\nfunction coveredArea(rects) {\n  const cuts = (a, b) => [...new Set(rects.flatMap((r) => [r[a], r[b]]))].sort((x, y) => x - y);\n  const [xs, ys] = [cuts(0, 2), cuts(1, 3)];\n  let area = 0;\n  for (let i = 0; i + 1 < xs.length; i += 1) {\n    const column = rects.filter((r) => r[0] <= xs[i] && r[2] >= xs[i + 1]);\n    for (let j = 0; j + 1 < ys.length; j += 1) if (column.some((r) => r[1] <= ys[j] && r[3] >= ys[j + 1])) area += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]);\n  }\n  return area;\n}\n\nfunction checkCoverage(p, bounds, cfg) {\n  const size = (r) => (r[2] - r[0]) * (r[3] - r[1]);\n  const inside = bounds.map((b) => [Math.max(b[0], p.aoi[0]), Math.max(b[1], p.aoi[1]), Math.min(b[2], p.aoi[2]), Math.min(b[3], p.aoi[3])]).filter((r) => r[2] > r[0] && r[3] > r[1]);\n  const covered = coveredArea(inside);\n  const share = round((covered / size(p.aoi)) * 100, 2);\n  const overlap = round(((inside.reduce((s, r) => s + size(r), 0) - covered) / size(p.aoi)) * 100, 2);\n  const found = [];\n  if (share < p.minCoveragePct) found.push({ product: p.product, file: '', code: 'coverage', severity: 'critical', text: `covers ${share}% of the project area, and the order asks for ${p.minCoveragePct}%`, fix: 'Send the missing tiles, or agree a smaller area' });\n  if (overlap > cfg.maxOverlapPct) found.push({ product: p.product, file: '', code: 'overlap', severity: 'major', text: `has tiles that overlap on ${overlap}% of the project area`, fix: 'Cut the tiles to the tile scheme' });\n  return { found, share };\n}\n\n// One line per kind of fault, so that 400 tiles with the same mistake do not make 400 lines.\nfunction groupFindings(findings) {\n  const groups = [];\n  for (const f of findings) {\n    const g = groups.find((x) => x.product === f.product && x.code === f.code);\n    if (g) g.files.push(f.file); else groups.push({ product: f.product, code: f.code, severity: f.severity, text: f.text, fix: f.fix, files: [f.file] });\n  }\n  groups.sort((a, b) => RANK[a.severity] - RANK[b.severity]);\n  return groups.map((g) => {\n    const names = [...new Set(g.files)].filter((n) => n !== '');\n    const who = names.length === 0 ? g.product : names.length === 1 ? names[0] : `${names.length} files of ${g.product} (${names.slice(0, 3).join(', ')}${names.length > 3 ? ' and more' : ''}), for example ${names[0]}`;\n    return { product: g.product, code: g.code, severity: g.severity, files: names.length, line: `[${g.severity}] ${who} ${g.text}.${g.fix ? ` Fix: ${g.fix}.` : ''}` };\n  });\n}\n\nmodule.exports = function run({ delivery, products, crs, history, settings }) {\n  const findings = [];\n  const bounds = new Map(products.map((p) => [p.product, []]));\n  const counts = new Map(products.map((p) => [p.product, 0]));\n  const files = delivery.files.map((file) => {\n    // The longest matching prefix wins, so that dem_hillshade_ is not taken for dem_.\n    const p = products.filter((x) => file.name.split('/').at(-1).startsWith(x.filePrefix)).sort((a, b) => b.filePrefix.length - a.filePrefix.length)[0];\n    const own = [];\n    if (!p) own.push({ product: 'other', file: file.name, code: 'not-ordered', severity: 'minor', text: 'matches no ordered product', fix: '' });\n    else {\n      counts.set(p.product, counts.get(p.product) + 1);\n      const { found, placed } = checkFile(file, p, crs, settings);\n      own.push(...found);\n      if (placed) bounds.get(p.product).push(boundsOf(file));\n    }\n    const product = p ? p.product : 'other';\n    const twin = delivery.files.find((o) => o.sha256 === file.sha256);\n    if (twin !== file) own.push({ product, file: file.name, code: 'duplicate', severity: 'major', text: `is a byte copy of ${twin.name}`, fix: '' });\n    const serious = own.some((f) => f.severity !== 'minor');\n    if (serious && history.faultyHashes.includes(file.sha256)) own.push({ product, file: file.name, code: 'unchanged', severity: 'major', text: 'is the same file that was returned before', fix: '' });\n    findings.push(...own);\n    return { name: file.name, product, sha256: file.sha256, faulty: serious, result: own.some((f) => f.severity === 'critical') ? 'critical' : serious ? 'major' : own.length ? 'minor' : 'ok', codes: own.map((f) => f.code).join(', ') };\n  });\n\n  const coverage = products.map((p) => {\n    const placed = bounds.get(p.product);\n    if (counts.get(p.product) === 0) findings.push({ product: p.product, file: '', code: 'missing', severity: 'critical', text: 'was ordered, but no file for it arrived', fix: `Name its files ${p.filePrefix}*` });\n    if (placed.length === 0 || placed.length < counts.get(p.product)) return { product: p.product, coveragePct: null }; // misplaced files would only show up as false gaps\n    const { found, share } = checkCoverage(p, placed, settings);\n    findings.push(...found);\n    return { product: p.product, coveragePct: share };\n  });\n\n  const groups = groupFindings(findings);\n  const has = (severity) => groups.some((g) => g.severity === severity);\n  const status = has('critical') ? 'returned' : has('major') ? 'review' : 'accepted';\n  const label = `${delivery.project} delivery ${delivery.id}, revision ${delivery.revision}`;\n  const passed = files.filter((f) => !f.faulty).length;\n  return {\n    status, label, files, coverage, groups, escalate: history.returns >= settings.maxReturns,\n    summary: `${label}: ${passed} of ${files.length} files have no serious finding.${coverage.filter((c) => c.coveragePct !== null).map((c) => ` ${c.product} covers ${c.coveragePct}%.`).join('')}`,\n    letter: groups.map((g, i) => `${i + 1}. ${g.line}`).join('\\n'),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "f3cf086a-0943-5ee1-9f0f-761f5846d32f",
+      "name": "Route by result",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['accepted', 'review', 'returned'].indexOf($json.status) }}"
+      }
+    },
+    {
+      "id": "be8bbb7f-256c-56a9-baf3-36d355f93606",
+      "name": "Ask GIS lead",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.summary }}\n\n{{ $json.letter }}\n\nAccept it with these faults? If not, it goes back to the supplier.",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      },
+      "notes": "Serious but repairable faults. A person may accept them",
+      "notesInFlow": true
+    },
+    {
+      "id": "02da7073-cbdd-5f62-81c8-b7f34c02aae8",
+      "name": "Accept with faults?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85ee0ec8-64cc-52d2-bc27-01719d3a7b8b",
+              "leftValue": "={{ $json.data.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b7611968-3039-5f11-b787-5ca80f89602c",
+      "name": "Write acceptance",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $('Judge the delivery').first().json;\nconst d = $('Compare with history').first().json;\nconst status = r.status === 'review' ? 'accepted with faults' : 'accepted';\nreturn [{ json: {\n  status, to: d.products[0].supplier_email, subject: `${r.label}: ${status}`, text: [r.summary, '', ...(r.letter ? ['Notes:', r.letter] : ['No findings.'])].join('\\n'),\n  rows: r.files.map((f) => ({ project: d.project, deliveryId: d.deliveryId, revision: d.revision, product: f.product, file: f.name, sha256: f.sha256, result: f.result, notes: f.codes, checkedAt: $('Check request').first().json.now })),\n} }];"
+      }
+    },
+    {
+      "id": "8ceca65d-5a09-5f37-83a8-8d8260857076",
+      "name": "Tell supplier it is accepted",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "314531aa-f2aa-51ca-97ea-1126e8c8d40f",
+      "name": "Post acceptance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4560,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:white_check_mark: *{{ $json.subject }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "1b3f9f8b-0462-5adc-a1f8-0f5102120e7a",
+      "name": "Open publishing task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4560,
+        400
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Publish {{ $('Judge the delivery').first().json.label }}",
+        "additionalFields": {
+          "description": "={{ $json.text }}"
+        }
+      },
+      "notes": "Load into the map server and catalogue",
+      "notesInFlow": true
+    },
+    {
+      "id": "13780123-63a7-5813-b8a7-5a544dc00349",
+      "name": "One item per file",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4560,
+        600
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rows",
+        "options": {}
+      }
+    },
+    {
+      "id": "e59554e2-3d03-55ce-b297-a3fc5abee5e5",
+      "name": "Add to raster register",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4800,
+        600
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Register"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "a506168c-2e25-5304-9f3d-4f0b626bb959",
+      "name": "Write return",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $('Judge the delivery').first().json;\nconst d = $('Compare with history').first().json;\nreturn [{ json: {\n  status: 'returned', escalate: r.escalate, to: d.products[0].supplier_email, subject: `${r.label}: please correct and send again`,\n  text: [r.summary, '', 'Please correct:', r.letter, '', `Send the corrected files as revision ${d.revision + 1}. In the commands, INPUT, OUTPUT and FILE stand for your file names.`].join('\\n'),\n} }];"
+      }
+    },
+    {
+      "id": "59a68597-ae5e-5dd7-82dd-b5e765dd662f",
+      "name": "Send findings to supplier",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5340,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "d65d071e-33cc-5e4a-bf39-4baeb2cfdd7d",
+      "name": "Open rework task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5340,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "={{ $json.subject }}",
+        "additionalFields": {
+          "description": "={{ $json.text }}"
+        }
+      }
+    },
+    {
+      "id": "b851aecd-6271-50e8-8b50-701791b64619",
+      "name": "Post return",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5340,
+        400
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:x: *{{ $json.subject }}*\n{{ $json.text }}"
+      }
+    },
+    {
+      "id": "cb33c39c-036c-5a73-8a73-478272a4a05d",
+      "name": "Returned too often?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5340,
+        600
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bf78429a-c6c8-5152-91ec-95f807b50ddc",
+              "leftValue": "={{ $json.escalate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4cc9d272-1b9a-50a2-8d47-1115d1c92d60",
+      "name": "Email project manager",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5580,
+        600
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.managerEmail }}",
+        "subject": "=Repeated failure: {{ $('Judge the delivery').first().json.label }}",
+        "emailType": "text",
+        "message": "=This delivery has now been returned {{ $('Compare with history').first().json.returns + 1 }} times.\n\n{{ $json.text }}"
+      },
+      "notes": "The third failed revision is a contract matter",
+      "notesInFlow": true
+    },
+    {
+      "id": "20979d23-59c5-5ad6-a682-3ec09be735b7",
+      "name": "Save result",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5340,
+        800
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO raster_deliveries (project, delivery_id, revision, status, checked_at, files, findings) VALUES ($1, $2, $3::int, $4, $5::timestamptz, $6::jsonb, $7::jsonb) ON CONFLICT (project, delivery_id, revision) DO NOTHING RETURNING revision",
+        "options": {
+          "queryReplacement": "={{ [$('Compare with history').first().json.project, $('Compare with history').first().json.deliveryId, $('Compare with history').first().json.revision, $json.status, $('Check request').first().json.now, JSON.stringify($('Judge the delivery').first().json.files), JSON.stringify($('Judge the delivery').first().json.groups)] }}"
+        }
+      },
+      "notes": "Runs last, so a failed run can be repeated",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Delivery arrives": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Request is usable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request is usable?": {
+      "main": [
+        [
+          {
+            "node": "Read the order",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read earlier revisions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report bad request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the order": {
+      "main": [
+        [
+          {
+            "node": "Wait for order and history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier revisions": {
+      "main": [
+        [
+          {
+            "node": "Wait for order and history",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for order and history": {
+      "main": [
+        [
+          {
+            "node": "Compare with history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare with history": {
+      "main": [
+        [
+          {
+            "node": "What is it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What is it?": {
+      "main": [
+        [
+          {
+            "node": "One item per CRS",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say it was checked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask for an order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per CRS": {
+      "main": [
+        [
+          {
+            "node": "Fetch CRS definition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CRS definition": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge the delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge the delivery": {
+      "main": [
+        [
+          {
+            "node": "Route by result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by result": {
+      "main": [
+        [
+          {
+            "node": "Write acceptance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask GIS lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask GIS lead": {
+      "main": [
+        [
+          {
+            "node": "Accept with faults?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept with faults?": {
+      "main": [
+        [
+          {
+            "node": "Write acceptance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write acceptance": {
+      "main": [
+        [
+          {
+            "node": "Tell supplier it is accepted",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post acceptance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open publishing task",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per file",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per file": {
+      "main": [
+        [
+          {
+            "node": "Add to raster register",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write return": {
+      "main": [
+        [
+          {
+            "node": "Send findings to supplier",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open rework task",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post return",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Returned too often?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Returned too often?": {
+      "main": [
+        [
+          {
+            "node": "Email project manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Delivery arrives": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "deliveryId": "D-014",
+            "project": "kitui-recharge",
+            "revision": 3,
+            "files": [
+              {
+                "name": "dem_nw.tif",
+                "sha256": "4e63aaf91424c8dee012432223f893197d2323f47da5c137f608142babc446dd",
+                "gdalinfo": {
+                  "description": "dem_nw.tif",
+                  "driverShortName": "GTiff",
+                  "driverLongName": "GeoTIFF",
+                  "files": [
+                    "dem_nw.tif"
+                  ],
+                  "size": [
+                    1000,
+                    1000
+                  ],
+                  "coordinateSystem": {
+                    "wkt": "PROJCRS[\"WGS 84 / UTM zone 37S\",\n    BASEGEOGCRS[\"WGS 84\",\n        ENSEMBLE[\"World Geodetic System 1984 ensemble\",\n            MEMBER[\"World Geodetic System 1984 (Transit)\"],\n            MEMBER[\"World Geodetic System 1984 (G730)\"],\n            MEMBER[\"World Geodetic System 1984 (G873)\"],\n            MEMBER[\"World Geodetic System 1984 (G1150)\"],\n            MEMBER[\"World Geodetic System 1984 (G1674)\"],\n            MEMBER[\"World Geodetic System 1984 (G1762)\"],\n            MEMBER[\"World Geodetic System 1984 (G2139)\"],\n            MEMBER[\"World Geodetic System 1984 (G2296)\"],\n            ELLIPSOID[\"WGS 84\",6378137,298.257223563,\n                LENGTHUNIT[\"metre\",1]],\n            ENSEMBLEACCURACY[2.0]],\n        PRIMEM[\"Greenwich\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433]],\n        ID[\"EPSG\",4326]],\n    CONVERSION[\"UTM zone 37S\",\n        METHOD[\"Transverse Mercator\",\n            ID[\"EPSG\",9807]],\n        PARAMETER[\"Latitude of natural origin\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8801]],\n        PARAMETER[\"Longitude of natural origin\",39,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8802]],\n        PARAMETER[\"Scale factor at natural origin\",0.9996,\n            SCALEUNIT[\"unity\",1],\n            ID[\"EPSG\",8805]],\n        PARAMETER[\"False easting\",500000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8806]],\n        PARAMETER[\"False northing\",10000000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8807]]],\n    CS[Cartesian,2],\n        AXIS[\"(E)\",east,\n            ORDER[1],\n            LENGTHUNIT[\"metre\",1]],\n        AXIS[\"(N)\",north,\n            ORDER[2],\n            LENGTHUNIT[\"metre\",1]],\n    USAGE[\n        SCOPE[\"Navigation and medium accuracy spatial referencing.\"],\n        AREA[\"Between 36°E and 42°E, southern hemisphere between 80°S and equator, onshore and offshore. Kenya. Mozambique. Tanzania.\"],\n        BBOX[-80,36,0,42]],\n    ID[\"EPSG\",32737]]",
+                    "dataAxisToSRSAxisMapping": [
+                      1,
+                      2
+                    ]
+                  },
+                  "geoTransform": [
+                    360000.0,
+                    10.0,
+                    0.0,
+                    9860000.0,
+                    0.0,
+                    -10.0
+                  ],
+                  "metadata": {
+                    "": {
+                      "AREA_OR_POINT": "Area"
+                    },
+                    "IMAGE_STRUCTURE": {
+                      "COMPRESSION": "DEFLATE",
+                      "INTERLEAVE": "BAND"
+                    }
+                  },
+                  "cornerCoordinates": {
+                    "upperLeft": [
+                      360000.0,
+                      9860000.0
+                    ],
+                    "lowerLeft": [
+                      360000.0,
+                      9850000.0
+                    ],
+                    "lowerRight": [
+                      370000.0,
+                      9850000.0
+                    ],
+                    "upperRight": [
+                      370000.0,
+                      9860000.0
+                    ],
+                    "center": [
+                      365000.0,
+                      9855000.0
+                    ]
+                  },
+                  "wgs84Extent": {
+                    "type": "Polygon",
+                    "coordinates": [
+                      [
+                        [
+                          37.7416518,
+                          -1.2663144
+                        ],
+                        [
+                          37.7416066,
+                          -1.3567651
+                        ],
+                        [
+                          37.8314788,
+                          -1.3568105
+                        ],
+                        [
+                          37.8315208,
+                          -1.2663568
+                        ],
+                        [
+                          37.7416518,
+                          -1.2663144
+                        ]
+                      ]
+                    ]
+                  },
+                  "bands": [
+                    {
+                      "band": 1,
+                      "block": [
+                        1000,
+                        2
+                      ],
+                      "type": "Float32",
+                      "colorInterpretation": "Gray",
+                      "minimum": 1012.5,
+                      "maximum": 1496.25,
+                      "mean": 1254.375,
+                      "stdDev": 139.647,
+                      "noDataValue": -9999.0,
+                      "unit": "m",
+                      "metadata": {
+                        "": {
+                          "STATISTICS_MINIMUM": "1012.5",
+                          "STATISTICS_MAXIMUM": "1496.25",
+                          "STATISTICS_MEAN": "1254.3749999997",
+                          "STATISTICS_STDDEV": "139.6467360048",
+                          "STATISTICS_VALID_PERCENT": "100"
+                        }
+                      }
+                    }
+                  ],
+                  "stac": {
+                    "proj:epsg": 32737
+                  }
+                }
+              },
+              {
+                "name": "dem_ne.tif",
+                "sha256": "fbcb0b84331deafb29faf307eeb737f45090dfed7dc187302785706ad46557c3",
+                "gdalinfo": {
+                  "description": "dem_ne.tif",
+                  "driverShortName": "GTiff",
+                  "driverLongName": "GeoTIFF",
+                  "files": [
+                    "dem_ne.tif"
+                  ],
+                  "size": [
+                    1000,
+                    1000
+                  ],
+                  "coordinateSystem": {
+                    "wkt": "PROJCRS[\"WGS 84 / UTM zone 37S\",\n    BASEGEOGCRS[\"WGS 84\",\n        ENSEMBLE[\"World Geodetic System 1984 ensemble\",\n            MEMBER[\"World Geodetic System 1984 (Transit)\"],\n            MEMBER[\"World Geodetic System 1984 (G730)\"],\n            MEMBER[\"World Geodetic System 1984 (G873)\"],\n            MEMBER[\"World Geodetic System 1984 (G1150)\"],\n            MEMBER[\"World Geodetic System 1984 (G1674)\"],\n            MEMBER[\"World Geodetic System 1984 (G1762)\"],\n            MEMBER[\"World Geodetic System 1984 (G2139)\"],\n            MEMBER[\"World Geodetic System 1984 (G2296)\"],\n            ELLIPSOID[\"WGS 84\",6378137,298.257223563,\n                LENGTHUNIT[\"metre\",1]],\n            ENSEMBLEACCURACY[2.0]],\n        PRIMEM[\"Greenwich\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433]],\n        ID[\"EPSG\",4326]],\n    CONVERSION[\"UTM zone 37S\",\n        METHOD[\"Transverse Mercator\",\n            ID[\"EPSG\",9807]],\n        PARAMETER[\"Latitude of natural origin\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8801]],\n        PARAMETER[\"Longitude of natural origin\",39,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8802]],\n        PARAMETER[\"Scale factor at natural origin\",0.9996,\n            SCALEUNIT[\"unity\",1],\n            ID[\"EPSG\",8805]],\n        PARAMETER[\"False easting\",500000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8806]],\n        PARAMETER[\"False northing\",10000000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8807]]],\n    CS[Cartesian,2],\n        AXIS[\"(E)\",east,\n            ORDER[1],\n            LENGTHUNIT[\"metre\",1]],\n        AXIS[\"(N)\",north,\n            ORDER[2],\n            LENGTHUNIT[\"metre\",1]],\n    USAGE[\n        SCOPE[\"Navigation and medium accuracy spatial referencing.\"],\n        AREA[\"Between 36°E and 42°E, southern hemisphere between 80°S and equator, onshore and offshore. Kenya. Mozambique. Tanzania.\"],\n        BBOX[-80,36,0,42]],\n    ID[\"EPSG\",32737]]",
+                    "dataAxisToSRSAxisMapping": [
+                      1,
+                      2
+                    ]
+                  },
+                  "geoTransform": [
+                    370000.0,
+                    10.0,
+                    0.0,
+                    9860000.0,
+                    0.0,
+                    -10.0
+                  ],
+                  "metadata": {
+                    "": {
+                      "AREA_OR_POINT": "Area"
+                    },
+                    "IMAGE_STRUCTURE": {
+                      "COMPRESSION": "DEFLATE",
+                      "INTERLEAVE": "BAND"
+                    }
+                  },
+                  "cornerCoordinates": {
+                    "upperLeft": [
+                      370000.0,
+                      9860000.0
+                    ],
+                    "lowerLeft": [
+                      370000.0,
+                      9850000.0
+                    ],
+                    "lowerRight": [
+                      380000.0,
+                      9850000.0
+                    ],
+                    "upperRight": [
+                      380000.0,
+                      9860000.0
+                    ],
+                    "center": [
+                      375000.0,
+                      9855000.0
+                    ]
+                  },
+                  "wgs84Extent": {
+                    "type": "Polygon",
+                    "coordinates": [
+                      [
+                        [
+                          37.8315208,
+                          -1.2663568
+                        ],
+                        [
+                          37.8314788,
+                          -1.3568105
+                        ],
+                        [
+                          37.9213539,
+                          -1.3568525
+                        ],
+                        [
+                          37.9213927,
+                          -1.266396
+                        ],
+                        [
+                          37.8315208,
+                          -1.2663568
+                        ]
+                      ]
+                    ]
+                  },
+                  "bands": [
+                    {
+                      "band": 1,
+                      "block": [
+                        1000,
+                        2
+                      ],
+                      "type": "Float32",
+                      "colorInterpretation": "Gray",
+                      "minimum": -9999.0,
+                      "maximum": 1310.0,
+                      "mean": 774.365,
+                      "stdDev": 1898.232,
+                      "unit": "m",
+                      "metadata": {
+                        "": {
+                          "STATISTICS_MINIMUM": "-9999",
+                          "STATISTICS_MAXIMUM": "1310",
+                          "STATISTICS_MEAN": "774.36547481803",
+                          "STATISTICS_STDDEV": "1898.2321251002",
+                          "STATISTICS_VALID_PERCENT": "100"
+                        }
+                      }
+                    }
+                  ],
+                  "stac": {
+                    "proj:epsg": 32737
+                  }
+                }
+              },
+              {
+                "name": "dem_sw.tif",
+                "sha256": "a80a3bac35ba1e0d7d9ee0d8dbdd7816b17d72d479a15ca7add0f557f21eea86",
+                "gdalinfo": {
+                  "description": "dem_sw.tif",
+                  "driverShortName": "GTiff",
+                  "driverLongName": "GeoTIFF",
+                  "files": [
+                    "dem_sw.tif"
+                  ],
+                  "size": [
+                    1000,
+                    1000
+                  ],
+                  "coordinateSystem": {
+                    "wkt": "PROJCRS[\"WGS 84 / UTM zone 37S\",\n    BASEGEOGCRS[\"WGS 84\",\n        ENSEMBLE[\"World Geodetic System 1984 ensemble\",\n            MEMBER[\"World Geodetic System 1984 (Transit)\"],\n            MEMBER[\"World Geodetic System 1984 (G730)\"],\n            MEMBER[\"World Geodetic System 1984 (G873)\"],\n            MEMBER[\"World Geodetic System 1984 (G1150)\"],\n            MEMBER[\"World Geodetic System 1984 (G1674)\"],\n            MEMBER[\"World Geodetic System 1984 (G1762)\"],\n            MEMBER[\"World Geodetic System 1984 (G2139)\"],\n            MEMBER[\"World Geodetic System 1984 (G2296)\"],\n            ELLIPSOID[\"WGS 84\",6378137,298.257223563,\n                LENGTHUNIT[\"metre\",1]],\n            ENSEMBLEACCURACY[2.0]],\n        PRIMEM[\"Greenwich\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433]],\n        ID[\"EPSG\",4326]],\n    CONVERSION[\"UTM zone 37S\",\n        METHOD[\"Transverse Mercator\",\n            ID[\"EPSG\",9807]],\n        PARAMETER[\"Latitude of natural origin\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8801]],\n        PARAMETER[\"Longitude of natural origin\",39,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8802]],\n        PARAMETER[\"Scale factor at natural origin\",0.9996,\n            SCALEUNIT[\"unity\",1],\n            ID[\"EPSG\",8805]],\n        PARAMETER[\"False easting\",500000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8806]],\n        PARAMETER[\"False northing\",10000000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8807]]],\n    CS[Cartesian,2],\n        AXIS[\"(E)\",east,\n            ORDER[1],\n            LENGTHUNIT[\"metre\",1]],\n        AXIS[\"(N)\",north,\n            ORDER[2],\n            LENGTHUNIT[\"metre\",1]],\n    USAGE[\n        SCOPE[\"Navigation and medium accuracy spatial referencing.\"],\n        AREA[\"Between 36°E and 42°E, southern hemisphere between 80°S and equator, onshore and offshore. Kenya. Mozambique. Tanzania.\"],\n        BBOX[-80,36,0,42]],\n    ID[\"EPSG\",32737]]",
+                    "dataAxisToSRSAxisMapping": [
+                      1,
+                      2
+                    ]
+                  },
+                  "geoTransform": [
+                    360005.0,
+                    10.0,
+                    0.0,
+                    9850000.0,
+                    0.0,
+                    -10.0
+                  ],
+                  "metadata": {
+                    "": {
+                      "AREA_OR_POINT": "Area"
+                    },
+                    "IMAGE_STRUCTURE": {
+                      "COMPRESSION": "DEFLATE",
+                      "INTERLEAVE": "BAND"
+                    }
+                  },
+                  "cornerCoordinates": {
+                    "upperLeft": [
+                      360005.0,
+                      9850000.0
+                    ],
+                    "lowerLeft": [
+                      360005.0,
+                      9840000.0
+                    ],
+                    "lowerRight": [
+                      370005.0,
+                      9840000.0
+                    ],
+                    "upperRight": [
+                      370005.0,
+                      9850000.0
+                    ],
+                    "center": [
+                      365005.0,
+                      9845000.0
+                    ]
+                  },
+                  "wgs84Extent": {
+                    "type": "Polygon",
+                    "coordinates": [
+                      [
+                        [
+                          37.7416516,
+                          -1.3567651
+                        ],
+                        [
+                          37.7416033,
+                          -1.4472158
+                        ],
+                        [
+                          37.8314789,
+                          -1.4472642
+                        ],
+                        [
+                          37.8315238,
+                          -1.3568105
+                        ],
+                        [
+                          37.7416516,
+                          -1.3567651
+                        ]
+                      ]
+                    ]
+                  },
+                  "bands": [
+                    {
+                      "band": 1,
+                      "block": [
+                        1000,
+                        2
+                      ],
+                      "type": "Float32",
+                      "colorInterpretation": "Gray",
+                      "minimum": 812.25,
+                      "maximum": 1204.5,
+                      "mean": 1008.375,
+                      "stdDev": 113.233,
+                      "noDataValue": -9999.0,
+                      "unit": "m",
+                      "metadata": {
+                        "": {
+                          "STATISTICS_MINIMUM": "812.25",
+                          "STATISTICS_MAXIMUM": "1204.5",
+                          "STATISTICS_MEAN": "1008.375",
+                          "STATISTICS_STDDEV": "113.23293479366",
+                          "STATISTICS_VALID_PERCENT": "100"
+                        }
+                      }
+                    }
+                  ],
+                  "stac": {
+                    "proj:epsg": 32737
+                  }
+                }
+              },
+              {
+                "name": "dem_se.tif",
+                "sha256": "c11f3c3b5b8d6985e984b3fc2af1bf330477b71632810689eb3cdd4592c11c96",
+                "gdalinfo": {
+                  "description": "dem_se.tif",
+                  "driverShortName": "GTiff",
+                  "driverLongName": "GeoTIFF",
+                  "files": [
+                    "dem_se.tif"
+                  ],
+                  "size": [
+                    1000,
+                    1000
+                  ],
+                  "coordinateSystem": {
+                    "wkt": "PROJCRS[\"WGS 84 / UTM zone 37S\",\n    BASEGEOGCRS[\"WGS 84\",\n        ENSEMBLE[\"World Geodetic System 1984 ensemble\",\n            MEMBER[\"World Geodetic System 1984 (Transit)\"],\n            MEMBER[\"World Geodetic System 1984 (G730)\"],\n            MEMBER[\"World Geodetic System 1984 (G873)\"],\n            MEMBER[\"World Geodetic System 1984 (G1150)\"],\n            MEMBER[\"World Geodetic System 1984 (G1674)\"],\n            MEMBER[\"World Geodetic System 1984 (G1762)\"],\n            MEMBER[\"World Geodetic System 1984 (G2139)\"],\n            MEMBER[\"World Geodetic System 1984 (G2296)\"],\n            ELLIPSOID[\"WGS 84\",6378137,298.257223563,\n                LENGTHUNIT[\"metre\",1]],\n            ENSEMBLEACCURACY[2.0]],\n        PRIMEM[\"Greenwich\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433]],\n        ID[\"EPSG\",4326]],\n    CONVERSION[\"UTM zone 37S\",\n        METHOD[\"Transverse Mercator\",\n            ID[\"EPSG\",9807]],\n        PARAMETER[\"Latitude of natural origin\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8801]],\n        PARAMETER[\"Longitude of natural origin\",39,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8802]],\n        PARAMETER[\"Scale factor at natural origin\",0.9996,\n            SCALEUNIT[\"unity\",1],\n            ID[\"EPSG\",8805]],\n        PARAMETER[\"False easting\",500000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8806]],\n        PARAMETER[\"False northing\",10000000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8807]]],\n    CS[Cartesian,2],\n        AXIS[\"(E)\",east,\n            ORDER[1],\n            LENGTHUNIT[\"metre\",1]],\n        AXIS[\"(N)\",north,\n            ORDER[2],\n            LENGTHUNIT[\"metre\",1]],\n    USAGE[\n        SCOPE[\"Navigation and medium accuracy spatial referencing.\"],\n        AREA[\"Between 36°E and 42°E, southern hemisphere between 80°S and equator, onshore and offshore. Kenya. Mozambique. Tanzania.\"],\n        BBOX[-80,36,0,42]],\n    ID[\"EPSG\",32737]]",
+                    "dataAxisToSRSAxisMapping": [
+                      1,
+                      2
+                    ]
+                  },
+                  "geoTransform": [
+                    370000.0,
+                    10.0,
+                    0.0,
+                    9850000.0,
+                    0.0,
+                    -10.0
+                  ],
+                  "metadata": {
+                    "": {
+                      "AREA_OR_POINT": "Area"
+                    },
+                    "IMAGE_STRUCTURE": {
+                      "COMPRESSION": "DEFLATE",
+                      "INTERLEAVE": "BAND"
+                    }
+                  },
+                  "cornerCoordinates": {
+                    "upperLeft": [
+                      370000.0,
+                      9850000.0
+                    ],
+                    "lowerLeft": [
+                      370000.0,
+                      9840000.0
+                    ],
+                    "lowerRight": [
+                      380000.0,
+                      9840000.0
+                    ],
+                    "upperRight": [
+                      380000.0,
+                      9850000.0
+                    ],
+                    "center": [
+                      375000.0,
+                      9845000.0
+                    ]
+                  },
+                  "wgs84Extent": {
+                    "type": "Polygon",
+                    "coordinates": [
+                      [
+                        [
+                          37.8314788,
+                          -1.3568105
+                        ],
+                        [
+                          37.831434,
+                          -1.4472641
+                        ],
+                        [
+                          37.9213125,
+                          -1.4473089
+                        ],
+                        [
+                          37.9213539,
+                          -1.3568525
+                        ],
+                        [
+                          37.8314788,
+                          -1.3568105
+                        ]
+                      ]
+                    ]
+                  },
+                  "bands": [
+                    {
+                      "band": 1,
+                      "block": [
+                        1000,
+                        2
+                      ],
+                      "type": "Float32",
+                      "colorInterpretation": "Gray",
+                      "minimum": 640.0,
+                      "maximum": 1015.75,
+                      "mean": 827.755,
+                      "stdDev": 109.848,
+                      "noDataValue": -9999.0,
+                      "unit": "m",
+                      "metadata": {
+                        "": {
+                          "STATISTICS_MINIMUM": "640",
+                          "STATISTICS_MAXIMUM": "1015.75",
+                          "STATISTICS_MEAN": "827.75456718723",
+                          "STATISTICS_STDDEV": "109.84812783403",
+                          "STATISTICS_VALID_PERCENT": "97.5"
+                        }
+                      }
+                    }
+                  ],
+                  "stac": {
+                    "proj:epsg": 32737
+                  }
+                }
+              },
+              {
+                "name": "recharge_2025.tif",
+                "sha256": "73050a4cba8c5a08160d7e5e257a1ff4a5a87445a125b0bf4895e986caa5e7ce",
+                "gdalinfo": {
+                  "description": "recharge_2025.tif",
+                  "driverShortName": "GTiff",
+                  "driverLongName": "GeoTIFF",
+                  "files": [
+                    "recharge_2025.tif"
+                  ],
+                  "size": [
+                    200,
+                    200
+                  ],
+                  "coordinateSystem": {
+                    "wkt": "PROJCRS[\"WGS 84 / UTM zone 36S\",\n    BASEGEOGCRS[\"WGS 84\",\n        ENSEMBLE[\"World Geodetic System 1984 ensemble\",\n            MEMBER[\"World Geodetic System 1984 (Transit)\"],\n            MEMBER[\"World Geodetic System 1984 (G730)\"],\n            MEMBER[\"World Geodetic System 1984 (G873)\"],\n            MEMBER[\"World Geodetic System 1984 (G1150)\"],\n            MEMBER[\"World Geodetic System 1984 (G1674)\"],\n            MEMBER[\"World Geodetic System 1984 (G1762)\"],\n            MEMBER[\"World Geodetic System 1984 (G2139)\"],\n            MEMBER[\"World Geodetic System 1984 (G2296)\"],\n            ELLIPSOID[\"WGS 84\",6378137,298.257223563,\n                LENGTHUNIT[\"metre\",1]],\n            ENSEMBLEACCURACY[2.0]],\n        PRIMEM[\"Greenwich\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433]],\n        ID[\"EPSG\",4326]],\n    CONVERSION[\"UTM zone 36S\",\n        METHOD[\"Transverse Mercator\",\n            ID[\"EPSG\",9807]],\n        PARAMETER[\"Latitude of natural origin\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8801]],\n        PARAMETER[\"Longitude of natural origin\",33,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8802]],\n        PARAMETER[\"Scale factor at natural origin\",0.9996,\n            SCALEUNIT[\"unity\",1],\n            ID[\"EPSG\",8805]],\n        PARAMETER[\"False easting\",500000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8806]],\n        PARAMETER[\"False northing\",10000000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8807]]],\n    CS[Cartesian,2],\n        AXIS[\"(E)\",east,\n            ORDER[1],\n            LENGTHUNIT[\"metre\",1]],\n        AXIS[\"(N)\",north,\n            ORDER[2],\n            LENGTHUNIT[\"metre\",1]],\n    USAGE[\n        SCOPE[\"Navigation and medium accuracy spatial referencing.\"],\n        AREA[\"Between 30°E and 36°E, southern hemisphere between 80°S and equator, onshore and offshore. Burundi. Eswatini (Swaziland). Kenya. Malawi. Mozambique. Rwanda. South Africa. Tanzania. Uganda. Zambia. Zimbabwe.\"],\n        BBOX[-80,30,0,36]],\n    ID[\"EPSG\",32736]]",
+                    "dataAxisToSRSAxisMapping": [
+                      1,
+                      2
+                    ]
+                  },
+                  "geoTransform": [
+                    360000.0,
+                    100.0,
+                    0.0,
+                    9860000.0,
+                    0.0,
+                    -100.0
+                  ],
+                  "metadata": {
+                    "": {
+                      "AREA_OR_POINT": "Area"
+                    },
+                    "IMAGE_STRUCTURE": {
+                      "COMPRESSION": "DEFLATE",
+                      "INTERLEAVE": "BAND"
+                    }
+                  },
+                  "cornerCoordinates": {
+                    "upperLeft": [
+                      360000.0,
+                      9860000.0
+                    ],
+                    "lowerLeft": [
+                      360000.0,
+                      9840000.0
+                    ],
+                    "lowerRight": [
+                      380000.0,
+                      9840000.0
+                    ],
+                    "upperRight": [
+                      380000.0,
+                      9860000.0
+                    ],
+                    "center": [
+                      370000.0,
+                      9850000.0
+                    ]
+                  },
+                  "wgs84Extent": {
+                    "type": "Polygon",
+                    "coordinates": [
+                      [
+                        [
+                          31.7416518,
+                          -1.2663144
+                        ],
+                        [
+                          31.7415583,
+                          -1.4472157
+                        ],
+                        [
+                          31.9213125,
+                          -1.4473089
+                        ],
+                        [
+                          31.9213927,
+                          -1.266396
+                        ],
+                        [
+                          31.7416518,
+                          -1.2663144
+                        ]
+                      ]
+                    ]
+                  },
+                  "bands": [
+                    {
+                      "band": 1,
+                      "block": [
+                        200,
+                        10
+                      ],
+                      "type": "Float32",
+                      "colorInterpretation": "Gray",
+                      "minimum": 2.5,
+                      "maximum": 186.5,
+                      "mean": 94.5,
+                      "stdDev": 53.118,
+                      "noDataValue": -9999.0,
+                      "metadata": {
+                        "": {
+                          "STATISTICS_MINIMUM": "2.5",
+                          "STATISTICS_MAXIMUM": "186.5",
+                          "STATISTICS_MEAN": "94.499999999434",
+                          "STATISTICS_STDDEV": "53.117552686913",
+                          "STATISTICS_VALID_PERCENT": "100"
+                        }
+                      }
+                    }
+                  ],
+                  "stac": {
+                    "proj:epsg": 32736
+                  }
+                }
+              },
+              {
+                "name": "landcover_2025.tif",
+                "sha256": "5c7ae515c4fbac96194dfdaa47be2e297320122c4ae20483285b741703d72beb",
+                "gdalinfo": {
+                  "description": "landcover_2025.tif",
+                  "driverShortName": "GTiff",
+                  "driverLongName": "GeoTIFF",
+                  "files": [
+                    "landcover_2025.tif"
+                  ],
+                  "size": [
+                    1000,
+                    1000
+                  ],
+                  "coordinateSystem": {
+                    "wkt": "PROJCRS[\"WGS 84 / UTM zone 37S\",\n    BASEGEOGCRS[\"WGS 84\",\n        ENSEMBLE[\"World Geodetic System 1984 ensemble\",\n            MEMBER[\"World Geodetic System 1984 (Transit)\"],\n            MEMBER[\"World Geodetic System 1984 (G730)\"],\n            MEMBER[\"World Geodetic System 1984 (G873)\"],\n            MEMBER[\"World Geodetic System 1984 (G1150)\"],\n            MEMBER[\"World Geodetic System 1984 (G1674)\"],\n            MEMBER[\"World Geodetic System 1984 (G1762)\"],\n            MEMBER[\"World Geodetic System 1984 (G2139)\"],\n            MEMBER[\"World Geodetic System 1984 (G2296)\"],\n            ELLIPSOID[\"WGS 84\",6378137,298.257223563,\n                LENGTHUNIT[\"metre\",1]],\n            ENSEMBLEACCURACY[2.0]],\n        PRIMEM[\"Greenwich\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433]],\n        ID[\"EPSG\",4326]],\n    CONVERSION[\"UTM zone 37S\",\n        METHOD[\"Transverse Mercator\",\n            ID[\"EPSG\",9807]],\n        PARAMETER[\"Latitude of natural origin\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8801]],\n        PARAMETER[\"Longitude of natural origin\",39,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8802]],\n        PARAMETER[\"Scale factor at natural origin\",0.9996,\n            SCALEUNIT[\"unity\",1],\n            ID[\"EPSG\",8805]],\n        PARAMETER[\"False easting\",500000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8806]],\n        PARAMETER[\"False northing\",10000000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8807]]],\n    CS[Cartesian,2],\n        AXIS[\"(E)\",east,\n            ORDER[1],\n            LENGTHUNIT[\"metre\",1]],\n        AXIS[\"(N)\",north,\n            ORDER[2],\n            LENGTHUNIT[\"metre\",1]],\n    USAGE[\n        SCOPE[\"Navigation and medium accuracy spatial referencing.\"],\n        AREA[\"Between 36°E and 42°E, southern hemisphere between 80°S and equator, onshore and offshore. Kenya. Mozambique. Tanzania.\"],\n        BBOX[-80,36,0,42]],\n    ID[\"EPSG\",32737]]",
+                    "dataAxisToSRSAxisMapping": [
+                      1,
+                      2
+                    ]
+                  },
+                  "geoTransform": [
+                    360000.0,
+                    20.0,
+                    0.0,
+                    9860000.0,
+                    0.0,
+                    -20.0
+                  ],
+                  "metadata": {
+                    "": {
+                      "AREA_OR_POINT": "Area"
+                    },
+                    "IMAGE_STRUCTURE": {
+                      "COMPRESSION": "LZW",
+                      "INTERLEAVE": "BAND"
+                    }
+                  },
+                  "cornerCoordinates": {
+                    "upperLeft": [
+                      360000.0,
+                      9860000.0
+                    ],
+                    "lowerLeft": [
+                      360000.0,
+                      9840000.0
+                    ],
+                    "lowerRight": [
+                      380000.0,
+                      9840000.0
+                    ],
+                    "upperRight": [
+                      380000.0,
+                      9860000.0
+                    ],
+                    "center": [
+                      370000.0,
+                      9850000.0
+                    ]
+                  },
+                  "wgs84Extent": {
+                    "type": "Polygon",
+                    "coordinates": [
+                      [
+                        [
+                          37.7416518,
+                          -1.2663144
+                        ],
+                        [
+                          37.7415583,
+                          -1.4472157
+                        ],
+                        [
+                          37.9213125,
+                          -1.4473089
+                        ],
+                        [
+                          37.9213927,
+                          -1.266396
+                        ],
+                        [
+                          37.7416518,
+                          -1.2663144
+                        ]
+                      ]
+                    ]
+                  },
+                  "bands": [
+                    {
+                      "band": 1,
+                      "block": [
+                        1000,
+                        4
+                      ],
+                      "type": "Int16",
+                      "colorInterpretation": "Gray",
+                      "minimum": 10.0,
+                      "maximum": 100.0,
+                      "mean": 55.013,
+                      "stdDev": 28.727,
+                      "noDataValue": 255.0,
+                      "metadata": {
+                        "": {
+                          "STATISTICS_MINIMUM": "10",
+                          "STATISTICS_MAXIMUM": "100",
+                          "STATISTICS_MEAN": "55.01347",
+                          "STATISTICS_STDDEV": "28.726813581724",
+                          "STATISTICS_VALID_PERCENT": "100"
+                        }
+                      }
+                    }
+                  ],
+                  "stac": {
+                    "proj:epsg": 32737
+                  }
+                }
+              },
+              {
+                "name": "overview_map.tif",
+                "sha256": "c4d17890332c12e9a4560f40a5d675fb80dc731b89a53d4b57620946d66c0e8a",
+                "gdalinfo": {
+                  "description": "overview_map.tif",
+                  "driverShortName": "GTiff",
+                  "driverLongName": "GeoTIFF",
+                  "files": [
+                    "overview_map.tif"
+                  ],
+                  "size": [
+                    50,
+                    50
+                  ],
+                  "coordinateSystem": {
+                    "wkt": "PROJCRS[\"WGS 84 / UTM zone 37S\",\n    BASEGEOGCRS[\"WGS 84\",\n        ENSEMBLE[\"World Geodetic System 1984 ensemble\",\n            MEMBER[\"World Geodetic System 1984 (Transit)\"],\n            MEMBER[\"World Geodetic System 1984 (G730)\"],\n            MEMBER[\"World Geodetic System 1984 (G873)\"],\n            MEMBER[\"World Geodetic System 1984 (G1150)\"],\n            MEMBER[\"World Geodetic System 1984 (G1674)\"],\n            MEMBER[\"World Geodetic System 1984 (G1762)\"],\n            MEMBER[\"World Geodetic System 1984 (G2139)\"],\n            MEMBER[\"World Geodetic System 1984 (G2296)\"],\n            ELLIPSOID[\"WGS 84\",6378137,298.257223563,\n                LENGTHUNIT[\"metre\",1]],\n            ENSEMBLEACCURACY[2.0]],\n        PRIMEM[\"Greenwich\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433]],\n        ID[\"EPSG\",4326]],\n    CONVERSION[\"UTM zone 37S\",\n        METHOD[\"Transverse Mercator\",\n            ID[\"EPSG\",9807]],\n        PARAMETER[\"Latitude of natural origin\",0,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8801]],\n        PARAMETER[\"Longitude of natural origin\",39,\n            ANGLEUNIT[\"degree\",0.0174532925199433],\n            ID[\"EPSG\",8802]],\n        PARAMETER[\"Scale factor at natural origin\",0.9996,\n            SCALEUNIT[\"unity\",1],\n            ID[\"EPSG\",8805]],\n        PARAMETER[\"False easting\",500000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8806]],\n        PARAMETER[\"False northing\",10000000,\n            LENGTHUNIT[\"metre\",1],\n            ID[\"EPSG\",8807]]],\n    CS[Cartesian,2],\n        AXIS[\"(E)\",east,\n            ORDER[1],\n            LENGTHUNIT[\"metre\",1]],\n        AXIS[\"(N)\",north,\n            ORDER[2],\n            LENGTHUNIT[\"metre\",1]],\n    USAGE[\n        SCOPE[\"Navigation and medium accuracy spatial referencing.\"],\n        AREA[\"Between 36°E and 42°E, southern hemisphere between 80°S and equator, onshore and offshore. Kenya. Mozambique. Tanzania.\"],\n        BBOX[-80,36,0,42]],\n    ID[\"EPSG\",32737]]",
+                    "dataAxisToSRSAxisMapping": [
+                      1,
+                      2
+                    ]
+                  },
+                  "geoTransform": [
+                    360000.0,
+                    400.0,
+                    0.0,
+                    9860000.0,
+                    0.0,
+                    -400.0
+                  ],
+                  "metadata": {
+                    "": {
+                      "AREA_OR_POINT": "Area"
+                    },
+                    "IMAGE_STRUCTURE": {
+                      "INTERLEAVE": "BAND"
+                    }
+                  },
+                  "cornerCoordinates": {
+                    "upperLeft": [
+                      360000.0,
+                      9860000.0
+                    ],
+                    "lowerLeft": [
+                      360000.0,
+                      9840000.0
+                    ],
+                    "lowerRight": [
+                      380000.0,
+                      9840000.0
+                    ],
+                    "upperRight": [
+                      380000.0,
+                      9860000.0
+                    ],
+                    "center": [
+                      370000.0,
+                      9850000.0
+                    ]
+                  },
+                  "wgs84Extent": {
+                    "type": "Polygon",
+                    "coordinates": [
+                      [
+                        [
+                          37.7416518,
+                          -1.2663144
+                        ],
+                        [
+                          37.7415583,
+                          -1.4472157
+                        ],
+                        [
+                          37.9213125,
+                          -1.4473089
+                        ],
+                        [
+                          37.9213927,
+                          -1.266396
+                        ],
+                        [
+                          37.7416518,
+                          -1.2663144
+                        ]
+                      ]
+                    ]
+                  },
+                  "bands": [
+                    {
+                      "band": 1,
+                      "block": [
+                        50,
+                        50
+                      ],
+                      "type": "Byte",
+                      "colorInterpretation": "Gray",
+                      "minimum": 10.0,
+                      "maximum": 100.0,
+                      "mean": 55.156,
+                      "stdDev": 28.056,
+                      "metadata": {
+                        "": {
+                          "STATISTICS_MINIMUM": "10",
+                          "STATISTICS_MAXIMUM": "100",
+                          "STATISTICS_MEAN": "55.156",
+                          "STATISTICS_STDDEV": "28.055938123684",
+                          "STATISTICS_VALID_PERCENT": "100"
+                        }
+                      }
+                    }
+                  ],
+                  "stac": {
+                    "proj:epsg": 32737
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Report bad request": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Read the order": [
+      {
+        "json": {
+          "product": "dem",
+          "file_prefix": "dem_",
+          "epsg": 32737,
+          "pixel_size": 10,
+          "origin_x": 0,
+          "origin_y": 0,
+          "nodata": "-9999",
+          "data_type": "Float32",
+          "bands": 1,
+          "unit": "m",
+          "min_value": 300,
+          "max_value": 2200,
+          "min_valid_pct": 95,
+          "min_coverage_pct": 99.9,
+          "aoi": [
+            360000,
+            9840000,
+            380000,
+            9860000
+          ],
+          "resampling": "bilinear",
+          "compression": "DEFLATE",
+          "supplier_email": "deliveries@example.com"
+        }
+      },
+      {
+        "json": {
+          "product": "landcover",
+          "file_prefix": "landcover_",
+          "epsg": 32737,
+          "pixel_size": 20,
+          "origin_x": 0,
+          "origin_y": 0,
+          "nodata": "255",
+          "data_type": "Byte",
+          "bands": 1,
+          "unit": null,
+          "min_value": 10,
+          "max_value": 100,
+          "min_valid_pct": 98,
+          "min_coverage_pct": 99.9,
+          "aoi": [
+            360000,
+            9840000,
+            380000,
+            9860000
+          ],
+          "resampling": "near",
+          "compression": "DEFLATE",
+          "supplier_email": "deliveries@example.com"
+        }
+      },
+      {
+        "json": {
+          "product": "recharge",
+          "file_prefix": "recharge_",
+          "epsg": 32737,
+          "pixel_size": 100,
+          "origin_x": 0,
+          "origin_y": 0,
+          "nodata": "-9999",
+          "data_type": "Float32",
+          "bands": 1,
+          "unit": null,
+          "min_value": 0,
+          "max_value": 400,
+          "min_valid_pct": 90,
+          "min_coverage_pct": 99.9,
+          "aoi": [
+            360000,
+            9840000,
+            380000,
+            9860000
+          ],
+          "resampling": "average",
+          "compression": "DEFLATE",
+          "supplier_email": "deliveries@example.com"
+        }
+      }
+    ],
+    "Read earlier revisions": [
+      {
+        "json": {
+          "revision": 1,
+          "status": "returned",
+          "files": [
+            {
+              "name": "dem_ne.tif",
+              "sha256": "fbcb0b84331deafb29faf307eeb737f45090dfed7dc187302785706ad46557c3",
+              "faulty": true
+            },
+            {
+              "name": "dem_se.tif",
+              "sha256": "c11f3c3b5b8d6985e984b3fc2af1bf330477b71632810689eb3cdd4592c11c96",
+              "faulty": false
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "revision": 2,
+          "status": "returned",
+          "files": [
+            {
+              "name": "dem_ne.tif",
+              "sha256": "fbcb0b84331deafb29faf307eeb737f45090dfed7dc187302785706ad46557c3",
+              "faulty": true
+            }
+          ]
+        }
+      }
+    ],
+    "Say it was checked": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask for an order": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Fetch CRS definition": [
+      {
+        "json": {
+          "type": "ProjectedCRS",
+          "name": "WGS 84 / UTM zone 36S",
+          "area": "Between 30°E and 36°E, southern hemisphere between 80°S and equator, onshore and offshore. Burundi. Eswatini (Swaziland). Kenya. Malawi. Mozambique. Rwanda. South Africa. Tanzania. Uganda. Zambia. Zimbabwe.",
+          "bbox": {
+            "south_latitude": -80,
+            "west_longitude": 30,
+            "north_latitude": 0,
+            "east_longitude": 36
+          },
+          "id": {
+            "authority": "EPSG",
+            "code": 32736
+          }
+        }
+      },
+      {
+        "json": {
+          "type": "ProjectedCRS",
+          "name": "WGS 84 / UTM zone 37S",
+          "area": "Between 36°E and 42°E, southern hemisphere between 80°S and equator, onshore and offshore. Kenya. Mozambique. Tanzania.",
+          "bbox": {
+            "south_latitude": -80,
+            "west_longitude": 36,
+            "north_latitude": 0,
+            "east_longitude": 42
+          },
+          "id": {
+            "authority": "EPSG",
+            "code": 32737
+          }
+        }
+      }
+    ],
+    "Ask GIS lead": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Tell supplier it is accepted": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post acceptance": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open publishing task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Add to raster register": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Send findings to supplier": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open rework task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post return": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email project manager": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save result": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

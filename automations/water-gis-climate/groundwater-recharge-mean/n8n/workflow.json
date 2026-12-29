@@ -1,0 +1,3931 @@
+{
+  "name": "Mean groundwater recharge from climate and soil layers",
+  "nodes": [
+    {
+      "id": "7050dcca-851d-56da-bce7-ef8ca7a6fd88",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Mean groundwater recharge from climate and soil layers\nProduces the area-weighted mean annual recharge for a set of zones each month, checks it against a second rainfall source and the last published figure, and asks a hydrologist before a doubtful number goes out.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a Google Sheet with three tabs. Zones: id, areaKm2, latitude, longitude, fieldCapacity, wiltingPoint, rootDepthM. Recharge: period, zone, areaKm2, rainfallMm, capacityMm, soilSource, annualRechargeMm, basinMeanMm. Runs: period, status, meanAnnualRechargeMm, lowMm, highMm, reasons, loggedAt.\n2. Fill in soil values you have measured and leave the others blank.\n3. Put the sheet ID, Slack channel, report address and Jira project in Settings, and connect Google Sheets, Slack, Gmail and Jira.\n4. Compare the first figure with a study you trust, then adjust the limits.\n5. If you already have a GIS script, replace the climate request with a call to it.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 555
+      }
+    },
+    {
+      "id": "33592f5e-104a-5c1e-9346-ee9a7ab08210",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Start",
+        "width": 940,
+        "height": 290,
+        "color": 2
+      }
+    },
+    {
+      "id": "723825c3-0401-5b39-b609-9f861f5bd4c5",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        950,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Skip finished periods",
+        "width": 940,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "8efcfe6e-f739-5814-9f83-f870251dd4a5",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Collect climate and soil",
+        "width": 940,
+        "height": 690,
+        "color": 4
+      }
+    },
+    {
+      "id": "2c2c21f9-137c-54d3-96cb-27a1c3ff602d",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 460,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "4c03f904-662a-5506-81d6-a77b3c0bdb36",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3530,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Review doubtful figures",
+        "width": 700,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "99612a85-69dd-5185-b1b5-fa8434820b6a",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4310,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Publish",
+        "width": 700,
+        "height": 890,
+        "color": 7
+      }
+    },
+    {
+      "id": "07bb7cd9-c429-53dd-ab40-34e1560a6b7d",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5090,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Blocked runs",
+        "width": 220,
+        "height": 690,
+        "color": 2
+      }
+    },
+    {
+      "id": "2cc02435-0b8c-5a5a-addc-f0f411205765",
+      "name": "Every month",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "months",
+              "triggerAtDayOfMonth": 8,
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "notes": "The climate archive lags by about 5 days",
+      "notesInFlow": true
+    },
+    {
+      "id": "30af4538-e6dc-5175-8dc8-45df732bd513",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"slackChannel\": \"#water-data\",\n  \"reportTo\": \"water-team@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"initialStorageFraction\": 1,\n  \"maxSourceGapPct\": 25,\n  \"maxChangePct\": 30\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f6c7fe4a-395b-5ff7-9f03-fe96e9a346fe",
+      "name": "Read zones",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Zones"
+        }
+      }
+    },
+    {
+      "id": "f7d211da-d4c8-5301-a16f-bc397a8a2a01",
+      "name": "Choose period",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// The last 12 complete months.\nconst now = new Date().toISOString();\nconst day = (monthsBack, date) => new Date(Date.UTC(Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1 - monthsBack, date)).toISOString().slice(0, 10);\nconst zones = $input.all().map((i) => i.json);\nconst [start, end] = [day(12, 1), day(0, 0)];\nreturn [{ json: { now, zones, start, end, period: `${start.slice(0, 7)} to ${end.slice(0, 7)}` } }];"
+      }
+    },
+    {
+      "id": "2e8f6ca7-d80d-5c7c-90e2-ea56c30001fa",
+      "name": "Read earlier runs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "972af89e-7dad-5126-b22b-5f2f3f869c42",
+      "name": "Check history",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const published = $input.all().map((i) => i.json).filter((r) => r.status === 'published').sort((a, b) => a.period.localeCompare(b.period));\nconst plan = $('Choose period').first().json;\nconst last = published.filter((r) => r.period < plan.period).at(-1);\nreturn [{ json: { ...plan, done: published.some((r) => r.period === plan.period), previous: last ? { period: last.period, meanAnnualRechargeMm: last.meanAnnualRechargeMm } : null } }];"
+      }
+    },
+    {
+      "id": "c5c8e2cd-5e67-57ae-9ce3-3f3a300ba5fd",
+      "name": "New period?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c34ad99b-b87b-5d6e-ba0d-ef3d7706107d",
+              "leftValue": "={{ !$json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "22aa0eec-ffd9-52d5-8143-a4834b87969f",
+      "name": "Log skipped run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $json.period }}",
+            "status": "skipped",
+            "reasons": "Already published",
+            "loggedAt": "={{ $json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "2dfc5585-1a03-5f03-9afd-12cab27f88dc",
+      "name": "Fetch daily climate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2040,
+        0
+      ],
+      "parameters": {
+        "url": "https://archive-api.open-meteo.com/v1/archive",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "latitude",
+              "value": "={{ $json.zones.map((z) => z.latitude).join(',') }}"
+            },
+            {
+              "name": "longitude",
+              "value": "={{ $json.zones.map((z) => z.longitude).join(',') }}"
+            },
+            {
+              "name": "start_date",
+              "value": "={{ $json.start }}"
+            },
+            {
+              "name": "end_date",
+              "value": "={{ $json.end }}"
+            },
+            {
+              "name": "daily",
+              "value": "precipitation_sum,et0_fao_evapotranspiration"
+            },
+            {
+              "name": "timezone",
+              "value": "UTC"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "One request for all zones",
+      "notesInFlow": true
+    },
+    {
+      "id": "1248d757-02ca-5f22-8e42-a47e28667f73",
+      "name": "One item per zone",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        200
+      ],
+      "parameters": {
+        "fieldToSplitOut": "zones",
+        "options": {}
+      }
+    },
+    {
+      "id": "d1f94f27-e591-5153-a2e6-4ef636b057b2",
+      "name": "Fetch NASA rainfall",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2280,
+        200
+      ],
+      "parameters": {
+        "url": "https://power.larc.nasa.gov/api/temporal/monthly/point",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "parameters",
+              "value": "PRECTOTCORR"
+            },
+            {
+              "name": "community",
+              "value": "AG"
+            },
+            {
+              "name": "latitude",
+              "value": "={{ $json.latitude }}"
+            },
+            {
+              "name": "longitude",
+              "value": "={{ $json.longitude }}"
+            },
+            {
+              "name": "start",
+              "value": "={{ $('Choose period').first().json.start.slice(0, 4) }}"
+            },
+            {
+              "name": "end",
+              "value": "={{ $('Choose period').first().json.end.slice(0, 4) }}"
+            },
+            {
+              "name": "format",
+              "value": "JSON"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Second opinion on rainfall",
+      "notesInFlow": true
+    },
+    {
+      "id": "cbe678bc-db56-517d-aa4e-75ecfa0d178e",
+      "name": "Fetch soil texture",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2280,
+        400
+      ],
+      "parameters": {
+        "url": "https://rest.isric.org/soilgrids/v2.0/properties/query",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "lat",
+              "value": "={{ $json.latitude }}"
+            },
+            {
+              "name": "lon",
+              "value": "={{ $json.longitude }}"
+            },
+            {
+              "name": "property",
+              "value": "clay"
+            },
+            {
+              "name": "property",
+              "value": "sand"
+            },
+            {
+              "name": "property",
+              "value": "soc"
+            },
+            {
+              "name": "value",
+              "value": "mean"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 12000
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "SoilGrids allows about 5 calls a minute",
+      "notesInFlow": true
+    },
+    {
+      "id": "0050ee07-73ae-58e9-9842-940cbb0fdc26",
+      "name": "Wait for all sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "35d2d15c-840c-503d-a721-53963453615d",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Check history').first().json;\nconst settings = $('Settings').first().json;\nconst all = (name) => $(name).all().map((i) => i.json);\nconst [daily, nasa, soils] = [all('Fetch daily climate'), all('Fetch NASA rainfall'), all('Fetch soil texture')];\nconst round = (n, d) => (Number.isFinite(n) ? Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d : null);\nconst number = (v) => (v === '' || v === null || v === undefined ? null : Number(v));\n\n// Thickness-weighted mean over the top metre. SoilGrids stores clay and sand in g/kg and organic carbon in dg/kg.\nconst texture = (soil) => {\n  const mean = (name) => {\n    const depths = soil.properties.layers.find((l) => l.name === name).depths.filter((d) => d.range.bottom_depth <= 100);\n    if (!depths.length || depths.some((d) => d.values.mean === null)) return null;\n    const thick = (d) => d.range.bottom_depth - d.range.top_depth;\n    return depths.reduce((s, d) => s + d.values.mean * thick(d), 0) / depths.reduce((s, d) => s + thick(d), 0);\n  };\n  const [clay, sand, carbon] = [mean('clay'), mean('sand'), mean('soc')];\n  return [clay, sand, carbon].includes(null) ? null : { clayPct: round(clay / 10, 1), sandPct: round(sand / 10, 1), organicCarbonPct: round(carbon / 100, 2) };\n};\n\nconst climate = plan.zones.flatMap((zone, i) => {\n  const months = new Map();\n  daily[i].daily.time.forEach((date, d) => {\n    const m = months.get(date.slice(0, 7)) ?? { p: 0, e: 0, days: 0 };\n    m.p += daily[i].daily.precipitation_sum[d] ?? NaN;\n    m.e += daily[i].daily.et0_fao_evapotranspiration[d] ?? NaN;\n    m.days += 1;\n    months.set(date.slice(0, 7), m);\n  });\n  const rate = nasa[i].properties.parameter.PRECTOTCORR; // mm per day; -999 means no data\n  return [...months].map(([month, m]) => {\n    const r = rate[month.replace('-', '')];\n    return { zoneId: zone.id, month, precipMm: round(m.p, 1), petMm: round(m.e, 1), nasaPrecipMm: r >= 0 ? round(r * m.days, 1) : null };\n  });\n});\n\nreturn [{ json: {\n  now: plan.now, period: plan.period, previous: plan.previous,\n  zones: plan.zones.map((z, i) => ({ id: z.id, areaKm2: z.areaKm2, rootDepthM: z.rootDepthM, fieldCapacity: number(z.fieldCapacity), wiltingPoint: number(z.wiltingPoint), soil: texture(soils[i]) })),\n  climate,\n  settings: { initialStorageFraction: settings.initialStorageFraction, maxSourceGapPct: settings.maxSourceGapPct, maxChangePct: settings.maxChangePct },\n} }];"
+      }
+    },
+    {
+      "id": "d02afe80-773e-5153-82c9-01d71dec1a7d",
+      "name": "Water balance",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 1) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst monthIndex = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7));\nconst sum = (list, f) => list.reduce((s, x) => s + f(x), 0);\n\n// Saxton and Rawls (2006): water held at field capacity and wilting point, from soil texture.\nfunction waterContent({ clayPct, sandPct, organicCarbonPct }) {\n  const [s, c, om] = [sandPct / 100, clayPct / 100, organicCarbonPct * 1.724];\n  const w = -0.024 * s + 0.487 * c + 0.006 * om + 0.005 * s * om - 0.013 * c * om + 0.068 * s * c + 0.031;\n  const f = -0.251 * s + 0.195 * c + 0.011 * om + 0.006 * s * om - 0.027 * c * om + 0.452 * s * c + 0.299;\n  return { fieldCapacity: f + 1.283 * f * f - 0.374 * f - 0.015, wiltingPoint: w + 0.14 * w - 0.02 };\n}\n\n// Values from the zone table win. SoilGrids fills the gaps.\nfunction soilOf(zone) {\n  if (zone.fieldCapacity !== null && zone.wiltingPoint !== null) return { fieldCapacity: zone.fieldCapacity, wiltingPoint: zone.wiltingPoint, soilSource: 'zone table' };\n  return zone.soil ? { ...waterContent(zone.soil), soilSource: 'SoilGrids' } : null;\n}\n\nfunction checkZone(zone, soil, rows) {\n  const issues = [];\n  if (!(zone.areaKm2 > 0)) issues.push('area must be above 0');\n  if (!(zone.rootDepthM > 0)) issues.push('root depth must be above 0');\n  if (!soil) issues.push('no soil values in the zone table or SoilGrids');\n  else if (!(soil.fieldCapacity > soil.wiltingPoint)) issues.push('field capacity must exceed wilting point');\n  if (rows.length < 12) issues.push(`only ${rows.length} months of climate data, need 12`);\n  rows.forEach((r, i) => {\n    if (i > 0 && monthIndex(r.month) !== monthIndex(rows[i - 1].month) + 1) issues.push(`gap or duplicate before ${r.month}`);\n    if (r.precipMm === null || r.precipMm < 0) issues.push(`invalid rainfall in ${r.month}`);\n    if (r.petMm === null || r.petMm < 0 || r.petMm > 500) issues.push(`evapotranspiration outside 0-500 mm in ${r.month}`);\n  });\n  return issues.map((problem) => ({ zoneId: zone.id, problem }));\n}\n\n// Thornthwaite-Mather monthly soil water balance. Returns recharge in mm per year.\nfunction recharge(capacity, rows, start, petFactor = 1) {\n  let storage = capacity * start;\n  let total = 0;\n  for (const { precipMm, petMm } of rows) {\n    const surplus = precipMm - petMm * petFactor;\n    if (surplus >= 0) {\n      total += Math.max(0, storage + surplus - capacity);\n      storage = Math.min(capacity, storage + surplus);\n    } else storage *= Math.exp(surplus / capacity);\n  }\n  return (total / rows.length) * 12;\n}\n\nmodule.exports = function run({ period, previous, zones, climate, settings }) {\n  const parts = zones.map((zone) => ({ zone, soil: soilOf(zone), rows: climate.filter((r) => r.zoneId === zone.id).sort((a, b) => (a.month < b.month ? -1 : 1)) }));\n  const issues = zones.length ? parts.flatMap((p) => checkZone(p.zone, p.soil, p.rows)) : [{ zoneId: null, problem: 'no zones supplied' }];\n  if (issues.length) {\n    return { status: 'blocked', period, meanAnnualRechargeMm: null, lowMm: null, highMm: null, rows: [], reasons: [], issues,\n      message: `Recharge run for ${period} is blocked. ${issues.map((i) => `${i.zoneId ?? 'input'}: ${i.problem}`).join('; ')}` };\n  }\n\n  const reasons = [];\n  const start = settings.initialStorageFraction;\n  const results = parts.map(({ zone, soil, rows }) => {\n    const capacity = (soil.fieldCapacity - soil.wiltingPoint) * zone.rootDepthM * 1000;\n    const rain = sum(rows, (r) => r.precipMm);\n    if (rows.some((r) => r.nasaPrecipMm === null)) reasons.push(`${zone.id}: NASA rainfall is incomplete, so rainfall has no cross-check`);\n    else if (rain > 0) {\n      const gap = round((sum(rows, (r) => r.nasaPrecipMm) / rain - 1) * 100, 0);\n      if (Math.abs(gap) > settings.maxSourceGapPct) reasons.push(`${zone.id}: NASA rainfall differs from Open-Meteo by ${gap}% (limit ${settings.maxSourceGapPct}%)`);\n    }\n    return { zone, soil, capacity, rain, main: recharge(capacity, rows, start), low: recharge(capacity, rows, start, 1.1), high: recharge(capacity, rows, start, 0.9) };\n  });\n  const area = sum(results, (r) => r.zone.areaKm2);\n  const mean = (key) => round(sum(results, (r) => r[key] * r.zone.areaKm2) / area);\n  const [meanAnnualRechargeMm, lowMm, highMm] = [mean('main'), mean('low'), mean('high')];\n\n  if (previous && previous.meanAnnualRechargeMm > 0) {\n    const change = round((meanAnnualRechargeMm / previous.meanAnnualRechargeMm - 1) * 100, 0);\n    if (Math.abs(change) > settings.maxChangePct) reasons.push(`The mean moved ${change}% since ${previous.period} (limit ${settings.maxChangePct}%)`);\n  }\n  return {\n    status: reasons.length ? 'review' : 'ok', period, meanAnnualRechargeMm, lowMm, highMm,\n    rows: results.map((r) => ({ period, zone: r.zone.id, areaKm2: r.zone.areaKm2, rainfallMm: round(r.rain), capacityMm: round(r.capacity), soilSource: r.soil.soilSource, annualRechargeMm: round(r.main), basinMeanMm: meanAnnualRechargeMm })),\n    reasons, issues: [],\n    message: `Mean annual recharge for ${period} is ${meanAnnualRechargeMm} mm (${lowMm} to ${highMm} mm if evapotranspiration is off by 10%), over ${round(area)} km2 in ${results.length} zone(s).`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "16cc49b3-1810-5dd0-8440-7388258ef833",
+      "name": "Route by status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['ok', 'review', 'blocked'].indexOf($json.status) }}"
+      }
+    },
+    {
+      "id": "b29afb1e-980c-595b-8e82-f7e161d85d18",
+      "name": "Ask hydrologist",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.message }}\n\nWhy this needs a look:\n{{ $json.reasons.map((r) => '- ' + r).join('\\n') }}\n\nPublish it?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "69569d43-c4fb-525b-a06f-73f9528fd0fb",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "06d55f8c-f5e2-520b-a2f6-40a38bbb06e5",
+              "leftValue": "={{ $json.data.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f4944791-268d-55eb-9b03-42f60d7a2f62",
+      "name": "Log rejected run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $('Water balance').first().json.period }}",
+            "status": "rejected",
+            "reasons": "={{ $('Water balance').first().json.reasons.join('; ') }}",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    },
+    {
+      "id": "353acf3c-b4e9-561b-84e5-9a384e9f2fe9",
+      "name": "Open review task",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Recharge figure rejected for {{ $('Water balance').first().json.period }}",
+        "additionalFields": {
+          "description": "={{ $('Water balance').first().json.reasons.join('\\n') }}"
+        }
+      }
+    },
+    {
+      "id": "d7a0ba7c-2b1a-51a8-a8fb-d5fba4b6e37e",
+      "name": "Prepare publication",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4380,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $('Water balance').first().json;\nconst zones = r.rows.map((z) => `${z.zone}: ${z.annualRechargeMm} mm on ${z.areaKm2} km2 (capacity ${z.capacityMm} mm, soil from ${z.soilSource})`);\nconst email = [r.message, '', ...zones, '', ...(r.reasons.length ? ['Reviewed and approved despite:', ...r.reasons] : ['No checks were raised.'])].join('\\n');\nconst run = { period: r.period, meanAnnualRechargeMm: r.meanAnnualRechargeMm, lowMm: r.lowMm, highMm: r.highMm, reasons: r.reasons.join('; '), loggedAt: $('Build input').first().json.now };\nreturn [{ json: { rows: r.rows, message: r.message, email, run } }];"
+      }
+    },
+    {
+      "id": "5c72c0bd-f6a1-5fa7-948c-0f34b48a8e29",
+      "name": "One row per zone",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "rows",
+        "options": {}
+      }
+    },
+    {
+      "id": "d5f4aee2-9704-5ec3-8b1a-a6f924371342",
+      "name": "Append zone results",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4860,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Recharge"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        }
+      }
+    },
+    {
+      "id": "176043e8-46ba-5de4-a17a-99b5b1803f91",
+      "name": "Post the figure",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4620,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "={{ $json.message }}"
+      }
+    },
+    {
+      "id": "2701a98c-881f-5ef9-9dc1-a5744ca0d819",
+      "name": "Email the report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4620,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.reportTo }}",
+        "subject": "=Groundwater recharge, {{ $json.run.period }}",
+        "emailType": "text",
+        "message": "={{ $json.email }}"
+      }
+    },
+    {
+      "id": "3ed0964c-584f-53f0-83d0-fbd801129cc1",
+      "name": "Log published run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4620,
+        600
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $json.run.period }}",
+            "status": "published",
+            "meanAnnualRechargeMm": "={{ $json.run.meanAnnualRechargeMm }}",
+            "lowMm": "={{ $json.run.lowMm }}",
+            "highMm": "={{ $json.run.highMm }}",
+            "reasons": "={{ $json.run.reasons }}",
+            "loggedAt": "={{ $json.run.loggedAt }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "Runs last, so a failed run is retried",
+      "notesInFlow": true
+    },
+    {
+      "id": "3dd1945d-aa05-5cbe-99c5-e419824ad86e",
+      "name": "Alert data owner",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5160,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: {{ $json.message }}"
+      }
+    },
+    {
+      "id": "d9be83cd-5f71-589f-8779-8fd642e691f7",
+      "name": "Open data issue",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5160,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Recharge run blocked for {{ $json.period }}",
+        "additionalFields": {
+          "description": "={{ $json.message }}"
+        }
+      }
+    },
+    {
+      "id": "8864e582-ffc8-5733-b2eb-79a4d237bafe",
+      "name": "Log blocked run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5160,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "period": "={{ $json.period }}",
+            "status": "blocked",
+            "reasons": "={{ $json.message }}",
+            "loggedAt": "={{ $('Build input').first().json.now }}"
+          },
+          "schema": []
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every month": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read zones",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read zones": {
+      "main": [
+        [
+          {
+            "node": "Choose period",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose period": {
+      "main": [
+        [
+          {
+            "node": "Read earlier runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier runs": {
+      "main": [
+        [
+          {
+            "node": "Check history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check history": {
+      "main": [
+        [
+          {
+            "node": "New period?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New period?": {
+      "main": [
+        [
+          {
+            "node": "Fetch daily climate",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "One item per zone",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log skipped run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per zone": {
+      "main": [
+        [
+          {
+            "node": "Fetch NASA rainfall",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch soil texture",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch daily climate": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch NASA rainfall": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch soil texture": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for all sources": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Water balance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Water balance": {
+      "main": [
+        [
+          {
+            "node": "Route by status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by status": {
+      "main": [
+        [
+          {
+            "node": "Prepare publication",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask hydrologist",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert data owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open data issue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log blocked run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask hydrologist": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Prepare publication",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log rejected run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open review task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare publication": {
+      "main": [
+        [
+          {
+            "node": "One row per zone",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post the figure",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email the report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log published run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per zone": {
+      "main": [
+        [
+          {
+            "node": "Append zone results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every month": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read zones": [
+      {
+        "json": {
+          "id": "kericho",
+          "areaKm2": 300,
+          "latitude": -0.37,
+          "longitude": 35.28,
+          "fieldCapacity": "",
+          "wiltingPoint": "",
+          "rootDepthM": 1
+        }
+      },
+      {
+        "json": {
+          "id": "kakamega",
+          "areaKm2": 100,
+          "latitude": 0.28,
+          "longitude": 34.75,
+          "fieldCapacity": 0.36,
+          "wiltingPoint": 0.2,
+          "rootDepthM": 0.8
+        }
+      }
+    ],
+    "Read earlier runs": [
+      {
+        "json": {
+          "period": "2024-12 to 2025-11",
+          "status": "published",
+          "meanAnnualRechargeMm": 471.6,
+          "loggedAt": "2025-12-08T06:00:21.000Z"
+        }
+      }
+    ],
+    "Log skipped run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Fetch daily climate": [
+      {
+        "json": {
+          "latitude": -0.38664323,
+          "longitude": 35.254105,
+          "utc_offset_seconds": 0,
+          "timezone": "GMT",
+          "timezone_abbreviation": "GMT",
+          "elevation": 1990.0,
+          "daily_units": {
+            "time": "iso8601",
+            "precipitation_sum": "mm",
+            "et0_fao_evapotranspiration": "mm"
+          },
+          "daily": {
+            "time": [
+              "2025-01-01",
+              "2025-01-02",
+              "2025-01-03",
+              "2025-01-04",
+              "2025-01-05",
+              "2025-01-06",
+              "2025-01-07",
+              "2025-01-08",
+              "2025-01-09",
+              "2025-01-10",
+              "2025-01-11",
+              "2025-01-12",
+              "2025-01-13",
+              "2025-01-14",
+              "2025-01-15",
+              "2025-01-16",
+              "2025-01-17",
+              "2025-01-18",
+              "2025-01-19",
+              "2025-01-20",
+              "2025-01-21",
+              "2025-01-22",
+              "2025-01-23",
+              "2025-01-24",
+              "2025-01-25",
+              "2025-01-26",
+              "2025-01-27",
+              "2025-01-28",
+              "2025-01-29",
+              "2025-01-30",
+              "2025-01-31",
+              "2025-02-01",
+              "2025-02-02",
+              "2025-02-03",
+              "2025-02-04",
+              "2025-02-05",
+              "2025-02-06",
+              "2025-02-07",
+              "2025-02-08",
+              "2025-02-09",
+              "2025-02-10",
+              "2025-02-11",
+              "2025-02-12",
+              "2025-02-13",
+              "2025-02-14",
+              "2025-02-15",
+              "2025-02-16",
+              "2025-02-17",
+              "2025-02-18",
+              "2025-02-19",
+              "2025-02-20",
+              "2025-02-21",
+              "2025-02-22",
+              "2025-02-23",
+              "2025-02-24",
+              "2025-02-25",
+              "2025-02-26",
+              "2025-02-27",
+              "2025-02-28",
+              "2025-03-01",
+              "2025-03-02",
+              "2025-03-03",
+              "2025-03-04",
+              "2025-03-05",
+              "2025-03-06",
+              "2025-03-07",
+              "2025-03-08",
+              "2025-03-09",
+              "2025-03-10",
+              "2025-03-11",
+              "2025-03-12",
+              "2025-03-13",
+              "2025-03-14",
+              "2025-03-15",
+              "2025-03-16",
+              "2025-03-17",
+              "2025-03-18",
+              "2025-03-19",
+              "2025-03-20",
+              "2025-03-21",
+              "2025-03-22",
+              "2025-03-23",
+              "2025-03-24",
+              "2025-03-25",
+              "2025-03-26",
+              "2025-03-27",
+              "2025-03-28",
+              "2025-03-29",
+              "2025-03-30",
+              "2025-03-31",
+              "2025-04-01",
+              "2025-04-02",
+              "2025-04-03",
+              "2025-04-04",
+              "2025-04-05",
+              "2025-04-06",
+              "2025-04-07",
+              "2025-04-08",
+              "2025-04-09",
+              "2025-04-10",
+              "2025-04-11",
+              "2025-04-12",
+              "2025-04-13",
+              "2025-04-14",
+              "2025-04-15",
+              "2025-04-16",
+              "2025-04-17",
+              "2025-04-18",
+              "2025-04-19",
+              "2025-04-20",
+              "2025-04-21",
+              "2025-04-22",
+              "2025-04-23",
+              "2025-04-24",
+              "2025-04-25",
+              "2025-04-26",
+              "2025-04-27",
+              "2025-04-28",
+              "2025-04-29",
+              "2025-04-30",
+              "2025-05-01",
+              "2025-05-02",
+              "2025-05-03",
+              "2025-05-04",
+              "2025-05-05",
+              "2025-05-06",
+              "2025-05-07",
+              "2025-05-08",
+              "2025-05-09",
+              "2025-05-10",
+              "2025-05-11",
+              "2025-05-12",
+              "2025-05-13",
+              "2025-05-14",
+              "2025-05-15",
+              "2025-05-16",
+              "2025-05-17",
+              "2025-05-18",
+              "2025-05-19",
+              "2025-05-20",
+              "2025-05-21",
+              "2025-05-22",
+              "2025-05-23",
+              "2025-05-24",
+              "2025-05-25",
+              "2025-05-26",
+              "2025-05-27",
+              "2025-05-28",
+              "2025-05-29",
+              "2025-05-30",
+              "2025-05-31",
+              "2025-06-01",
+              "2025-06-02",
+              "2025-06-03",
+              "2025-06-04",
+              "2025-06-05",
+              "2025-06-06",
+              "2025-06-07",
+              "2025-06-08",
+              "2025-06-09",
+              "2025-06-10",
+              "2025-06-11",
+              "2025-06-12",
+              "2025-06-13",
+              "2025-06-14",
+              "2025-06-15",
+              "2025-06-16",
+              "2025-06-17",
+              "2025-06-18",
+              "2025-06-19",
+              "2025-06-20",
+              "2025-06-21",
+              "2025-06-22",
+              "2025-06-23",
+              "2025-06-24",
+              "2025-06-25",
+              "2025-06-26",
+              "2025-06-27",
+              "2025-06-28",
+              "2025-06-29",
+              "2025-06-30",
+              "2025-07-01",
+              "2025-07-02",
+              "2025-07-03",
+              "2025-07-04",
+              "2025-07-05",
+              "2025-07-06",
+              "2025-07-07",
+              "2025-07-08",
+              "2025-07-09",
+              "2025-07-10",
+              "2025-07-11",
+              "2025-07-12",
+              "2025-07-13",
+              "2025-07-14",
+              "2025-07-15",
+              "2025-07-16",
+              "2025-07-17",
+              "2025-07-18",
+              "2025-07-19",
+              "2025-07-20",
+              "2025-07-21",
+              "2025-07-22",
+              "2025-07-23",
+              "2025-07-24",
+              "2025-07-25",
+              "2025-07-26",
+              "2025-07-27",
+              "2025-07-28",
+              "2025-07-29",
+              "2025-07-30",
+              "2025-07-31",
+              "2025-08-01",
+              "2025-08-02",
+              "2025-08-03",
+              "2025-08-04",
+              "2025-08-05",
+              "2025-08-06",
+              "2025-08-07",
+              "2025-08-08",
+              "2025-08-09",
+              "2025-08-10",
+              "2025-08-11",
+              "2025-08-12",
+              "2025-08-13",
+              "2025-08-14",
+              "2025-08-15",
+              "2025-08-16",
+              "2025-08-17",
+              "2025-08-18",
+              "2025-08-19",
+              "2025-08-20",
+              "2025-08-21",
+              "2025-08-22",
+              "2025-08-23",
+              "2025-08-24",
+              "2025-08-25",
+              "2025-08-26",
+              "2025-08-27",
+              "2025-08-28",
+              "2025-08-29",
+              "2025-08-30",
+              "2025-08-31",
+              "2025-09-01",
+              "2025-09-02",
+              "2025-09-03",
+              "2025-09-04",
+              "2025-09-05",
+              "2025-09-06",
+              "2025-09-07",
+              "2025-09-08",
+              "2025-09-09",
+              "2025-09-10",
+              "2025-09-11",
+              "2025-09-12",
+              "2025-09-13",
+              "2025-09-14",
+              "2025-09-15",
+              "2025-09-16",
+              "2025-09-17",
+              "2025-09-18",
+              "2025-09-19",
+              "2025-09-20",
+              "2025-09-21",
+              "2025-09-22",
+              "2025-09-23",
+              "2025-09-24",
+              "2025-09-25",
+              "2025-09-26",
+              "2025-09-27",
+              "2025-09-28",
+              "2025-09-29",
+              "2025-09-30",
+              "2025-10-01",
+              "2025-10-02",
+              "2025-10-03",
+              "2025-10-04",
+              "2025-10-05",
+              "2025-10-06",
+              "2025-10-07",
+              "2025-10-08",
+              "2025-10-09",
+              "2025-10-10",
+              "2025-10-11",
+              "2025-10-12",
+              "2025-10-13",
+              "2025-10-14",
+              "2025-10-15",
+              "2025-10-16",
+              "2025-10-17",
+              "2025-10-18",
+              "2025-10-19",
+              "2025-10-20",
+              "2025-10-21",
+              "2025-10-22",
+              "2025-10-23",
+              "2025-10-24",
+              "2025-10-25",
+              "2025-10-26",
+              "2025-10-27",
+              "2025-10-28",
+              "2025-10-29",
+              "2025-10-30",
+              "2025-10-31",
+              "2025-11-01",
+              "2025-11-02",
+              "2025-11-03",
+              "2025-11-04",
+              "2025-11-05",
+              "2025-11-06",
+              "2025-11-07",
+              "2025-11-08",
+              "2025-11-09",
+              "2025-11-10",
+              "2025-11-11",
+              "2025-11-12",
+              "2025-11-13",
+              "2025-11-14",
+              "2025-11-15",
+              "2025-11-16",
+              "2025-11-17",
+              "2025-11-18",
+              "2025-11-19",
+              "2025-11-20",
+              "2025-11-21",
+              "2025-11-22",
+              "2025-11-23",
+              "2025-11-24",
+              "2025-11-25",
+              "2025-11-26",
+              "2025-11-27",
+              "2025-11-28",
+              "2025-11-29",
+              "2025-11-30",
+              "2025-12-01",
+              "2025-12-02",
+              "2025-12-03",
+              "2025-12-04",
+              "2025-12-05",
+              "2025-12-06",
+              "2025-12-07",
+              "2025-12-08",
+              "2025-12-09",
+              "2025-12-10",
+              "2025-12-11",
+              "2025-12-12",
+              "2025-12-13",
+              "2025-12-14",
+              "2025-12-15",
+              "2025-12-16",
+              "2025-12-17",
+              "2025-12-18",
+              "2025-12-19",
+              "2025-12-20",
+              "2025-12-21",
+              "2025-12-22",
+              "2025-12-23",
+              "2025-12-24",
+              "2025-12-25",
+              "2025-12-26",
+              "2025-12-27",
+              "2025-12-28",
+              "2025-12-29",
+              "2025-12-30",
+              "2025-12-31"
+            ],
+            "precipitation_sum": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              0.0,
+              10.4,
+              0.2,
+              0.7,
+              0.2,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.2,
+              2.2,
+              2.4,
+              0.2,
+              7.4,
+              4.9,
+              0.2,
+              11.6,
+              11.8,
+              12.1,
+              0.9,
+              7.3,
+              7.8,
+              0.7,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.2,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              0.0,
+              0.0,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              1.2,
+              13.8,
+              12.5,
+              8.2,
+              0.2,
+              0.0,
+              0.2,
+              0.0,
+              5.9,
+              13.8,
+              16.7,
+              24.6,
+              16.7,
+              0.7,
+              8.7,
+              1.2,
+              4.1,
+              11.1,
+              6.2,
+              13.8,
+              32.9,
+              20.1,
+              10.7,
+              5.7,
+              1.1,
+              0.7,
+              3.0,
+              15.7,
+              10.9,
+              15.4,
+              14.0,
+              5.0,
+              7.3,
+              11.4,
+              3.0,
+              12.5,
+              26.4,
+              17.8,
+              24.5,
+              8.1,
+              5.2,
+              4.9,
+              17.5,
+              18.5,
+              5.9,
+              15.5,
+              10.6,
+              0.1,
+              7.5,
+              0.0,
+              0.4,
+              0.6,
+              10.6,
+              6.9,
+              0.9,
+              5.8,
+              5.7,
+              4.1,
+              30.3,
+              15.5,
+              23.0,
+              16.9,
+              9.1,
+              4.6,
+              8.2,
+              12.9,
+              20.3,
+              16.6,
+              1.0,
+              1.7,
+              0.7,
+              1.1,
+              16.3,
+              8.9,
+              7.5,
+              14.2,
+              9.6,
+              4.0,
+              7.4,
+              1.6,
+              0.4,
+              0.9,
+              0.6,
+              15.8,
+              0.4,
+              3.1,
+              1.0,
+              1.0,
+              17.3,
+              4.0,
+              8.5,
+              3.5,
+              5.0,
+              0.7,
+              0.3,
+              0.4,
+              0.8,
+              0.8,
+              2.3,
+              1.9,
+              13.6,
+              12.3,
+              6.2,
+              17.3,
+              9.1,
+              4.2,
+              0.6,
+              0.9,
+              1.0,
+              0.0,
+              0.5,
+              0.4,
+              1.4,
+              12.9,
+              5.6,
+              5.3,
+              11.3,
+              8.1,
+              1.0,
+              4.2,
+              11.6,
+              3.7,
+              1.0,
+              18.8,
+              7.6,
+              8.7,
+              7.1,
+              11.6,
+              3.1,
+              2.7,
+              6.0,
+              4.2,
+              6.9,
+              0.5,
+              0.8,
+              5.2,
+              0.5,
+              1.3,
+              2.2,
+              0.3,
+              0.0,
+              0.6,
+              5.9,
+              0.8,
+              0.5,
+              0.9,
+              0.0,
+              1.8,
+              0.5,
+              2.0,
+              1.4,
+              0.8,
+              0.5,
+              12.1,
+              18.4,
+              8.6,
+              11.7,
+              20.6,
+              9.2,
+              1.5,
+              9.1,
+              13.9,
+              2.4,
+              18.7,
+              5.0,
+              0.7,
+              0.3,
+              2.3,
+              2.9,
+              9.6,
+              5.6,
+              2.8,
+              1.1,
+              2.1,
+              0.0,
+              3.5,
+              11.5,
+              1.1,
+              5.5,
+              2.7,
+              4.9,
+              3.8,
+              6.2,
+              4.8,
+              0.7,
+              2.0,
+              10.7,
+              5.7,
+              1.3,
+              8.2,
+              3.6,
+              12.3,
+              13.3,
+              11.1,
+              0.6,
+              0.1,
+              0.0,
+              0.3,
+              0.9,
+              0.5,
+              0.3,
+              5.7,
+              7.8,
+              9.3,
+              10.1,
+              8.2,
+              1.2,
+              0.0,
+              0.0,
+              12.0,
+              14.5,
+              4.4,
+              8.4,
+              9.1,
+              1.1,
+              2.9,
+              2.1,
+              0.1,
+              0.2,
+              0.3,
+              0.1,
+              0.6,
+              5.1,
+              6.2,
+              14.7,
+              0.1,
+              0.2,
+              7.3,
+              16.2,
+              21.3,
+              18.1,
+              18.5,
+              12.2,
+              1.1,
+              27.2,
+              28.5,
+              32.5,
+              21.1,
+              15.7,
+              7.7,
+              12.9,
+              0.1,
+              0.3,
+              2.6,
+              11.2,
+              10.2,
+              11.9,
+              6.8,
+              0.2,
+              0.2,
+              0.5,
+              0.2,
+              0.6,
+              0.1,
+              5.3,
+              0.0,
+              0.1,
+              0.2,
+              0.0,
+              0.0,
+              0.1,
+              0.1,
+              0.1,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.3,
+              0.0,
+              0.1,
+              0.0,
+              0.2,
+              1.5,
+              0.5,
+              18.0,
+              14.2,
+              2.1,
+              2.5,
+              6.9,
+              0.9,
+              7.5,
+              3.6,
+              7.8,
+              0.1,
+              0.4,
+              1.1,
+              0.6,
+              0.1,
+              15.4,
+              38.6,
+              13.8,
+              11.8,
+              2.7
+            ],
+            "et0_fao_evapotranspiration": [
+              4.75,
+              4.93,
+              4.76,
+              4.66,
+              5.26,
+              5.09,
+              4.64,
+              4.5,
+              4.3,
+              3.87,
+              4.42,
+              4.36,
+              4.61,
+              6.16,
+              5.58,
+              5.21,
+              4.59,
+              4.3,
+              4.89,
+              4.9,
+              4.57,
+              4.6,
+              4.36,
+              4.55,
+              3.72,
+              3.36,
+              4.34,
+              3.22,
+              3.59,
+              3.14,
+              4.34,
+              3.87,
+              3.61,
+              4.45,
+              5.03,
+              5.07,
+              4.88,
+              4.39,
+              4.58,
+              4.68,
+              5.46,
+              5.95,
+              5.5,
+              5.4,
+              5.08,
+              4.77,
+              4.61,
+              5.72,
+              6.11,
+              5.42,
+              5.83,
+              6.14,
+              6.72,
+              6.27,
+              6.82,
+              7.31,
+              6.71,
+              6.8,
+              5.79,
+              6.02,
+              6.38,
+              6.07,
+              4.99,
+              5.6,
+              5.15,
+              5.42,
+              5.08,
+              3.42,
+              3.0,
+              3.91,
+              5.13,
+              4.35,
+              4.74,
+              4.76,
+              4.3,
+              4.45,
+              4.03,
+              3.68,
+              2.78,
+              4.57,
+              4.18,
+              4.33,
+              3.43,
+              3.91,
+              4.44,
+              2.8,
+              2.18,
+              3.09,
+              3.57,
+              4.41,
+              4.59,
+              4.23,
+              4.37,
+              3.6,
+              3.53,
+              2.9,
+              3.47,
+              3.84,
+              4.58,
+              3.9,
+              4.08,
+              2.67,
+              2.21,
+              3.41,
+              3.94,
+              3.2,
+              3.97,
+              3.95,
+              3.84,
+              2.85,
+              4.14,
+              3.33,
+              3.33,
+              3.19,
+              4.13,
+              4.47,
+              4.29,
+              4.16,
+              3.67,
+              3.61,
+              4.11,
+              4.06,
+              3.93,
+              3.59,
+              2.61,
+              3.5,
+              3.0,
+              2.89,
+              3.64,
+              3.76,
+              3.73,
+              3.09,
+              2.99,
+              3.48,
+              3.88,
+              4.01,
+              4.4,
+              3.82,
+              3.14,
+              3.32,
+              3.54,
+              3.59,
+              3.68,
+              3.69,
+              3.84,
+              3.86,
+              3.94,
+              3.82,
+              4.04,
+              3.85,
+              4.18,
+              4.02,
+              4.01,
+              3.92,
+              2.91,
+              3.17,
+              3.11,
+              3.63,
+              3.94,
+              3.6,
+              3.86,
+              4.1,
+              4.02,
+              4.08,
+              3.86,
+              3.72,
+              3.14,
+              3.73,
+              3.41,
+              2.34,
+              2.66,
+              3.8,
+              3.77,
+              3.74,
+              3.67,
+              4.29,
+              3.83,
+              3.88,
+              3.4,
+              2.73,
+              3.1,
+              3.51,
+              3.61,
+              3.16,
+              3.67,
+              3.4,
+              3.45,
+              3.33,
+              3.45,
+              2.88,
+              1.75,
+              3.14,
+              3.23,
+              3.2,
+              3.08,
+              3.25,
+              3.35,
+              2.92,
+              3.51,
+              3.78,
+              4.03,
+              3.73,
+              3.65,
+              3.57,
+              3.77,
+              4.17,
+              4.23,
+              4.12,
+              4.0,
+              4.0,
+              3.91,
+              3.92,
+              2.89,
+              4.25,
+              4.14,
+              3.91,
+              4.1,
+              3.92,
+              3.88,
+              3.82,
+              3.34,
+              3.29,
+              3.72,
+              3.52,
+              3.59,
+              3.96,
+              4.26,
+              2.78,
+              3.71,
+              3.02,
+              3.42,
+              3.3,
+              3.33,
+              4.21,
+              3.83,
+              3.7,
+              3.91,
+              4.4,
+              4.03,
+              3.9,
+              4.39,
+              4.27,
+              3.44,
+              3.73,
+              4.38,
+              3.55,
+              4.01,
+              4.05,
+              4.43,
+              4.13,
+              4.39,
+              4.53,
+              3.94,
+              3.37,
+              4.02,
+              3.99,
+              4.42,
+              3.91,
+              4.1,
+              3.77,
+              4.68,
+              5.16,
+              5.17,
+              4.62,
+              4.75,
+              4.73,
+              4.54,
+              3.85,
+              3.92,
+              3.49,
+              3.51,
+              4.23,
+              4.27,
+              4.62,
+              4.68,
+              3.29,
+              3.28,
+              4.17,
+              3.63,
+              3.91,
+              4.56,
+              4.14,
+              4.35,
+              5.09,
+              4.75,
+              4.71,
+              4.66,
+              4.76,
+              4.26,
+              3.41,
+              3.93,
+              4.65,
+              4.75,
+              3.94,
+              3.25,
+              2.59,
+              3.82,
+              3.24,
+              3.57,
+              4.36,
+              3.8,
+              3.59,
+              2.92,
+              2.67,
+              2.7,
+              3.71,
+              3.36,
+              4.52,
+              4.44,
+              4.32,
+              4.24,
+              4.06,
+              2.93,
+              4.18,
+              4.61,
+              4.38,
+              4.81,
+              4.51,
+              4.52,
+              4.43,
+              4.03,
+              5.27,
+              3.97,
+              4.91,
+              4.95,
+              5.08,
+              4.49,
+              4.6,
+              4.66,
+              4.69,
+              4.51,
+              5.09,
+              4.85,
+              5.1,
+              5.28,
+              5.44,
+              5.3,
+              5.27,
+              5.01,
+              4.39,
+              5.23,
+              5.09,
+              5.12,
+              4.41,
+              4.31,
+              4.14,
+              3.63,
+              3.26,
+              4.11,
+              3.86,
+              3.63,
+              4.19,
+              3.72,
+              4.1,
+              3.92,
+              4.14,
+              4.15,
+              4.29,
+              4.42,
+              4.53,
+              4.39,
+              2.35,
+              2.39,
+              3.01,
+              4.21
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "latitude": 0.31634447,
+          "longitude": 34.734375,
+          "utc_offset_seconds": 0,
+          "timezone": "GMT",
+          "timezone_abbreviation": "GMT",
+          "elevation": 1547.0,
+          "location_id": 1,
+          "daily_units": {
+            "time": "iso8601",
+            "precipitation_sum": "mm",
+            "et0_fao_evapotranspiration": "mm"
+          },
+          "daily": {
+            "time": [
+              "2025-01-01",
+              "2025-01-02",
+              "2025-01-03",
+              "2025-01-04",
+              "2025-01-05",
+              "2025-01-06",
+              "2025-01-07",
+              "2025-01-08",
+              "2025-01-09",
+              "2025-01-10",
+              "2025-01-11",
+              "2025-01-12",
+              "2025-01-13",
+              "2025-01-14",
+              "2025-01-15",
+              "2025-01-16",
+              "2025-01-17",
+              "2025-01-18",
+              "2025-01-19",
+              "2025-01-20",
+              "2025-01-21",
+              "2025-01-22",
+              "2025-01-23",
+              "2025-01-24",
+              "2025-01-25",
+              "2025-01-26",
+              "2025-01-27",
+              "2025-01-28",
+              "2025-01-29",
+              "2025-01-30",
+              "2025-01-31",
+              "2025-02-01",
+              "2025-02-02",
+              "2025-02-03",
+              "2025-02-04",
+              "2025-02-05",
+              "2025-02-06",
+              "2025-02-07",
+              "2025-02-08",
+              "2025-02-09",
+              "2025-02-10",
+              "2025-02-11",
+              "2025-02-12",
+              "2025-02-13",
+              "2025-02-14",
+              "2025-02-15",
+              "2025-02-16",
+              "2025-02-17",
+              "2025-02-18",
+              "2025-02-19",
+              "2025-02-20",
+              "2025-02-21",
+              "2025-02-22",
+              "2025-02-23",
+              "2025-02-24",
+              "2025-02-25",
+              "2025-02-26",
+              "2025-02-27",
+              "2025-02-28",
+              "2025-03-01",
+              "2025-03-02",
+              "2025-03-03",
+              "2025-03-04",
+              "2025-03-05",
+              "2025-03-06",
+              "2025-03-07",
+              "2025-03-08",
+              "2025-03-09",
+              "2025-03-10",
+              "2025-03-11",
+              "2025-03-12",
+              "2025-03-13",
+              "2025-03-14",
+              "2025-03-15",
+              "2025-03-16",
+              "2025-03-17",
+              "2025-03-18",
+              "2025-03-19",
+              "2025-03-20",
+              "2025-03-21",
+              "2025-03-22",
+              "2025-03-23",
+              "2025-03-24",
+              "2025-03-25",
+              "2025-03-26",
+              "2025-03-27",
+              "2025-03-28",
+              "2025-03-29",
+              "2025-03-30",
+              "2025-03-31",
+              "2025-04-01",
+              "2025-04-02",
+              "2025-04-03",
+              "2025-04-04",
+              "2025-04-05",
+              "2025-04-06",
+              "2025-04-07",
+              "2025-04-08",
+              "2025-04-09",
+              "2025-04-10",
+              "2025-04-11",
+              "2025-04-12",
+              "2025-04-13",
+              "2025-04-14",
+              "2025-04-15",
+              "2025-04-16",
+              "2025-04-17",
+              "2025-04-18",
+              "2025-04-19",
+              "2025-04-20",
+              "2025-04-21",
+              "2025-04-22",
+              "2025-04-23",
+              "2025-04-24",
+              "2025-04-25",
+              "2025-04-26",
+              "2025-04-27",
+              "2025-04-28",
+              "2025-04-29",
+              "2025-04-30",
+              "2025-05-01",
+              "2025-05-02",
+              "2025-05-03",
+              "2025-05-04",
+              "2025-05-05",
+              "2025-05-06",
+              "2025-05-07",
+              "2025-05-08",
+              "2025-05-09",
+              "2025-05-10",
+              "2025-05-11",
+              "2025-05-12",
+              "2025-05-13",
+              "2025-05-14",
+              "2025-05-15",
+              "2025-05-16",
+              "2025-05-17",
+              "2025-05-18",
+              "2025-05-19",
+              "2025-05-20",
+              "2025-05-21",
+              "2025-05-22",
+              "2025-05-23",
+              "2025-05-24",
+              "2025-05-25",
+              "2025-05-26",
+              "2025-05-27",
+              "2025-05-28",
+              "2025-05-29",
+              "2025-05-30",
+              "2025-05-31",
+              "2025-06-01",
+              "2025-06-02",
+              "2025-06-03",
+              "2025-06-04",
+              "2025-06-05",
+              "2025-06-06",
+              "2025-06-07",
+              "2025-06-08",
+              "2025-06-09",
+              "2025-06-10",
+              "2025-06-11",
+              "2025-06-12",
+              "2025-06-13",
+              "2025-06-14",
+              "2025-06-15",
+              "2025-06-16",
+              "2025-06-17",
+              "2025-06-18",
+              "2025-06-19",
+              "2025-06-20",
+              "2025-06-21",
+              "2025-06-22",
+              "2025-06-23",
+              "2025-06-24",
+              "2025-06-25",
+              "2025-06-26",
+              "2025-06-27",
+              "2025-06-28",
+              "2025-06-29",
+              "2025-06-30",
+              "2025-07-01",
+              "2025-07-02",
+              "2025-07-03",
+              "2025-07-04",
+              "2025-07-05",
+              "2025-07-06",
+              "2025-07-07",
+              "2025-07-08",
+              "2025-07-09",
+              "2025-07-10",
+              "2025-07-11",
+              "2025-07-12",
+              "2025-07-13",
+              "2025-07-14",
+              "2025-07-15",
+              "2025-07-16",
+              "2025-07-17",
+              "2025-07-18",
+              "2025-07-19",
+              "2025-07-20",
+              "2025-07-21",
+              "2025-07-22",
+              "2025-07-23",
+              "2025-07-24",
+              "2025-07-25",
+              "2025-07-26",
+              "2025-07-27",
+              "2025-07-28",
+              "2025-07-29",
+              "2025-07-30",
+              "2025-07-31",
+              "2025-08-01",
+              "2025-08-02",
+              "2025-08-03",
+              "2025-08-04",
+              "2025-08-05",
+              "2025-08-06",
+              "2025-08-07",
+              "2025-08-08",
+              "2025-08-09",
+              "2025-08-10",
+              "2025-08-11",
+              "2025-08-12",
+              "2025-08-13",
+              "2025-08-14",
+              "2025-08-15",
+              "2025-08-16",
+              "2025-08-17",
+              "2025-08-18",
+              "2025-08-19",
+              "2025-08-20",
+              "2025-08-21",
+              "2025-08-22",
+              "2025-08-23",
+              "2025-08-24",
+              "2025-08-25",
+              "2025-08-26",
+              "2025-08-27",
+              "2025-08-28",
+              "2025-08-29",
+              "2025-08-30",
+              "2025-08-31",
+              "2025-09-01",
+              "2025-09-02",
+              "2025-09-03",
+              "2025-09-04",
+              "2025-09-05",
+              "2025-09-06",
+              "2025-09-07",
+              "2025-09-08",
+              "2025-09-09",
+              "2025-09-10",
+              "2025-09-11",
+              "2025-09-12",
+              "2025-09-13",
+              "2025-09-14",
+              "2025-09-15",
+              "2025-09-16",
+              "2025-09-17",
+              "2025-09-18",
+              "2025-09-19",
+              "2025-09-20",
+              "2025-09-21",
+              "2025-09-22",
+              "2025-09-23",
+              "2025-09-24",
+              "2025-09-25",
+              "2025-09-26",
+              "2025-09-27",
+              "2025-09-28",
+              "2025-09-29",
+              "2025-09-30",
+              "2025-10-01",
+              "2025-10-02",
+              "2025-10-03",
+              "2025-10-04",
+              "2025-10-05",
+              "2025-10-06",
+              "2025-10-07",
+              "2025-10-08",
+              "2025-10-09",
+              "2025-10-10",
+              "2025-10-11",
+              "2025-10-12",
+              "2025-10-13",
+              "2025-10-14",
+              "2025-10-15",
+              "2025-10-16",
+              "2025-10-17",
+              "2025-10-18",
+              "2025-10-19",
+              "2025-10-20",
+              "2025-10-21",
+              "2025-10-22",
+              "2025-10-23",
+              "2025-10-24",
+              "2025-10-25",
+              "2025-10-26",
+              "2025-10-27",
+              "2025-10-28",
+              "2025-10-29",
+              "2025-10-30",
+              "2025-10-31",
+              "2025-11-01",
+              "2025-11-02",
+              "2025-11-03",
+              "2025-11-04",
+              "2025-11-05",
+              "2025-11-06",
+              "2025-11-07",
+              "2025-11-08",
+              "2025-11-09",
+              "2025-11-10",
+              "2025-11-11",
+              "2025-11-12",
+              "2025-11-13",
+              "2025-11-14",
+              "2025-11-15",
+              "2025-11-16",
+              "2025-11-17",
+              "2025-11-18",
+              "2025-11-19",
+              "2025-11-20",
+              "2025-11-21",
+              "2025-11-22",
+              "2025-11-23",
+              "2025-11-24",
+              "2025-11-25",
+              "2025-11-26",
+              "2025-11-27",
+              "2025-11-28",
+              "2025-11-29",
+              "2025-11-30",
+              "2025-12-01",
+              "2025-12-02",
+              "2025-12-03",
+              "2025-12-04",
+              "2025-12-05",
+              "2025-12-06",
+              "2025-12-07",
+              "2025-12-08",
+              "2025-12-09",
+              "2025-12-10",
+              "2025-12-11",
+              "2025-12-12",
+              "2025-12-13",
+              "2025-12-14",
+              "2025-12-15",
+              "2025-12-16",
+              "2025-12-17",
+              "2025-12-18",
+              "2025-12-19",
+              "2025-12-20",
+              "2025-12-21",
+              "2025-12-22",
+              "2025-12-23",
+              "2025-12-24",
+              "2025-12-25",
+              "2025-12-26",
+              "2025-12-27",
+              "2025-12-28",
+              "2025-12-29",
+              "2025-12-30",
+              "2025-12-31"
+            ],
+            "precipitation_sum": [
+              0.2,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.6,
+              11.9,
+              0.2,
+              2.7,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              0.5,
+              0.2,
+              12.4,
+              3.4,
+              0.1,
+              9.8,
+              1.2,
+              1.8,
+              0.3,
+              1.0,
+              2.4,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              1.9,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.2,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              2.5,
+              20.1,
+              7.8,
+              12.5,
+              1.6,
+              0.1,
+              0.0,
+              4.0,
+              2.2,
+              19.1,
+              4.2,
+              4.9,
+              4.6,
+              0.3,
+              0.0,
+              0.6,
+              9.5,
+              2.2,
+              9.8,
+              2.2,
+              15.9,
+              5.8,
+              12.8,
+              2.9,
+              1.4,
+              3.8,
+              0.1,
+              20.3,
+              8.4,
+              3.8,
+              19.0,
+              9.8,
+              4.3,
+              9.4,
+              6.1,
+              14.2,
+              4.4,
+              15.8,
+              8.4,
+              3.1,
+              2.0,
+              9.6,
+              19.8,
+              16.0,
+              4.3,
+              8.8,
+              32.7,
+              2.1,
+              1.0,
+              0.0,
+              0.2,
+              0.2,
+              15.0,
+              3.5,
+              0.4,
+              0.4,
+              0.6,
+              16.5,
+              9.0,
+              8.5,
+              18.2,
+              16.7,
+              0.9,
+              0.7,
+              0.7,
+              1.4,
+              5.2,
+              8.4,
+              1.4,
+              0.9,
+              0.4,
+              0.6,
+              8.2,
+              8.8,
+              16.3,
+              5.1,
+              3.5,
+              1.4,
+              2.8,
+              1.8,
+              4.4,
+              7.1,
+              2.7,
+              7.5,
+              4.9,
+              3.4,
+              0.1,
+              14.6,
+              2.7,
+              0.1,
+              1.4,
+              5.1,
+              0.2,
+              2.5,
+              0.1,
+              2.2,
+              0.3,
+              2.5,
+              2.6,
+              1.4,
+              0.4,
+              1.4,
+              9.8,
+              7.1,
+              2.3,
+              0.4,
+              1.9,
+              1.8,
+              2.4,
+              0.2,
+              0.0,
+              0.0,
+              6.2,
+              3.8,
+              2.2,
+              7.3,
+              4.0,
+              7.0,
+              0.1,
+              16.5,
+              2.6,
+              18.9,
+              0.0,
+              48.7,
+              8.0,
+              0.4,
+              10.3,
+              8.3,
+              15.7,
+              2.2,
+              5.6,
+              8.6,
+              5.8,
+              2.0,
+              0.2,
+              0.4,
+              3.5,
+              5.9,
+              5.0,
+              0.1,
+              0.0,
+              0.0,
+              0.7,
+              3.2,
+              4.9,
+              2.9,
+              0.4,
+              0.0,
+              1.0,
+              0.1,
+              0.8,
+              2.8,
+              3.8,
+              5.6,
+              0.8,
+              4.3,
+              3.0,
+              1.6,
+              2.8,
+              9.5,
+              15.5,
+              17.6,
+              1.2,
+              10.5,
+              1.2,
+              0.5,
+              2.9,
+              0.2,
+              0.5,
+              0.6,
+              4.3,
+              0.3,
+              2.0,
+              4.6,
+              0.0,
+              2.4,
+              23.3,
+              0.0,
+              0.6,
+              1.7,
+              2.8,
+              1.7,
+              2.4,
+              0.7,
+              4.9,
+              0.6,
+              5.6,
+              10.5,
+              0.6,
+              11.3,
+              2.8,
+              15.5,
+              20.0,
+              9.1,
+              2.3,
+              0.1,
+              0.2,
+              0.1,
+              8.4,
+              0.4,
+              3.6,
+              0.1,
+              1.1,
+              4.1,
+              15.8,
+              2.9,
+              4.6,
+              0.1,
+              1.9,
+              9.4,
+              6.5,
+              7.7,
+              6.1,
+              7.8,
+              0.5,
+              0.0,
+              0.1,
+              0.0,
+              1.6,
+              2.1,
+              0.0,
+              0.3,
+              4.4,
+              14.3,
+              15.0,
+              0.1,
+              1.0,
+              8.8,
+              2.3,
+              10.0,
+              6.7,
+              1.4,
+              3.8,
+              5.7,
+              12.5,
+              13.6,
+              36.8,
+              15.0,
+              2.1,
+              13.1,
+              10.1,
+              0.1,
+              0.2,
+              9.2,
+              0.5,
+              11.1,
+              13.1,
+              10.7,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.4,
+              6.0,
+              0.4,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.5,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.1,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              8.2,
+              0.0,
+              8.6,
+              19.2,
+              3.4,
+              0.4,
+              0.0,
+              11.3,
+              11.4,
+              1.3,
+              1.5,
+              0.4,
+              0.2,
+              0.0,
+              0.0,
+              0.1,
+              0.9,
+              0.7,
+              46.4,
+              16.2,
+              11.3,
+              2.7
+            ],
+            "et0_fao_evapotranspiration": [
+              5.43,
+              6.26,
+              5.85,
+              5.85,
+              6.35,
+              5.86,
+              5.37,
+              4.99,
+              5.02,
+              4.45,
+              4.83,
+              4.82,
+              5.2,
+              6.43,
+              6.41,
+              6.56,
+              5.99,
+              5.07,
+              6.07,
+              5.57,
+              5.14,
+              4.9,
+              4.87,
+              5.15,
+              3.8,
+              3.99,
+              5.19,
+              4.25,
+              4.17,
+              4.12,
+              4.77,
+              4.56,
+              4.29,
+              4.88,
+              5.96,
+              5.94,
+              5.89,
+              5.48,
+              5.12,
+              5.33,
+              6.05,
+              6.49,
+              6.2,
+              6.08,
+              6.07,
+              5.23,
+              5.72,
+              6.79,
+              6.77,
+              6.35,
+              6.76,
+              6.73,
+              7.59,
+              6.34,
+              6.38,
+              8.62,
+              7.97,
+              7.18,
+              6.26,
+              5.95,
+              6.94,
+              6.48,
+              6.09,
+              6.14,
+              5.89,
+              6.2,
+              5.1,
+              4.13,
+              3.71,
+              4.06,
+              5.04,
+              4.51,
+              5.71,
+              5.27,
+              4.02,
+              4.28,
+              4.34,
+              3.96,
+              2.98,
+              4.98,
+              4.9,
+              4.44,
+              3.65,
+              4.7,
+              4.33,
+              3.27,
+              2.51,
+              3.53,
+              3.79,
+              4.64,
+              5.26,
+              4.85,
+              4.78,
+              3.93,
+              3.5,
+              2.95,
+              3.16,
+              3.7,
+              4.57,
+              4.3,
+              4.7,
+              2.96,
+              2.96,
+              3.6,
+              3.95,
+              3.28,
+              4.27,
+              3.8,
+              4.3,
+              3.42,
+              4.12,
+              4.04,
+              3.99,
+              4.48,
+              4.6,
+              4.93,
+              4.92,
+              4.75,
+              3.94,
+              4.01,
+              4.67,
+              4.55,
+              4.41,
+              3.27,
+              2.74,
+              3.58,
+              2.98,
+              3.06,
+              3.97,
+              4.48,
+              4.43,
+              3.86,
+              4.03,
+              3.67,
+              4.36,
+              4.21,
+              4.66,
+              4.43,
+              3.87,
+              3.85,
+              3.4,
+              3.84,
+              3.68,
+              3.68,
+              3.83,
+              3.75,
+              4.07,
+              4.16,
+              4.3,
+              3.88,
+              4.12,
+              4.09,
+              4.3,
+              3.9,
+              2.94,
+              3.23,
+              3.53,
+              3.73,
+              4.15,
+              4.01,
+              4.28,
+              4.14,
+              4.12,
+              4.24,
+              4.22,
+              4.08,
+              3.77,
+              3.81,
+              3.58,
+              2.59,
+              3.86,
+              4.02,
+              3.78,
+              3.89,
+              3.91,
+              4.33,
+              4.25,
+              4.51,
+              3.84,
+              2.93,
+              3.37,
+              3.51,
+              3.91,
+              3.38,
+              4.1,
+              3.61,
+              3.84,
+              3.04,
+              4.19,
+              3.03,
+              2.14,
+              3.8,
+              3.38,
+              3.44,
+              3.34,
+              3.53,
+              3.69,
+              3.29,
+              3.71,
+              4.0,
+              4.14,
+              4.06,
+              3.77,
+              3.67,
+              3.97,
+              4.29,
+              4.59,
+              4.37,
+              4.31,
+              4.33,
+              3.29,
+              3.94,
+              4.44,
+              4.3,
+              4.43,
+              4.47,
+              4.51,
+              3.99,
+              2.8,
+              3.93,
+              3.45,
+              3.93,
+              3.55,
+              4.07,
+              3.89,
+              4.05,
+              4.23,
+              3.31,
+              4.02,
+              3.42,
+              3.23,
+              3.83,
+              3.71,
+              4.36,
+              4.1,
+              3.97,
+              4.22,
+              4.69,
+              4.04,
+              4.33,
+              5.07,
+              4.47,
+              3.46,
+              4.85,
+              4.75,
+              3.94,
+              4.87,
+              4.39,
+              4.8,
+              3.35,
+              4.36,
+              4.71,
+              4.16,
+              3.35,
+              4.84,
+              4.08,
+              4.71,
+              3.89,
+              3.83,
+              4.27,
+              4.63,
+              5.11,
+              4.95,
+              4.95,
+              4.58,
+              5.07,
+              4.46,
+              4.85,
+              4.52,
+              4.29,
+              3.87,
+              4.4,
+              4.96,
+              4.88,
+              4.76,
+              2.62,
+              3.12,
+              3.82,
+              3.36,
+              4.15,
+              4.79,
+              4.69,
+              5.19,
+              5.09,
+              5.13,
+              4.5,
+              5.24,
+              5.13,
+              4.84,
+              3.81,
+              4.2,
+              4.84,
+              4.54,
+              4.19,
+              3.16,
+              2.92,
+              4.1,
+              3.94,
+              3.76,
+              4.68,
+              4.27,
+              3.29,
+              3.53,
+              3.65,
+              2.77,
+              3.7,
+              3.74,
+              4.78,
+              4.57,
+              4.38,
+              4.17,
+              3.96,
+              3.24,
+              4.15,
+              4.76,
+              5.14,
+              5.12,
+              4.98,
+              4.84,
+              4.88,
+              4.49,
+              5.22,
+              5.18,
+              5.37,
+              5.94,
+              6.29,
+              5.48,
+              5.63,
+              6.01,
+              6.08,
+              5.92,
+              5.67,
+              5.5,
+              5.64,
+              5.68,
+              6.47,
+              5.85,
+              6.21,
+              5.76,
+              4.98,
+              6.36,
+              6.01,
+              5.75,
+              4.42,
+              5.08,
+              4.62,
+              3.44,
+              3.97,
+              4.56,
+              4.33,
+              3.57,
+              4.63,
+              4.33,
+              4.54,
+              4.28,
+              4.85,
+              4.87,
+              5.03,
+              4.86,
+              4.96,
+              5.24,
+              2.35,
+              2.38,
+              3.31,
+              4.4
+            ]
+          }
+        }
+      }
+    ],
+    "Fetch NASA rainfall": [
+      {
+        "json": {
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              35.28,
+              -0.37,
+              1690.69
+            ]
+          },
+          "properties": {
+            "parameter": {
+              "PRECTOTCORR": {
+                "202501": 3.05,
+                "202502": 0.56,
+                "202503": 8.12,
+                "202504": 12.03,
+                "202505": 14.13,
+                "202506": 4.09,
+                "202507": 6.0,
+                "202508": 13.2,
+                "202509": 6.15,
+                "202510": 9.55,
+                "202511": 5.78,
+                "202512": 5.5,
+                "202513": 7.41
+              }
+            }
+          }
+        }
+      },
+      {
+        "json": {
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              34.75,
+              0.28,
+              1809.96
+            ]
+          },
+          "properties": {
+            "parameter": {
+              "PRECTOTCORR": {
+                "202501": 1.23,
+                "202502": 0.5,
+                "202503": 6.06,
+                "202504": 7.08,
+                "202505": 9.6,
+                "202506": 6.17,
+                "202507": 19.39,
+                "202508": 12.81,
+                "202509": 7.93,
+                "202510": 8.28,
+                "202511": 1.92,
+                "202512": 2.18,
+                "202513": 6.99
+              }
+            }
+          }
+        }
+      }
+    ],
+    "Fetch soil texture": [
+      {
+        "json": {
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              35.28,
+              -0.37
+            ]
+          },
+          "properties": {
+            "layers": [
+              {
+                "name": "clay",
+                "depths": [
+                  {
+                    "range": {
+                      "top_depth": 0,
+                      "bottom_depth": 5,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 363
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 5,
+                      "bottom_depth": 15,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 352
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 15,
+                      "bottom_depth": 30,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 370
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 30,
+                      "bottom_depth": 60,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 421
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 60,
+                      "bottom_depth": 100,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 446
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "sand",
+                "depths": [
+                  {
+                    "range": {
+                      "top_depth": 0,
+                      "bottom_depth": 5,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 381
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 5,
+                      "bottom_depth": 15,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 387
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 15,
+                      "bottom_depth": 30,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 377
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 30,
+                      "bottom_depth": 60,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 341
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 60,
+                      "bottom_depth": 100,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 319
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "soc",
+                "depths": [
+                  {
+                    "range": {
+                      "top_depth": 0,
+                      "bottom_depth": 5,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 619
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 5,
+                      "bottom_depth": 15,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 408
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 15,
+                      "bottom_depth": 30,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 338
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 30,
+                      "bottom_depth": 60,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 272
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 60,
+                      "bottom_depth": 100,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 214
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "json": {
+          "geometry": {
+            "type": "Point",
+            "coordinates": [
+              34.75,
+              0.28
+            ]
+          },
+          "properties": {
+            "layers": [
+              {
+                "name": "clay",
+                "depths": [
+                  {
+                    "range": {
+                      "top_depth": 0,
+                      "bottom_depth": 5,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 437
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 5,
+                      "bottom_depth": 15,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 442
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 15,
+                      "bottom_depth": 30,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 475
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 30,
+                      "bottom_depth": 60,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 482
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 60,
+                      "bottom_depth": 100,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 504
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "sand",
+                "depths": [
+                  {
+                    "range": {
+                      "top_depth": 0,
+                      "bottom_depth": 5,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 271
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 5,
+                      "bottom_depth": 15,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 270
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 15,
+                      "bottom_depth": 30,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 252
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 30,
+                      "bottom_depth": 60,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 249
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 60,
+                      "bottom_depth": 100,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 246
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "soc",
+                "depths": [
+                  {
+                    "range": {
+                      "top_depth": 0,
+                      "bottom_depth": 5,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 484
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 5,
+                      "bottom_depth": 15,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 307
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 15,
+                      "bottom_depth": 30,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 219
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 30,
+                      "bottom_depth": 60,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 135
+                    }
+                  },
+                  {
+                    "range": {
+                      "top_depth": 60,
+                      "bottom_depth": 100,
+                      "unit_depth": "cm"
+                    },
+                    "values": {
+                      "mean": 107
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Ask hydrologist": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Log rejected run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open review task": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Append zone results": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Post the figure": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email the report": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log published run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Alert data owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open data issue": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log blocked run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

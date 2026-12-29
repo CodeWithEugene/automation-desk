@@ -1,0 +1,239 @@
+nodes:
+  - name: Every month
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: months, triggerAtDayOfMonth: 8, triggerAtHour: 6}]}}
+    note: The climate archive lags by about 5 days
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, slackChannel: "#water-data", reportTo: water-team@example.com, jiraProjectId: "10000", jiraIssueTypeId: "10001", initialStorageFraction: 1, maxSourceGapPct: 25, maxChangePct: 30}
+  - name: Read zones
+    type: googleSheets
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Zones}
+  - name: Choose period
+    type: code
+    code: |
+      // The last 12 complete months.
+      const now = new Date().toISOString();
+      const day = (monthsBack, date) => new Date(Date.UTC(Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1 - monthsBack, date)).toISOString().slice(0, 10);
+      const zones = $input.all().map((i) => i.json);
+      const [start, end] = [day(12, 1), day(0, 0)];
+      return [{ json: { now, zones, start, end, period: `${start.slice(0, 7)} to ${end.slice(0, 7)}` } }];
+
+  - name: Read earlier runs
+    section: 2. Skip finished periods
+    type: googleSheets
+    always: true
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+  - name: Check history
+    type: code
+    code: |
+      const published = $input.all().map((i) => i.json).filter((r) => r.status === 'published').sort((a, b) => a.period.localeCompare(b.period));
+      const plan = $('Choose period').first().json;
+      const last = published.filter((r) => r.period < plan.period).at(-1);
+      return [{ json: { ...plan, done: published.some((r) => r.period === plan.period), previous: last ? { period: last.period, meanAnnualRechargeMm: last.meanAnnualRechargeMm } : null } }];
+  - {name: "New period?", type: if, when: "!$json.done"}
+  - name: Log skipped run
+    type: googleSheets
+    after: "New period?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {period: "={{ $json.period }}", status: skipped, reasons: Already published, loggedAt: "={{ $json.now }}"}, schema: []}
+
+  - name: Fetch daily climate
+    section: 3. Collect climate and soil
+    type: httpRequest
+    after: "New period?:true"
+    note: One request for all zones
+    params:
+      url: https://archive-api.open-meteo.com/v1/archive
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: latitude, value: "={{ $json.zones.map((z) => z.latitude).join(',') }}"}
+          - {name: longitude, value: "={{ $json.zones.map((z) => z.longitude).join(',') }}"}
+          - {name: start_date, value: "={{ $json.start }}"}
+          - {name: end_date, value: "={{ $json.end }}"}
+          - {name: daily, value: "precipitation_sum,et0_fao_evapotranspiration"}
+          - {name: timezone, value: UTC}
+  - name: One item per zone
+    type: splitOut
+    after: "New period?:true"
+    params: {fieldToSplitOut: zones, options: {}}
+  - name: Fetch NASA rainfall
+    type: httpRequest
+    note: Second opinion on rainfall
+    params:
+      url: https://power.larc.nasa.gov/api/temporal/monthly/point
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: parameters, value: PRECTOTCORR}
+          - {name: community, value: AG}
+          - {name: latitude, value: "={{ $json.latitude }}"}
+          - {name: longitude, value: "={{ $json.longitude }}"}
+          - {name: start, value: "={{ $('Choose period').first().json.start.slice(0, 4) }}"}
+          - {name: end, value: "={{ $('Choose period').first().json.end.slice(0, 4) }}"}
+          - {name: format, value: JSON}
+      options: {batching: {batch: {batchSize: 1, batchInterval: 1000}}}
+  - name: Fetch soil texture
+    type: httpRequest
+    after: One item per zone
+    note: SoilGrids allows about 5 calls a minute
+    params:
+      url: https://rest.isric.org/soilgrids/v2.0/properties/query
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: lat, value: "={{ $json.latitude }}"}
+          - {name: lon, value: "={{ $json.longitude }}"}
+          - {name: property, value: clay}
+          - {name: property, value: sand}
+          - {name: property, value: soc}
+          - {name: value, value: mean}
+      options: {batching: {batch: {batchSize: 1, batchInterval: 12000}}}
+  - name: Wait for all sources
+    type: merge
+    after: [Fetch daily climate, Fetch NASA rainfall, Fetch soil texture]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const plan = $('Check history').first().json;
+      const settings = $('Settings').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const [daily, nasa, soils] = [all('Fetch daily climate'), all('Fetch NASA rainfall'), all('Fetch soil texture')];
+      const round = (n, d) => (Number.isFinite(n) ? Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d : null);
+      const number = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
+
+      // Thickness-weighted mean over the top metre. SoilGrids stores clay and sand in g/kg and organic carbon in dg/kg.
+      const texture = (soil) => {
+        const mean = (name) => {
+          const depths = soil.properties.layers.find((l) => l.name === name).depths.filter((d) => d.range.bottom_depth <= 100);
+          if (!depths.length || depths.some((d) => d.values.mean === null)) return null;
+          const thick = (d) => d.range.bottom_depth - d.range.top_depth;
+          return depths.reduce((s, d) => s + d.values.mean * thick(d), 0) / depths.reduce((s, d) => s + thick(d), 0);
+        };
+        const [clay, sand, carbon] = [mean('clay'), mean('sand'), mean('soc')];
+        return [clay, sand, carbon].includes(null) ? null : { clayPct: round(clay / 10, 1), sandPct: round(sand / 10, 1), organicCarbonPct: round(carbon / 100, 2) };
+      };
+
+      const climate = plan.zones.flatMap((zone, i) => {
+        const months = new Map();
+        daily[i].daily.time.forEach((date, d) => {
+          const m = months.get(date.slice(0, 7)) ?? { p: 0, e: 0, days: 0 };
+          m.p += daily[i].daily.precipitation_sum[d] ?? NaN;
+          m.e += daily[i].daily.et0_fao_evapotranspiration[d] ?? NaN;
+          m.days += 1;
+          months.set(date.slice(0, 7), m);
+        });
+        const rate = nasa[i].properties.parameter.PRECTOTCORR; // mm per day; -999 means no data
+        return [...months].map(([month, m]) => {
+          const r = rate[month.replace('-', '')];
+          return { zoneId: zone.id, month, precipMm: round(m.p, 1), petMm: round(m.e, 1), nasaPrecipMm: r >= 0 ? round(r * m.days, 1) : null };
+        });
+      });
+
+      return [{ json: {
+        now: plan.now, period: plan.period, previous: plan.previous,
+        zones: plan.zones.map((z, i) => ({ id: z.id, areaKm2: z.areaKm2, rootDepthM: z.rootDepthM, fieldCapacity: number(z.fieldCapacity), wiltingPoint: number(z.wiltingPoint), soil: texture(soils[i]) })),
+        climate,
+        settings: { initialStorageFraction: settings.initialStorageFraction, maxSourceGapPct: settings.maxSourceGapPct, maxChangePct: settings.maxChangePct },
+      } }];
+
+  - {name: Water balance, section: 4. Decide, type: logic}
+  - {name: Route by status, type: switch, route: "['ok', 'review', 'blocked'].indexOf($json.status)", outputs: 3}
+
+  - name: Ask hydrologist
+    section: 5. Review doubtful figures
+    type: slack
+    after: "Route by status:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.message }}\n\nWhy this needs a look:\n{{ $json.reasons.map((r) => '- ' + r).join('\\n') }}\n\nPublish it?"
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Approved?", type: if, when: "$json.data.approved === true"}
+  - name: Log rejected run
+    type: googleSheets
+    after: "Approved?:false"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {period: "={{ $('Water balance').first().json.period }}", status: rejected, reasons: "={{ $('Water balance').first().json.reasons.join('; ') }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}
+  - name: Open review task
+    type: jira
+    after: "Approved?:false"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Recharge figure rejected for {{ $('Water balance').first().json.period }}"
+      additionalFields: {description: "={{ $('Water balance').first().json.reasons.join('\\n') }}"}
+
+  - name: Prepare publication
+    section: 6. Publish
+    type: code
+    after: ["Route by status:0", "Approved?:true"]
+    code: |
+      const r = $('Water balance').first().json;
+      const zones = r.rows.map((z) => `${z.zone}: ${z.annualRechargeMm} mm on ${z.areaKm2} km2 (capacity ${z.capacityMm} mm, soil from ${z.soilSource})`);
+      const email = [r.message, '', ...zones, '', ...(r.reasons.length ? ['Reviewed and approved despite:', ...r.reasons] : ['No checks were raised.'])].join('\n');
+      const run = { period: r.period, meanAnnualRechargeMm: r.meanAnnualRechargeMm, lowMm: r.lowMm, highMm: r.highMm, reasons: r.reasons.join('; '), loggedAt: $('Build input').first().json.now };
+      return [{ json: { rows: r.rows, message: r.message, email, run } }];
+  - name: One row per zone
+    type: splitOut
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Append zone results
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Recharge}
+      columns: {mappingMode: autoMapInputData, value: {}}
+  - name: Post the figure
+    type: slack
+    after: Prepare publication
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.message }}"}
+  - name: Email the report
+    type: gmail
+    after: Prepare publication
+    params: {sendTo: "={{ $('Settings').first().json.reportTo }}", subject: "=Groundwater recharge, {{ $json.run.period }}", emailType: text, message: "={{ $json.email }}"}
+  - name: Log published run
+    type: googleSheets
+    after: Prepare publication
+    note: Runs last, so a failed run is retried
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {period: "={{ $json.run.period }}", status: published, meanAnnualRechargeMm: "={{ $json.run.meanAnnualRechargeMm }}", lowMm: "={{ $json.run.lowMm }}", highMm: "={{ $json.run.highMm }}", reasons: "={{ $json.run.reasons }}", loggedAt: "={{ $json.run.loggedAt }}"}, schema: []}
+
+  - name: Alert data owner
+    section: 7. Blocked runs
+    type: slack
+    after: "Route by status:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: {{ $json.message }}"}
+  - name: Open data issue
+    type: jira
+    after: "Route by status:2"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Recharge run blocked for {{ $json.period }}"
+      additionalFields: {description: "={{ $json.message }}"}
+  - name: Log blocked run
+    type: googleSheets
+    after: "Route by status:2"
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Runs}
+      columns: {mappingMode: defineBelow, value: {period: "={{ $json.period }}", status: blocked, reasons: "={{ $json.message }}", loggedAt: "={{ $('Build input').first().json.now }}"}, schema: []}

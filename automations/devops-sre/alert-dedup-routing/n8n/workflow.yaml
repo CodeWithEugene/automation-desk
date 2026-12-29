@@ -1,0 +1,254 @@
+nodes:
+  - name: Alertmanager webhook
+    section: 1. Receive and check
+    type: webhook
+    params: {httpMethod: POST, path: alertmanager, authentication: headerAuth, responseMode: responseNode, options: {}}
+    note: Alertmanager sends the bearer token as an Authorization header
+  - name: Settings
+    type: set
+    json:
+      defaultChannel: "#alerts-triage"
+      platformChannel: "#platform"
+      keyLabels: [alertname, cluster, namespace, service, environment]
+      pageMaxTier: 2
+      reminderMinutes: {critical: 60, error: 240, warning: 1440}
+      flapWindowMinutes: 60
+      flapStart: 6
+      flapStop: 3
+      stormSize: 4
+      staleHours: 24
+  - name: Normalise alerts
+    type: code
+    code: |
+      const now = new Date().toISOString();
+      const settings = $('Settings').first().json;
+      const body = $('Alertmanager webhook').first().json.body;
+
+      // FNV-1a keeps a shortened or cleaned key distinct from its neighbours.
+      const fnv = (s) => [...Buffer.from(s, 'utf8')].reduce((h, b) => Math.imul(h ^ b, 0x01000193) >>> 0, 0x811c9dc5).toString(16).padStart(8, '0');
+      // PagerDuty allows 255 characters in a dedup key.
+      const safeKey = (raw) => { const s = raw.replace(/[^\x21-\x7e]/gu, '_'); return s === raw && s.length <= 255 ? s : `${s.slice(0, 240)}#${fnv(raw)}`; };
+      const levels = { page: 'critical', critical: 'critical', crit: 'critical', error: 'error', high: 'error', major: 'error', warning: 'warning', warn: 'warning', info: 'info', none: 'info' };
+      const places = { prod: 'production', live: 'production', production: 'production' };
+      const text = (...options) => options.find((v) => typeof v === 'string' && v) ?? '';
+
+      const alerts = body && Array.isArray(body.alerts) ? body.alerts : [];
+      let problem = alerts.length ? null : 'the payload has no alerts';
+      alerts.forEach((a, i) => {
+        const ok = ['firing', 'resolved'].includes(a?.status) && text(a.fingerprint) && text(a.labels?.alertname) && !Number.isNaN(Date.parse(a.startsAt));
+        if (!ok && !problem) problem = `alert ${i + 1} lacks a valid status, fingerprint, startsAt or alertname`;
+      });
+      if (problem) return [{ json: { ok: false, problem } }];
+
+      const groupKey = text(body.groupKey);
+      return [{ json: {
+        ok: true, now, settings,
+        delivery: {
+          // The same content from a retry or a second Alertmanager gives the same text. Postgres hashes it.
+          text: [text(body.receiver), groupKey, ...alerts.map((a) => `${a.fingerprint} ${a.status} ${a.startsAt}`).sort((a, b) => (a < b ? -1 : 1))].join('\n'),
+          stormKey: `storm|${fnv(groupKey)}`, truncated: Number(body.truncatedAlerts) || 0,
+        },
+        alerts: alerts.map((a) => {
+          const labels = a.labels, notes = a.annotations ?? {};
+          const environment = text(labels.environment, labels.env) || 'unknown';
+          return {
+            key: safeKey(settings.keyLabels.filter((l) => text(labels[l])).map((l) => `${l}=${labels[l]}`).join('|')),
+            fingerprint: a.fingerprint, status: a.status, name: labels.alertname, service: text(labels.service, labels.job) || 'unknown',
+            environment: places[environment.toLowerCase()] ?? environment.toLowerCase(), severity: levels[text(labels.severity).toLowerCase()] ?? 'error',
+            summary: text(notes.summary, notes.description, notes.message), runbookUrl: text(notes.runbook_url), sourceUrl: text(a.generatorURL),
+            startsAt: `${new Date(a.startsAt).toISOString().slice(0, 19)}Z`,
+          };
+        }),
+      } }];
+  - {name: "Readable payload?", type: if, when: "$json.ok"}
+  - name: Keep rejected payload
+    type: postgres
+    after: "Readable payload?:false"
+    params:
+      operation: executeQuery
+      query: "INSERT INTO alert_rejects (problem, payload) VALUES ($1, $2::jsonb) RETURNING id"
+      options: {queryReplacement: "={{ [$json.problem, JSON.stringify($('Alertmanager webhook').first().json.body ?? null)] }}"}
+  - name: Warn platform team
+    type: slack
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.platformChannel }}"}, text: "=:warning: An alert delivery could not be read: {{ $('Normalise alerts').first().json.problem }}. It is saved in alert_rejects. Check Alertmanager directly."}
+  - name: Answer rejected
+    type: respondToWebhook
+    note: Alertmanager does not retry a 400
+    params: {respondWith: json, responseBody: "={{ { result: 'rejected', problem: $('Normalise alerts').first().json.problem } }}", options: {responseCode: 400}}
+
+  - name: Claim delivery
+    section: 2. Handle each delivery once
+    type: postgres
+    after: "Readable payload?:true"
+    always: true
+    note: No row back means a copy is done or in progress
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO alert_deliveries AS d (delivery_id, claimed_at, finished)
+        VALUES (encode(sha256(convert_to($1, 'UTF8')), 'hex'), now(), false)
+        ON CONFLICT (delivery_id) DO UPDATE SET claimed_at = now(), finished = false
+        WHERE (d.finished AND d.claimed_at < now() - interval '4 minutes') OR (NOT d.finished AND d.claimed_at < now() - interval '2 minutes')
+        RETURNING delivery_id AS "deliveryId"
+      options: {queryReplacement: "={{ [$json.delivery.text] }}"}
+  - {name: "Ours to handle?", type: if, when: "Boolean($json.deliveryId)"}
+  - name: Look up other copy
+    type: postgres
+    after: "Ours to handle?:false"
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT finished FROM alert_deliveries WHERE delivery_id = encode(sha256(convert_to($1, 'UTF8')), 'hex')"
+      options: {queryReplacement: "={{ [$('Normalise alerts').first().json.delivery.text] }}"}
+  - {name: "Copy finished?", type: if, when: "$json.finished === true"}
+  - name: Answer duplicate
+    type: respondToWebhook
+    after: "Copy finished?:true"
+    params: {respondWith: json, responseBody: "={{ { result: 'duplicate' } }}", options: {responseCode: 200}}
+  - name: Ask for a retry
+    type: respondToWebhook
+    after: "Copy finished?:false"
+    note: If the other copy crashed, the retry takes over after 2 minutes
+    params: {respondWith: json, responseBody: "={{ { result: 'busy' } }}", options: {responseCode: 503}}
+
+  - name: Read alert state
+    section: 3. Load what is known
+    type: postgres
+    after: "Ours to handle?:true"
+    always: true
+    note: These alerts, plus everything that shares a page with them
+    params:
+      operation: executeQuery
+      query: |-
+        WITH mine AS (SELECT * FROM alert_state WHERE alert_key IN (SELECT jsonb_array_elements_text($1::jsonb)))
+        SELECT alert_key AS "alertKey", severity, notified_severity AS "notifiedSeverity", notified_open AS "notifiedOpen", open, changes, flapping, occurrences, page_key AS "pageKey",
+          to_char(opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "openedAt",
+          to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "lastSeenAt",
+          to_char(last_notified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "lastNotifiedAt"
+        FROM alert_state
+        WHERE alert_key IN (SELECT alert_key FROM mine) OR page_key = $2 OR page_key IN (SELECT page_key FROM mine)
+        ORDER BY alert_key
+      options: {queryReplacement: "={{ [JSON.stringify([...new Set($('Normalise alerts').first().json.alerts.map((a) => a.key))]), $('Normalise alerts').first().json.delivery.stormKey] }}"}
+  - name: Read service routes
+    type: postgres
+    after: "Ours to handle?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: "SELECT service, team, channel, tier FROM service_routes WHERE service IN (SELECT jsonb_array_elements_text($1::jsonb)) ORDER BY service"
+      options: {queryReplacement: "={{ [JSON.stringify([...new Set($('Normalise alerts').first().json.alerts.map((a) => a.service))])] }}"}
+  - name: Read maintenance windows
+    type: postgres
+    after: "Ours to handle?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        SELECT service, environment, alertname, reason,
+          to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "startsAt",
+          to_char(ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "endsAt"
+        FROM maintenance_windows WHERE ends_at > now() ORDER BY starts_at, id
+  - name: Wait for context
+    type: merge
+    after: [Read alert state, Read service routes, Read maintenance windows]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      // A query without rows still sends one empty item, so drop those.
+      const rows = (name, field) => $(name).all().map((i) => i.json).filter((r) => r[field] !== undefined);
+      const { now, delivery, alerts, settings } = $('Normalise alerts').first().json;
+      const { defaultChannel, pageMaxTier, reminderMinutes, flapWindowMinutes, flapStart, flapStop, stormSize, staleHours } = settings;
+      return [{ json: {
+        now, delivery, alerts, states: rows('Read alert state', 'alertKey'), services: rows('Read service routes', 'service'), windows: rows('Read maintenance windows', 'startsAt'),
+        settings: { defaultChannel, pageMaxTier, reminderMinutes, flapWindowMinutes, flapStart, flapStop, stormSize, staleHours },
+      } }];
+
+  - {name: Decide per alert, section: 4. Decide, type: logic}
+
+  - name: One item per page
+    section: 5. Tell people
+    type: splitOut
+    params: {fieldToSplitOut: pages, options: {}}
+  - name: Page on-call
+    type: httpRequest
+    note: The credential adds routing_key to the body
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event_action: 'trigger', dedup_key: $json.dedupKey, links: $json.links, payload: { summary: $json.summary, source: $json.source, severity: 'critical', timestamp: $json.timestamp, component: $json.component, group: $json.group, class: $json.class, custom_details: $json.details } }) }}"
+      options: {}
+  - name: One item per closed incident
+    type: splitOut
+    after: Decide per alert
+    params: {fieldToSplitOut: resolves, options: {}}
+  - name: Close incident
+    type: httpRequest
+    params:
+      method: POST
+      url: https://events.pagerduty.com/v2/enqueue
+      authentication: genericCredentialType
+      genericAuthType: httpCustomAuth
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ event_action: 'resolve', dedup_key: $json.dedupKey }) }}"
+      options: {}
+  - name: One item per channel
+    type: splitOut
+    after: Decide per alert
+    params: {fieldToSplitOut: posts, options: {}}
+  - name: Post to team
+    type: slack
+    note: One message per team, however many alerts
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $json.channel }}"}, text: "={{ $json.text }}", otherOptions: {includeLinkToWorkflow: false, unfurl_links: false}}
+
+  - name: Wait for messages
+    section: 6. Remember and answer
+    type: merge
+    after: [Decide per alert, Page on-call, Close incident, Post to team]
+    note: State is saved only after people were told, so a crash repeats rather than loses
+    params: {}
+  - name: Rows to save
+    type: code
+    code: |
+      const out = $('Decide per alert').first().json;
+      const { now, delivery } = $('Normalise alerts').first().json;
+      return [{ json: { states: JSON.stringify(out.states), decisions: JSON.stringify(out.decisions), counts: out.counts, now, delivery } }];
+  - name: Save alert state
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO alert_state (alert_key, severity, notified_severity, notified_open, open, opened_at, last_seen_at, last_notified_at, page_key, changes, flapping, occurrences)
+        SELECT "alertKey", severity, "notifiedSeverity", "notifiedOpen", open, "openedAt", "lastSeenAt", "lastNotifiedAt", "pageKey", changes, flapping, occurrences
+        FROM jsonb_to_recordset($1::jsonb) AS r("alertKey" text, severity text, "notifiedSeverity" text, "notifiedOpen" int, open jsonb, "openedAt" timestamptz, "lastSeenAt" timestamptz, "lastNotifiedAt" timestamptz, "pageKey" text, changes jsonb, flapping boolean, occurrences int)
+        ON CONFLICT (alert_key) DO UPDATE SET severity = EXCLUDED.severity, notified_severity = EXCLUDED.notified_severity, notified_open = EXCLUDED.notified_open, open = EXCLUDED.open, opened_at = EXCLUDED.opened_at,
+          last_seen_at = EXCLUDED.last_seen_at, last_notified_at = EXCLUDED.last_notified_at, page_key = EXCLUDED.page_key, changes = EXCLUDED.changes, flapping = EXCLUDED.flapping, occurrences = EXCLUDED.occurrences
+        WHERE alert_state.last_seen_at <= EXCLUDED.last_seen_at
+        RETURNING alert_key
+      options: {queryReplacement: "={{ [$json.states] }}"}
+  - name: Log every decision
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO alert_decisions (alert_key, action, reason, service, team, decided_at)
+        SELECT "alertKey", action, reason, service, team, $2::timestamptz FROM jsonb_to_recordset($1::jsonb) AS r("alertKey" text, action text, reason text, service text, team text)
+        RETURNING id
+      options: {queryReplacement: "={{ [$('Rows to save').first().json.decisions, $('Rows to save').first().json.now] }}"}
+  - name: Finish delivery
+    type: postgres
+    always: true
+    params:
+      operation: executeQuery
+      query: "UPDATE alert_deliveries SET finished = true WHERE delivery_id = encode(sha256(convert_to($1, 'UTF8')), 'hex') RETURNING delivery_id"
+      options: {queryReplacement: "={{ [$('Rows to save').first().json.delivery.text] }}"}
+  - name: Answer accepted
+    type: respondToWebhook
+    params: {respondWith: json, responseBody: "={{ { result: 'accepted', counts: $('Rows to save').first().json.counts } }}", options: {responseCode: 200}}

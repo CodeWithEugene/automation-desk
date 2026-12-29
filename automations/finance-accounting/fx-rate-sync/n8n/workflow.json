@@ -1,0 +1,1933 @@
+{
+  "name": "Exchange rates into QuickBooks for every calendar day",
+  "nodes": [
+    {
+      "id": "a8ae205b-aa7c-5462-8eb9-0a7076e8d18b",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Exchange rates into QuickBooks for every calendar day\nWrites the central bank rate your policy names into QuickBooks for every day since the last run, fills weekends and holidays, and asks the controller before a doubtful rate is used.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create a sheet with two tabs. Currencies: code, provider, maxMovePct, pegRate. Closing rates: asOf, currency, rate, publishedOn, provider. Provider is a key from https://api.frankfurter.dev/v2/providers, for example ECB or CBK. pegRate is foreign units per 1 home unit.\n2. Create the tables. fx_rates: currency text, as_of date, rate numeric, published_on date, provider text, primary key (currency, as_of). fx_reviews: currency text, published_on date, rate numeric, reasons text, decision text, decided_at timestamptz, primary key (currency, published_on). fx_problems: currency text, day date, problem text, primary key (currency, day). fx_runs: id bigserial, ran_at timestamptz, written int, note text.\n3. Turn on multicurrency in QuickBooks, then connect QuickBooks, Postgres, Google Sheets, Slack and Jira. Put the company ID and channel in Settings.\n4. Test in a sandbox company with a currency far from 1, such as JPY, and compare one day with the bank's page.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 494
+      }
+    },
+    {
+      "id": "e1adb80b-2e37-5671-9acc-474f9ede8f34",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Find the missing days",
+        "width": 1660,
+        "height": 890,
+        "color": 2
+      }
+    },
+    {
+      "id": "70022dba-1587-55e5-ac17-61a7ea43ea95",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Collect rates",
+        "width": 700,
+        "height": 490,
+        "color": 3
+      }
+    },
+    {
+      "id": "8c6cfeda-5fac-54e3-9a2a-8c03da491417",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2450,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Decide",
+        "width": 460,
+        "height": 690,
+        "color": 4
+      }
+    },
+    {
+      "id": "8b79e158-5aec-50f9-9879-575fb06be6b4",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2990,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Write to QuickBooks",
+        "width": 1900,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "3bced577-ce17-5797-9d86-ae36e3b145e5",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4970,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Report and keep closing rates",
+        "width": 700,
+        "height": 690,
+        "color": 6
+      }
+    },
+    {
+      "id": "8ab341a1-dc56-5b2e-923c-6cc06c5fbbb9",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Ask about doubtful rates",
+        "width": 700,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "5b4897cf-b0bd-526e-9ceb-d0413d7b4307",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6530,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Raise unusable rates once a day",
+        "width": 940,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "e7ecd850-6f44-5cc8-a113-e545a82c6aad",
+      "name": "Three times each evening",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 15,18,21 * * *"
+            }
+          ]
+        }
+      },
+      "notes": "The ECB publishes around 16:00 CET. Later runs catch late rates and answers",
+      "notesInFlow": true
+    },
+    {
+      "id": "36f89c37-7b07-56b1-9cb1-e80cdaad3359",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"companyId\": \"YOUR_COMPANY_ID\",\n  \"sheetId\": \"YOUR_SHEET_ID\",\n  \"financeChannel\": \"#finance\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"lookbackDays\": 10,\n  \"backfillDays\": 31,\n  \"maxAgeDays\": 4,\n  \"maxSourceGapPct\": 1,\n  \"maxPegDriftPct\": 0.5\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f8d3a9eb-9aa7-5d73-b1e7-64cd10bffad5",
+      "name": "Read currency policy",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Currencies"
+        }
+      }
+    },
+    {
+      "id": "29faac3e-546a-5cff-8573-ceeb0ac02f09",
+      "name": "Read QuickBooks preferences",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "url": "=https://quickbooks.api.intuit.com/v3/company/{{ $json.companyId }}/preferences",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "quickBooksOAuth2Api"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Home currency and the date the books are closed through",
+      "notesInFlow": true
+    },
+    {
+      "id": "89095ae4-6136-5adf-8a7d-18f3620d9f90",
+      "name": "Read last synced rates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT ON (currency) currency, as_of::text AS as_of, rate::float8 AS rate FROM fx_rates ORDER BY currency, as_of DESC",
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "1f64aa05-a904-54a8-bcfa-f410814b161c",
+      "name": "Read earlier answers",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        600
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT ON (currency) currency, published_on::text AS published_on, decision FROM fx_reviews ORDER BY currency, published_on DESC",
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "437da27a-08a6-5350-9e76-30c467299740",
+      "name": "Wait for records",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "60e060cf-842c-5d23-a2ac-876caf182833",
+      "name": "Plan missing days",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One window per currency: from the day after the last synced rate, but never inside closed books.\nconst now = new Date().toISOString();\nconst today = now.slice(0, 10);\nconst settings = $('Settings').first().json;\nconst add = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);\nconst all = (name) => $(name).all().map((i) => i.json);\nconst prefs = $('Read QuickBooks preferences').first().json.Preferences;\nconst home = prefs.CurrencyPrefs.HomeCurrency.value;\nconst closed = prefs.AccountingInfoPrefs.BookCloseDate ?? null;\nconst [synced, answers] = [all('Read last synced rates'), all('Read earlier answers')];\nconst currencies = all('Read currency policy').filter((c) => c.code && c.code !== home).map((c) => {\n  const last = synced.find((r) => r.currency === c.code), answer = answers.find((r) => r.currency === c.code);\n  const starts = [last ? add(last.as_of, 1) : today, closed ? add(closed, 1) : '', add(today, -settings.backfillDays)];\n  return { code: c.code, provider: c.provider, maxMovePct: Number(c.maxMovePct), pegRate: c.pegRate ? Number(c.pegRate) : null, from: starts.sort().at(-1),\n    lastRate: last ? last.rate : null, answer: answer ? { publishedOn: answer.published_on, decision: answer.decision } : null };\n}).filter((c) => c.from <= today);\nconst reason = prefs.CurrencyPrefs.MultiCurrencyEnabled !== true ? 'Multicurrency is off in QuickBooks' : currencies.length ? '' : 'Every currency is up to date';\nreturn [{ json: { now, today, home, currencies, reason, start: add(today, -settings.lookbackDays - settings.backfillDays) } }];"
+      }
+    },
+    {
+      "id": "1d51d563-e676-57f2-b75e-fdf3660bd827",
+      "name": "Days to fill?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8b586c60-1190-57e2-859d-5fb3cf55eff8",
+              "leftValue": "={{ $json.reason === '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5fd6b5a2-d1e9-51d0-a1b2-e4b346b5fb7b",
+      "name": "Log idle run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, 0, $2) RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$json.now, $json.reason] }}"
+        }
+      }
+    },
+    {
+      "id": "102c5da5-0fdf-5585-a314-aee695068006",
+      "name": "Fetch central bank rates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.frankfurter.dev/v2/rates",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "base",
+              "value": "={{ $json.home }}"
+            },
+            {
+              "name": "quotes",
+              "value": "={{ $json.currencies.map((c) => c.code).join(',') }}"
+            },
+            {
+              "name": "providers",
+              "value": "={{ [...new Set($json.currencies.map((c) => c.provider))].join(',') }}"
+            },
+            {
+              "name": "expand",
+              "value": "providers"
+            },
+            {
+              "name": "from",
+              "value": "={{ $json.start }}"
+            },
+            {
+              "name": "to",
+              "value": "={{ $json.today }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "One call. Every row lists what each bank published and when",
+      "notesInFlow": true
+    },
+    {
+      "id": "0e00cf94-5817-5429-8b14-ba9c771c0015",
+      "name": "Fetch second source",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        200
+      ],
+      "parameters": {
+        "url": "=https://open.er-api.com/v6/latest/{{ $json.home }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Used only to compare, never posted",
+      "notesInFlow": true
+    },
+    {
+      "id": "dbb3df1c-4ae0-5fc7-808b-2b3cb3f35ad3",
+      "name": "Wait for both sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "17eb8993-369e-5d59-a7c6-7a7ec59c7e19",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Plan missing days').first().json;\nconst settings = $('Settings').first().json;\nconst rows = $('Fetch central bank rates').all().map((i) => i.json);\nconst second = $('Fetch second source').first().json;\nconst currencies = plan.currencies.map((c) => {\n  // Take only the bank named in the policy, under the date that bank gave. A date can appear again on later rows.\n  const byDate = {};\n  for (const r of rows.filter((x) => x.quote === c.code)) for (const p of r.providers) if (p.key === c.provider) byDate[p.date] = p.rate;\n  const published = Object.keys(byDate).sort().map((date) => ({ date, rate: byDate[date] }));\n  return { ...c, published, secondRate: second.result === 'success' ? second.rates[c.code] ?? null : null };\n});\nconst { lookbackDays, maxAgeDays, maxSourceGapPct, maxPegDriftPct } = settings;\nreturn [{ json: { now: plan.now, today: plan.today, homeCurrency: plan.home, currencies, settings: { lookbackDays, maxAgeDays, maxSourceGapPct, maxPegDriftPct } } }];"
+      }
+    },
+    {
+      "id": "55fc43bd-85a5-55ea-8480-2ce937467612",
+      "name": "Check every rate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst dayNumber = (d) => Date.parse(`${d}T00:00:00Z`) / 86400000;\nconst addDays = (d, n) => new Date((dayNumber(d) + n) * 86400000).toISOString().slice(0, 10);\nconst pct = (n) => `${round(n, 1).toFixed(1)}%`;\n\n// QuickBooks wants home currency per 1 unit of foreign currency. Publishers quoted against the home currency give the inverse.\nconst toHome = (perHome) => round(1 / perHome, 8);\n\nfunction inspect(c, today, settings) {\n  const published = c.published.filter((p) => p.rate > 0 && p.date <= today).sort((a, b) => (a.date < b.date ? -1 : 1));\n  if (!published.length) return { problem: `${c.provider} has no rate in the last ${settings.lookbackDays} days` };\n\n  const rows = [];\n  for (let day = c.from; day <= today; day = addDays(day, 1)) {\n    const p = published.filter((x) => x.date <= day).at(-1);\n    if (!p) return { problem: `${c.provider} has no rate on or before ${day}` };\n    const age = dayNumber(day) - dayNumber(p.date);\n    if (age > settings.maxAgeDays) return { problem: `the last ${c.provider} rate is from ${p.date}, ${age} days before ${day} (limit ${settings.maxAgeDays})` };\n    rows.push({ asOf: day, currency: c.code, rate: toHome(p.rate), publishedOn: p.date, provider: c.provider, monthEnd: addDays(day, 1).slice(8) === '01' });\n  }\n\n  const reasons = [];\n  let before = c.lastRate;\n  for (const r of rows) {\n    if (before) {\n      // Near 1 a flipped quote cannot be told from a normal one, so only the movement limit applies there.\n      const flipped = Math.abs(r.rate * before - 1) < 0.05 && Math.abs(r.rate / before - 1) > 0.25;\n      if (flipped) return { problem: `the rate for ${r.asOf} looks inverted (${r.rate.toFixed(8)} after ${before.toFixed(8)})` };\n      const move = Math.abs(r.rate / before - 1) * 100;\n      if (round(move, 1) > c.maxMovePct) reasons.push(`moved ${pct(move)} on ${r.asOf} (limit ${pct(c.maxMovePct)})`);\n    }\n    before = r.rate;\n  }\n  const latest = published.at(-1);\n  if (c.pegRate) {\n    const drift = Math.abs(latest.rate / c.pegRate - 1) * 100;\n    if (round(drift, 1) > settings.maxPegDriftPct) reasons.push(`is ${pct(drift)} away from its peg of ${c.pegRate} (limit ${pct(settings.maxPegDriftPct)})`);\n  }\n  if (!c.secondRate) reasons.push('has no second source to compare with');\n  else {\n    const gap = Math.abs(latest.rate / c.secondRate - 1) * 100;\n    if (round(gap, 1) > settings.maxSourceGapPct) reasons.push(`differs ${pct(gap)} from the second source (limit ${pct(settings.maxSourceGapPct)})`);\n  }\n  return { rows, reasons, publishedOn: latest.date };\n}\n\nmodule.exports = function run({ today, homeCurrency, currencies, settings }) {\n  const out = { ready: [], review: [], blocked: [], waiting: [] };\n  const lines = [];\n  for (const c of currencies) {\n    const r = inspect(c, today, settings);\n    if (r.problem) { out.blocked.push({ currency: c.code, problem: r.problem }); continue; }\n    const last = r.rows.at(-1);\n    const answer = c.answer && c.answer.publishedOn === r.publishedOn ? c.answer.decision : null;\n    if (r.reasons.length && answer !== 'approved') {\n      if (answer) out.waiting.push(c.code); // asked already, or refused: wait for a new publication\n      else out.review.push({ currency: c.code, publishedOn: r.publishedOn, rate: last.rate, reasons: r.reasons.join('; ') });\n      continue;\n    }\n    out.ready.push(...r.rows);\n    lines.push(`${c.code}: ${last.rate.toFixed(8)} ${homeCurrency}, ${r.rows.length} day(s) to ${last.asOf}, ${c.provider} rate of ${last.publishedOn}${r.reasons.length ? ' (approved by a person)' : ''}`);\n  }\n  return {\n    ...out,\n    closing: out.ready.filter((r) => r.monthEnd),\n    readyText: `Exchange rates sent to QuickBooks (${homeCurrency} per 1 unit)\\n${lines.join('\\n')}`,\n    reviewText: `These exchange rates are held:\\n${out.review.map((r) => `- ${r.currency} at ${r.rate.toFixed(8)} ${homeCurrency}, published ${r.publishedOn}: ${r.reasons}`).join('\\n')}\\n\\nUse them in QuickBooks?`,\n    blockedText: `Exchange rates that could not be used:\\n${out.blocked.map((b) => `- ${b.currency}: ${b.problem}`).join('\\n')}\\nQuickBooks keeps its own rate for these days until this is fixed.`,\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "c84250b8-7485-5355-a530-fd283caf1f51",
+      "name": "Rates to write?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "558893cb-bcee-5204-a47c-66f133bbd02f",
+              "leftValue": "={{ $json.ready.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0afbb7f7-b2ae-5c6b-b491-b7c67f78910c",
+      "name": "Rates in doubt?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "69c87aa3-c912-52f5-9153-7a284af9ff59",
+              "leftValue": "={{ $json.review.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b92ce11d-34dc-5741-a60a-771ea450d228",
+      "name": "Rates unusable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "53f11805-f648-5230-81fd-dcd048a5b0f9",
+              "leftValue": "={{ $json.blocked.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cb7de130-54fd-52fc-bc88-0e9e4581a346",
+      "name": "One item per day",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3060,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "ready",
+        "options": {}
+      }
+    },
+    {
+      "id": "e8ba964d-3962-5280-af16-d4ecfa771c01",
+      "name": "Read QuickBooks rate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "url": "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/exchangerate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "quickBooksOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "sourcecurrencycode",
+              "value": "={{ $json.currency }}"
+            },
+            {
+              "name": "asofdate",
+              "value": "={{ $json.asOf }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "QuickBooks refuses an update without the current SyncToken",
+      "notesInFlow": true
+    },
+    {
+      "id": "fec90bc8-07a9-50ce-9fca-d1d08ba4659c",
+      "name": "Compare with QuickBooks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const rows = $('Check every rate').first().json.ready;\nconst home = $('Build input').first().json.homeCurrency;\nreturn $input.all().map((item, i) => {\n  const now = item.json.ExchangeRate, r = rows[i];\n  const same = now.AsOfDate === r.asOf && Math.abs(now.Rate - r.rate) < 1e-8;\n  return { json: { same, body: { SyncToken: now.SyncToken, AsOfDate: r.asOf, SourceCurrencyCode: r.currency, TargetCurrencyCode: home, Rate: r.rate } } };\n});"
+      }
+    },
+    {
+      "id": "3e2413fa-c3c6-596d-b803-df9144652bd1",
+      "name": "Already the same?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "658fe3dd-6e08-50e2-b761-18dcb69b5a65",
+              "leftValue": "={{ $json.same }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "068273ef-78e4-5430-b3b7-a2df0f15264e",
+      "name": "Update QuickBooks rate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/exchangerate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "quickBooksOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "8b810509-3c94-5338-9fd4-56415cb0abe9",
+      "name": "Wait for all days",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        4260,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "3f75e461-0d7f-51b1-a3e2-e9198336f702",
+      "name": "Rates now in place",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const out = $('Check every rate').first().json;\nreturn [{ json: { rows: JSON.stringify(out.ready), count: out.ready.length, closing: out.closing, text: out.readyText } }];"
+      }
+    },
+    {
+      "id": "4f673218-14c2-5561-8cf1-5aefe87018eb",
+      "name": "Remember synced rates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fx_rates (currency, as_of, rate, published_on, provider)\nSELECT currency, \"asOf\", rate, \"publishedOn\", provider FROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"asOf\" date, rate numeric, \"publishedOn\" date, provider text)\nON CONFLICT (currency, as_of) DO UPDATE SET rate = EXCLUDED.rate, published_on = EXCLUDED.published_on, provider = EXCLUDED.provider\nRETURNING currency",
+        "options": {
+          "queryReplacement": "={{ [$json.rows] }}"
+        }
+      },
+      "notes": "Written last. After a crash the same days are done again",
+      "notesInFlow": true
+    },
+    {
+      "id": "083876fd-863c-597a-98c5-788b45c1f894",
+      "name": "Tell finance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.financeChannel }}"
+        },
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "id": "ffe3f6de-a36f-5dc5-abec-e5bbf8b91adb",
+      "name": "Log this run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, $2, $3) RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$('Build input').first().json.now, $json.count, 'Rates written'] }}"
+        }
+      }
+    },
+    {
+      "id": "981f7a9f-af34-5ef5-92e0-3b99624e9bcd",
+      "name": "Month end included?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5040,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3d9c0a90-33d2-5648-935f-9b29ffd8de76",
+              "leftValue": "={{ $json.closing.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "790f610e-0d7c-50b1-8e21-856ebd4ea233",
+      "name": "One closing rate each",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        5280,
+        400
+      ],
+      "parameters": {
+        "fieldToSplitOut": "closing",
+        "options": {}
+      }
+    },
+    {
+      "id": "fcbd784c-3718-5f27-990f-07d187cf188c",
+      "name": "Append closing rates",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5520,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Closing rates"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "asOf": "={{ $json.asOf }}",
+            "currency": "={{ $json.currency }}",
+            "rate": "={{ $json.rate }}",
+            "publishedOn": "={{ $json.publishedOn }}",
+            "provider": "={{ $json.provider }}"
+          },
+          "schema": []
+        }
+      },
+      "notes": "The table used for month-end revaluation",
+      "notesInFlow": true
+    },
+    {
+      "id": "9d070f5b-a607-5437-948e-4d93af236540",
+      "name": "Record the question",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fx_reviews (currency, published_on, rate, reasons, decision)\nSELECT currency, \"publishedOn\", rate, reasons, 'asked' FROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"publishedOn\" date, rate numeric, reasons text)\nON CONFLICT (currency, published_on) DO NOTHING RETURNING currency",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.review)] }}"
+        }
+      },
+      "notes": "Later runs then do not ask again",
+      "notesInFlow": true
+    },
+    {
+      "id": "de2884bb-ace6-560b-9e2b-609f815ee221",
+      "name": "Ask the controller",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.financeChannel }}"
+        },
+        "message": "={{ $('Check every rate').first().json.reviewText }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "id": "0e67464c-8292-5aa5-8f18-adee49aa4b7c",
+      "name": "Save the answer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE fx_reviews f SET decision = $2, decided_at = now()\nFROM jsonb_to_recordset($1::jsonb) AS r(currency text, \"publishedOn\" date)\nWHERE f.currency = r.currency AND f.published_on = r.\"publishedOn\" RETURNING f.currency",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Check every rate').first().json.review), $json.data.approved === true ? 'approved' : 'rejected'] }}"
+        }
+      },
+      "notes": "The next run writes approved rates",
+      "notesInFlow": true
+    },
+    {
+      "id": "9a8b0c81-8a88-5059-9e63-425e25825103",
+      "name": "Claim new problems",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6600,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fx_problems (currency, day, problem)\nSELECT currency, $2::date, problem FROM jsonb_to_recordset($1::jsonb) AS r(currency text, problem text)\nON CONFLICT (currency, day) DO NOTHING RETURNING currency",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.blocked), $('Build input').first().json.today] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "829c29d2-1801-55d1-94fa-d68ca35a3a21",
+      "name": "Gather claims",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6840,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { fresh: $input.all().map((i) => i.json.currency).filter(Boolean) } }];"
+      }
+    },
+    {
+      "id": "e8fda990-5463-5609-a1b5-3aca7332c1b5",
+      "name": "New today?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7080,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fcbb441e-b495-5ba4-94cc-ba87e3d60723",
+              "leftValue": "={{ $json.fresh.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1a700f99-d3b7-5590-950b-7401a2c332de",
+      "name": "Warn finance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7320,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.financeChannel }}"
+        },
+        "text": "=:warning: {{ $('Check every rate').first().json.blockedText }}"
+      }
+    },
+    {
+      "id": "23713265-7366-521f-b3db-b5a470caaffa",
+      "name": "Open rate issue",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        7320,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Exchange rate missing or wrong: {{ $json.fresh.join(', ') }}",
+        "additionalFields": {
+          "description": "={{ $('Check every rate').first().json.blockedText }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Three times each evening": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read currency policy",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read QuickBooks preferences",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read last synced rates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read earlier answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read currency policy": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read QuickBooks preferences": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read last synced rates": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read earlier answers": {
+      "main": [
+        [
+          {
+            "node": "Wait for records",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for records": {
+      "main": [
+        [
+          {
+            "node": "Plan missing days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan missing days": {
+      "main": [
+        [
+          {
+            "node": "Days to fill?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Days to fill?": {
+      "main": [
+        [
+          {
+            "node": "Fetch central bank rates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch second source",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log idle run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch central bank rates": {
+      "main": [
+        [
+          {
+            "node": "Wait for both sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch second source": {
+      "main": [
+        [
+          {
+            "node": "Wait for both sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both sources": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Check every rate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check every rate": {
+      "main": [
+        [
+          {
+            "node": "Rates to write?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Rates in doubt?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Rates unusable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rates to write?": {
+      "main": [
+        [
+          {
+            "node": "One item per day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per day": {
+      "main": [
+        [
+          {
+            "node": "Read QuickBooks rate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read QuickBooks rate": {
+      "main": [
+        [
+          {
+            "node": "Compare with QuickBooks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare with QuickBooks": {
+      "main": [
+        [
+          {
+            "node": "Already the same?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already the same?": {
+      "main": [
+        [
+          {
+            "node": "Wait for all days",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update QuickBooks rate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update QuickBooks rate": {
+      "main": [
+        [
+          {
+            "node": "Wait for all days",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for all days": {
+      "main": [
+        [
+          {
+            "node": "Rates now in place",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rates now in place": {
+      "main": [
+        [
+          {
+            "node": "Remember synced rates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tell finance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log this run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Month end included?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Month end included?": {
+      "main": [
+        [
+          {
+            "node": "One closing rate each",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One closing rate each": {
+      "main": [
+        [
+          {
+            "node": "Append closing rates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rates in doubt?": {
+      "main": [
+        [
+          {
+            "node": "Record the question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the question": {
+      "main": [
+        [
+          {
+            "node": "Ask the controller",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the controller": {
+      "main": [
+        [
+          {
+            "node": "Save the answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rates unusable?": {
+      "main": [
+        [
+          {
+            "node": "Claim new problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim new problems": {
+      "main": [
+        [
+          {
+            "node": "Gather claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gather claims": {
+      "main": [
+        [
+          {
+            "node": "New today?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New today?": {
+      "main": [
+        [
+          {
+            "node": "Warn finance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open rate issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Three times each evening": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read currency policy": [
+      {
+        "json": {
+          "code": "EUR",
+          "provider": "ECB",
+          "maxMovePct": 2,
+          "pegRate": ""
+        }
+      },
+      {
+        "json": {
+          "code": "GBP",
+          "provider": "ECB",
+          "maxMovePct": 2.5,
+          "pegRate": ""
+        }
+      },
+      {
+        "json": {
+          "code": "JPY",
+          "provider": "ECB",
+          "maxMovePct": 3,
+          "pegRate": ""
+        }
+      },
+      {
+        "json": {
+          "code": "KES",
+          "provider": "CBK",
+          "maxMovePct": 2,
+          "pegRate": ""
+        }
+      }
+    ],
+    "Read QuickBooks preferences": [
+      {
+        "json": {
+          "Preferences": {
+            "AccountingInfoPrefs": {
+              "BookCloseDate": "2026-10-31"
+            },
+            "CurrencyPrefs": {
+              "HomeCurrency": {
+                "value": "USD"
+              },
+              "MultiCurrencyEnabled": true
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      }
+    ],
+    "Read last synced rates": [
+      {
+        "json": {
+          "currency": "EUR",
+          "as_of": "2026-11-27",
+          "rate": 1.09569829
+        }
+      },
+      {
+        "json": {
+          "currency": "GBP",
+          "as_of": "2026-11-29",
+          "rate": 1.25
+        }
+      },
+      {
+        "json": {
+          "currency": "JPY",
+          "as_of": "2026-11-29",
+          "rate": 0.00626802
+        }
+      },
+      {
+        "json": {
+          "currency": "KES",
+          "as_of": "2026-11-27",
+          "rate": 0.00769112
+        }
+      }
+    ],
+    "Read earlier answers": [
+      {
+        "json": {
+          "currency": "GBP",
+          "published_on": "2026-09-14",
+          "decision": "approved"
+        }
+      }
+    ],
+    "Log idle run": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Fetch central bank rates": [
+      {
+        "json": {
+          "date": "2026-11-25",
+          "base": "USD",
+          "quote": "EUR",
+          "rate": 0.91449,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-25",
+              "rate": 0.91449
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-25",
+          "base": "USD",
+          "quote": "GBP",
+          "rate": 0.76571,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-25",
+              "rate": 0.76571
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-25",
+          "base": "USD",
+          "quote": "JPY",
+          "rate": 159.32,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-25",
+              "rate": 159.32
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-25",
+          "base": "USD",
+          "quote": "KES",
+          "rate": 130.02,
+          "providers": [
+            {
+              "key": "CBK",
+              "date": "2026-11-25",
+              "rate": 130.02
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-26",
+          "base": "USD",
+          "quote": "EUR",
+          "rate": 0.91116,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-26",
+              "rate": 0.91116
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-26",
+          "base": "USD",
+          "quote": "GBP",
+          "rate": 0.76314,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-26",
+              "rate": 0.76314
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-26",
+          "base": "USD",
+          "quote": "JPY",
+          "rate": 159.26,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-26",
+              "rate": 159.26
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-27",
+          "base": "USD",
+          "quote": "EUR",
+          "rate": 0.91266,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-27",
+              "rate": 0.91266
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-27",
+          "base": "USD",
+          "quote": "GBP",
+          "rate": 0.76211,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-27",
+              "rate": 0.76211
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-27",
+          "base": "USD",
+          "quote": "JPY",
+          "rate": 159.54,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-27",
+              "rate": 159.54
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-30",
+          "base": "USD",
+          "quote": "EUR",
+          "rate": 0.91562,
+          "providers": [
+            {
+              "key": "CBK",
+              "date": "2026-11-30",
+              "rate": 0.91331
+            },
+            {
+              "key": "ECB",
+              "date": "2026-11-30",
+              "rate": 0.91794
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-30",
+          "base": "USD",
+          "quote": "GBP",
+          "rate": 0.76639,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-30",
+              "rate": 0.76639
+            }
+          ]
+        }
+      },
+      {
+        "json": {
+          "date": "2026-11-30",
+          "base": "USD",
+          "quote": "JPY",
+          "rate": 159.64,
+          "providers": [
+            {
+              "key": "ECB",
+              "date": "2026-11-30",
+              "rate": 159.64
+            }
+          ]
+        }
+      }
+    ],
+    "Fetch second source": [
+      {
+        "json": {
+          "result": "success",
+          "provider": "https://www.exchangerate-api.com",
+          "time_last_update_utc": "Mon, 30 Nov 2026 00:02:31 +0000",
+          "base_code": "USD",
+          "rates": {
+            "USD": 1,
+            "EUR": 0.9169,
+            "GBP": 0.7655,
+            "JPY": 159.71,
+            "KES": 130.12
+          }
+        }
+      }
+    ],
+    "Read QuickBooks rate": [
+      {
+        "json": {
+          "ExchangeRate": {
+            "SyncToken": "0",
+            "domain": "QBO",
+            "AsOfDate": "2026-11-28",
+            "SourceCurrencyCode": "EUR",
+            "Rate": 1.0951,
+            "sparse": false,
+            "TargetCurrencyCode": "USD",
+            "MetaData": {
+              "LastUpdatedTime": "2026-11-28T09:00:00-08:00"
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      },
+      {
+        "json": {
+          "ExchangeRate": {
+            "SyncToken": "0",
+            "domain": "QBO",
+            "AsOfDate": "2026-11-29",
+            "SourceCurrencyCode": "EUR",
+            "Rate": 1.0951,
+            "sparse": false,
+            "TargetCurrencyCode": "USD",
+            "MetaData": {
+              "LastUpdatedTime": "2026-11-29T09:00:00-08:00"
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      },
+      {
+        "json": {
+          "ExchangeRate": {
+            "SyncToken": "2",
+            "domain": "QBO",
+            "AsOfDate": "2026-11-30",
+            "SourceCurrencyCode": "EUR",
+            "Rate": 1.0902,
+            "sparse": false,
+            "TargetCurrencyCode": "USD",
+            "MetaData": {
+              "LastUpdatedTime": "2026-11-30T09:00:00-08:00"
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      },
+      {
+        "json": {
+          "ExchangeRate": {
+            "SyncToken": "1",
+            "domain": "QBO",
+            "AsOfDate": "2026-11-30",
+            "SourceCurrencyCode": "JPY",
+            "Rate": 0.00626409,
+            "sparse": false,
+            "TargetCurrencyCode": "USD",
+            "MetaData": {
+              "LastUpdatedTime": "2026-11-30T09:00:00-08:00"
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      }
+    ],
+    "Update QuickBooks rate": [
+      {
+        "json": {
+          "ExchangeRate": {
+            "SyncToken": "1",
+            "domain": "QBO",
+            "AsOfDate": "2026-11-28",
+            "SourceCurrencyCode": "EUR",
+            "Rate": 1.09569829,
+            "sparse": false,
+            "TargetCurrencyCode": "USD",
+            "MetaData": {
+              "LastUpdatedTime": "2026-11-28T09:00:00-08:00"
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      },
+      {
+        "json": {
+          "ExchangeRate": {
+            "SyncToken": "1",
+            "domain": "QBO",
+            "AsOfDate": "2026-11-29",
+            "SourceCurrencyCode": "EUR",
+            "Rate": 1.09569829,
+            "sparse": false,
+            "TargetCurrencyCode": "USD",
+            "MetaData": {
+              "LastUpdatedTime": "2026-11-29T09:00:00-08:00"
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      },
+      {
+        "json": {
+          "ExchangeRate": {
+            "SyncToken": "3",
+            "domain": "QBO",
+            "AsOfDate": "2026-11-30",
+            "SourceCurrencyCode": "EUR",
+            "Rate": 1.08939582,
+            "sparse": false,
+            "TargetCurrencyCode": "USD",
+            "MetaData": {
+              "LastUpdatedTime": "2026-11-30T09:00:00-08:00"
+            }
+          },
+          "time": "2026-11-30T10:00:00.000-08:00"
+        }
+      }
+    ],
+    "Remember synced rates": [
+      {
+        "json": {
+          "currency": "EUR"
+        }
+      },
+      {
+        "json": {
+          "currency": "EUR"
+        }
+      },
+      {
+        "json": {
+          "currency": "EUR"
+        }
+      },
+      {
+        "json": {
+          "currency": "JPY"
+        }
+      }
+    ],
+    "Tell finance": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Log this run": [
+      {
+        "json": {
+          "id": 41
+        }
+      }
+    ],
+    "Append closing rates": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Record the question": [
+      {
+        "json": {
+          "currency": "GBP"
+        }
+      }
+    ],
+    "Ask the controller": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Save the answer": [
+      {
+        "json": {
+          "currency": "GBP"
+        }
+      }
+    ],
+    "Claim new problems": [
+      {
+        "json": {
+          "currency": "KES"
+        }
+      }
+    ],
+    "Warn finance": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open rate issue": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

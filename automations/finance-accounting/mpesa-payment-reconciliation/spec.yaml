@@ -1,0 +1,73 @@
+title: M-PESA paybill payments matched to invoices
+summary: Checks each paybill payment against M-PESA's own transaction list, matches it to open QuickBooks invoices even when the account number is mistyped, books the sure ones and asks an accountant about the rest.
+effort: M
+tags: [m-pesa, daraja, quickbooks, reconciliation, kenya]
+problem: >
+  Customers pay a paybill from their phones and type the account number by hand. They swap digits, enter their own phone number, or write a shop name.
+  They pay part of an invoice, or several at once. The callback that reports a payment hides most of the phone number, sometimes never arrives,
+  and can be sent by anyone who learns the address. Staff then compare an M-PESA statement with the open invoices line by line,
+  while customers who paid still get reminders.
+who: [Kenyan businesses that invoice and collect by paybill, Wholesalers and distributors, "Schools, landlords and service firms", Bookkeepers]
+bottlenecks:
+  - {before: Statement lines are compared with invoices by hand, after: "Payments with a clear match are booked within minutes, and the customer gets a receipt with the balance"}
+  - {before: A mistyped account number means a phone call, after: "One wrong digit is accepted when phone and amount both agree. Otherwise a person sees the likely invoice"}
+  - {before: A missed callback is found at month end, after: "Every run asks M-PESA for the payments since the last known one and picks up what was missed"}
+  - {before: A forged callback could release goods, after: Nothing is booked unless M-PESA lists the same receipt and amount}
+trigger: {type: webhook, detail: "M-PESA calls the confirmation address for each payment. The payment is stored and acknowledged at once. One minute later it is checked against M-PESA's list, together with everything else still open."}
+inputs:
+  - {name: payments, type: "array of {transId, amount, reference, payer, paidAt, receivedAt}", source: Stored callbacks, required: true, notes: Those not settled yet}
+  - {name: known, type: array of receipt numbers, source: Postgres, required: true, notes: All payments seen in the last 47 hours}
+  - {name: pulled, type: "array of {transId, amount, reference, phone, payer, paidAt}", source: Daraja Pull Transactions, required: true}
+  - {name: invoices, type: "array of {id, number, customerId, customerName, balance, dueDate, email}", source: QuickBooks Online, required: true, notes: Open invoices only}
+  - {name: customers, type: "array of {id, name, phones, email}", source: QuickBooks Online, required: true}
+  - {name: booked, type: array of receipt numbers, source: QuickBooks payments of the last 7 days, required: true, notes: Receipts that a clerk entered by hand}
+  - {name: settings, type: object, source: Settings, required: true}
+outputs:
+  - {name: post, type: array, destination: QuickBooks and Gmail, notes: "Sure matches, with the payment request and the customer's receipt text"}
+  - {name: suggest, type: array, destination: Slack approval, notes: Likely matches with the reason and the plan}
+  - {name: close, type: array, destination: Postgres, notes: "Suspense, suspect, wrong amount, or already booked"}
+  - {name: alertText, type: text, destination: Slack}
+  - {name: waiting, type: number, destination: Next run, notes: Payments M-PESA does not list yet}
+steps:
+  - {name: Receive the confirmation, kind: trigger, detail: "Checks the shape and the paybill number, stores the payment, then acknowledges it. A repeat is acknowledged and ignored.", make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Ask M-PESA for its list, kind: fetch, detail: "Pulls all payments since the last known one, up to 47 hours back. This proves the callback and finds missed ones.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Read the ledger, kind: fetch, detail: "Open invoices, customer phone numbers, and payments already booked.", make: QuickBooks, zapier: QuickBooks Online}
+  - {name: Match the payment, kind: logic, detail: "Tries the invoice number, then one wrong digit, then the phone number, then the amount. Each step down needs more support to count as sure.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Book sure matches, kind: action, detail: Creates the QuickBooks payment against one or more invoices. Any extra stays as customer credit., make: QuickBooks, zapier: QuickBooks Online}
+  - {name: Ask about likely matches, kind: human, detail: "The accountant sees payer, account text, reason and plan. A no, or no answer in a day, parks the money in suspense.", make: Slack, zapier: Slack}
+  - {name: Send the receipt, kind: action, detail: Tells the customer what was applied and what is still due., make: Gmail, zapier: Gmail}
+  - {name: Report exceptions, kind: action, detail: "Lists payments nobody can place, callbacks M-PESA does not know, and amounts that differ.", make: Slack, zapier: Slack}
+  - {name: Save the outcome, kind: store, detail: "Every payment ends as settled, booked, suspense, suspect or mismatch, with the reason.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "A payment counts only when M-PESA lists the same receipt number and amount. If it is still missing after 120 minutes it is suspect."
+  - "Sure: the typed text or its last group of digits is exactly one open invoice. Spaces, dashes, case and leading zeros are ignored."
+  - "Sure: the number is one digit off (wrong, missing, extra or swapped), and both the payer's phone and the exact amount fit. Invoice numbers run in sequence, so one digit off alone proves nothing."
+  - "Sure: the phone belongs to one customer, and the amount equals one of their invoices or all of them together."
+  - "Likely, so a person decides: one digit off with only phone or amount, a known phone with another amount, or an amount that fits exactly one invoice."
+  - Everything else goes to suspense. It is never guessed.
+  - "Part payments leave the rest due. Overpayments become credit on the customer's account and are reported."
+failure_modes:
+  - {what: A callback never arrives, handling: The next callback pulls everything since the last known payment. After a quiet period this can take until the next customer pays}
+  - {what: M-PESA lists the payment late, handling: It stays open and is checked again with the next callback}
+  - {what: Pull Transactions is down or not registered, handling: The run fails after the payment is stored. Nothing is booked until a later run can verify it}
+  - {what: The run stops between booking and saving, handling: The next run finds the receipt number in QuickBooks and only marks it}
+  - {what: Two customers share a phone number, handling: The phone is then ignored as evidence}
+  - {what: More than one page of payments, handling: Only the first page is read. At 100 rows or more an alert asks you to check the portal}
+idempotency: "The receipt number is unique in the payments table. It is also the QuickBooks request ID, so a repeated booking returns the first result, and it is compared with payments entered by hand. A repeated event stops at once. If the first run failed, the payment stays open and the next payment's run picks it up."
+security: "The confirmation address cannot be authenticated, so a callback is treated as a hint and M-PESA's list as proof. Phone numbers are read from M-PESA for matching and are not stored. Payer names are stored, so set a retention period that fits the Data Protection Act."
+limits: "Reversals after booking are not detected. Two payments for one invoice within the same minute can run side by side, so limit the workflow to one execution at a time. In Python and Rust an open question has no time limit. A rerun with --approve or --reject handles every payment that was asked about, using the balances at that moment. One currency only."
+metrics: [Share of payments booked without a person, Minutes from payment to booking, Money in suspense at month end, Payments recovered after a missed callback]
+setup:
+  - "Create the table: CREATE TABLE mpesa_payments (trans_id text PRIMARY KEY, amount numeric NOT NULL, reference text, payer text, paid_at text NOT NULL, received_at timestamptz NOT NULL, status text NOT NULL, note text, qbo_id text)."
+  - "In the Daraja portal, go live with C2B and Pull Transactions. Register the webhook address as ConfirmationURL. Register the paybill once for pulling."
+  - "Safaricom refuses addresses that contain words such as mpesa, safaricom or query. The path here avoids them."
+  - "Connect the Daraja consumer key and secret as Basic Auth, and QuickBooks Online as OAuth2 with the accounting scope."
+  - "Put the paybill, the QuickBooks company address, the ID of your M-PESA bank account and the Slack channel in Settings. In Python and Rust, MATCH_RULES holds the rules as JSON."
+  - "Print \"Account number: your invoice number\" on every invoice. It is the cheapest improvement you can make."
+sources:
+  - {title: "Safaricom Daraja: C2B Register URL (public mirror)", url: "https://github.com/JacksCodeVault/mpesa-daraja-mcp/blob/main/daraja_docs_v3/docs/CustomerToBusinessRegisterURL.md", note: "Callback fields, the masked phone number, the reply Safaricom expects and its rules for addresses. The official portal needs a login"}
+  - {title: "Safaricom Daraja: Pull Transactions (public mirror)", url: "https://github.com/JacksCodeVault/mpesa-daraja-mcp/blob/main/daraja_docs_v3/docs/PullTransaction.md", note: "Lists payments of the last 48 hours, including those whose callback failed. The page is unclear about GET or POST. This automation uses POST, as open-source clients do"}
+  - {title: "PayBill Kenya: M-PESA C2B integration guide", url: "https://paybillke.com/guides/mpesa-c2b-integration-2026", note: "Retries, duplicate bookings, and why the typed account number is untrusted"}
+  - {title: "Shunli Solutions: M-PESA reconciliation in Kenya", url: "https://shunli-website.pages.dev/insights/mpesa-reconciliation-kenya/", note: "How businesses do it today, and the usual causes of a mismatch"}
+  - {title: "QuickBooks PHP SDK: Payment", url: "https://raw.githubusercontent.com/intuit/QuickBooks-V3-PHP-SDK/master/src/Data/IPPPayment.php", note: "Intuit's own definition of the payment fields used here"}
+  - {title: "Apideck: QuickBooks gotchas", url: "https://developers.apideck.com/apis/accounting/quickbooks/gotchas", note: "How the request ID prevents a second booking, and how long it is kept"}

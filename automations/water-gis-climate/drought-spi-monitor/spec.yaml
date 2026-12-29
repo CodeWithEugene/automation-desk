@@ -1,0 +1,70 @@
+title: Drought monitor with the standardised precipitation index
+summary: Each month, works out the 3, 6 and 12-month SPI for every area from two rainfall records, checks it against monitoring wells, and moves drought stages with a person's approval.
+effort: L
+tags: [drought, spi, hydrology, groundwater, rainfall]
+problem: >
+  Drought plans are tied to an index, but the index is often worked out by hand in a spreadsheet and arrives late.
+  The usual shortcuts give wrong answers. A mix of rainfall models looks like a climate shift,
+  a record under 30 years gives a weak fit, months without rain break the gamma distribution,
+  and a dry season produces alarming numbers from a few millimetres.
+  Rain also says little about wells, where a shortage shows up months later.
+who: [County and basin water authorities, Hydrogeologists and groundwater consultants, Agriculture and humanitarian programmes]
+bottlenecks:
+  - {before: An analyst downloads rainfall and rebuilds the index in a spreadsheet, after: "The archive is extended every month, late corrections included, and the index is recalculated the same way for all areas"}
+  - {before: Nobody can say whether a low value is drought or bad data, after: "A second rainfall record with its own climatology is put through the same method, and disagreement goes to a person"}
+  - {before: Rain and groundwater are discussed in separate meetings, after: "The newest well level is ranked against the same month in other years and decides between warning and emergency"}
+  - {before: Stages jump back and forth with each wet week, after: "A drought ends only when the index turns positive, as the WMO defines it"}
+trigger: {type: schedule, detail: "Monthly, on the 8th, when ERA5 covers the whole previous month."}
+inputs:
+  - {name: areas, type: "array of {id, name, contact, wellId, previousStage, era5, nasa, wells}", source: "Google Sheets, Open-Meteo, NASA POWER and Postgres", required: true, notes: "Rain is a list of monthly totals in mm from a start month, null where a month is incomplete. Wells hold depth to water in metres"}
+  - {name: month, type: text, source: Clock, required: true, notes: "The month that ended last, for example 2026-02"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Baseline years, minimum record and limits"}
+outputs:
+  - {name: areas, type: array, destination: "Gmail, Slack and Postgres", notes: "Stage from 0 normal to 3 emergency, the decision route, three SPI values per source, onset, magnitude and reasons"}
+  - {name: question, type: text or null, destination: Drought lead in Slack, notes: "All stage changes that need approval, with the evidence"}
+  - {name: blocked, type: array, destination: Jira, notes: Areas whose rainfall record cannot give an index}
+  - {name: wellRequests, type: array, destination: Jira, notes: Areas in serious drought without a usable well reading}
+steps:
+  - {name: Start on the 8th, kind: trigger, detail: Finds the month that just ended and the areas not assessed for it yet., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Extend the rain archive, kind: fetch, detail: "Gets the full record for a new area, or the last 4 months for a known one, from ERA5 and NASA POWER.", make: HTTP and PostgreSQL, zapier: Webhooks by Zapier and PostgreSQL}
+  - {name: Read well levels, kind: fetch, detail: Takes depth to water per well and month from the sheet., make: Google Sheets, zapier: Google Sheets}
+  - {name: Work out the SPI, kind: logic, detail: "Fits a gamma distribution to 30 baseline years for each calendar month and turns the current total into a normal score.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Set the drought stage, kind: decision, detail: "Combines the three time scales, the drought event since its onset, the second source and the well percentile.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Ask the drought lead, kind: human, detail: "Changes into or out of warning and emergency, and changes on which the sources disagree, wait for approval.", make: Slack, zapier: Slack}
+  - {name: Publish, kind: action, detail: Emails each area contact whose stage changed and sends one bulletin for all areas., make: Gmail and Slack, zapier: Gmail and Slack}
+  - {name: Follow up, kind: action, detail: "Opens tasks for refused changes, data gaps and wells that need a visit.", make: Jira, zapier: Jira}
+  - {name: Record, kind: store, detail: "Saves the stage, the proposal, all index values and the reasons.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "For each calendar month, the 3, 6 or 12-month rain totals of 1991 to 2020 get a gamma distribution, fitted with Thom's maximum likelihood estimate. All 30 years must be complete."
+  - "Totals below 1 mm are dry and have their own probability: n0 / (n + 1) for the dry share, and (n0 + 1) / (2 (n + 1)) for a dry total itself. The result is limited to -3 to 3."
+  - "An index is not used where dry seasons are so common that it could never reach -1, or where the normal total is below 10 mm per month."
+  - "An event starts when the index, staying negative, reaches -1, and ends when it turns positive. Severe is -1.5 and extreme is -2."
+  - "Watch: any time scale is in drought. Warning: the 12-month scale is in drought, or the 3 and 6-month values are both severe."
+  - "Emergency: the 12-month value is severe and the well is below its 10th percentile for the month, with at least 10 other years to compare."
+  - "Changes that touch warning or emergency, and any change while the two sources differ by 1.0 or more, need approval. Other changes are published."
+  - "A low well without a 12-month rain drought is flagged as a possible pumping effect."
+failure_modes:
+  - {what: A day of rainfall is missing, handling: "The month is left out, the area is blocked, its stage stays and a data task opens. The area is tried again in the next run"}
+  - {what: NASA POWER has not published the month yet, handling: "The index comes from ERA5 alone, and the message says that there is no second source"}
+  - {what: ERA5 is revised after publication, handling: The last 4 months are downloaded again in every run and replace the stored values}
+  - {what: The drought lead refuses a change, handling: "The earlier stage stays, a review task opens, and the question returns next month if the numbers still say so"}
+  - {what: Nobody answers, handling: "The run waits and nothing is published or recorded. Set a time limit on the Slack node to escalate"}
+  - {what: The well is influenced by pumping, handling: "Use a monitoring well away from production wells. The percentile cannot tell pumping from drought"}
+idempotency: Areas that already have a result for the month are skipped. Rain and status are upserted on area and month, and the status is written last. A run that fails after the emails sends them again.
+security: Area contacts are the only personal data. Coordinates of the areas go to Open-Meteo and NASA. Refused and approved changes are stored with their reasons.
+limits: "The SPI sees rain only, not heat, evaporation, snow or water use. ERA5 cells are about 25 km wide and can be poor in mountains; use station data where you have 30 years of it. The stage rules are a starting point and must match your own drought plan. Fitting all three scales to a gamma is standard, but the tails beyond -2 rest on very few years. The Open-Meteo free service is for non-commercial use."
+metrics: [Days from month end to bulletin, Share of proposals the drought lead refuses, Gap between ERA5 and NASA SPI, Months between the 12-month drought and the well response]
+setup:
+  - "Create a Google Sheet. Areas tab: id, name, contactEmail, wellId, latitude, longitude. Wells tab: wellId, month, depthM. Format month as plain text such as 2026-02."
+  - "Create the rain table: CREATE TABLE rain_monthly (area_id text, source text, month date, mm numeric, PRIMARY KEY (area_id, source, month))."
+  - "Create the status table: CREATE TABLE drought_status (month date, area_id text, stage int, proposed int, decision text, spi3 numeric, spi6 numeric, spi12 numeric, nasa_spi3 numeric, nasa_spi6 numeric, nasa_spi12 numeric, well text, reasons text, PRIMARY KEY (area_id, month))."
+  - "Put the sheet ID, Slack channel, bulletin address and Jira project in Settings, and connect Google Sheets, Postgres, Slack, Gmail and Jira."
+  - "The first run downloads rain since 1990 for each area. Compare its values with an SPI you trust, such as the output of your weather service."
+  - Match the stage rules to your drought plan before you send bulletins to anyone.
+sources:
+  - {title: "WMO-No. 1090: Standardized Precipitation Index user guide", url: "https://www.droughtmanagement.info/literature/WMO_standardized_precipitation_index_user_guide_en_2012.pdf", note: "Classes, start and end of an event, the 30-year minimum, time scales for groundwater, and the warning about dry seasons"}
+  - {title: "SCI package for R on CRAN", url: "https://cran.r-project.org/src/contrib/SCI_1.0-3.tar.gz", note: "Its source shows the probability of dry totals after Stagge and others, which this automation uses"}
+  - {title: "Pieper and others (2020), candidate distributions for the SPI", url: "https://hess.copernicus.org/articles/24/4541/2020/hess-24-4541-2020.html", note: "The two-parameter gamma describes observed 3-month totals well, and other distributions suit simulations better"}
+  - {title: "USGS National Ground-Water Monitoring Network: statistics methods", url: "https://www.usgs.gov/apps/ngwmn/provider/statistics-methods", note: "Same-month percentiles, the 10-year minimum and the class names"}
+  - {title: "Open-Meteo historical weather API", url: "https://open-meteo.com/en/docs/historical-weather-api", note: "Advises ERA5 or ERA5-Land alone for work over decades. ERA5 has a delay of 5 days"}
+  - {title: "NASA POWER monthly API", url: "https://power.larc.nasa.gov/docs/services/api/temporal/monthly/", note: "Second rainfall record, from MERRA-2"}

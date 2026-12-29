@@ -1,0 +1,72 @@
+title: Flood gauge early warning
+summary: Every 15 minutes, reads river gauges and official forecasts, turns stage, rate of rise and expected crest into one flood level per site, and tells the right people when that level changes.
+effort: L
+tags: [flood, hydrology, river-gauge, usgs, noaa]
+problem: >
+  Teams with sites beside a river watch gauge pages by hand and learn about a fast rise too late.
+  Simple threshold alerts make it worse. They repeat every few minutes, fire on a single bad reading,
+  flap when the water sits near the line, and go silent when the gauge itself fails in the flood.
+  A stage is also meaningless without the local flood stages and the datum they belong to.
+who: [Site and construction managers near rivers, County and municipal flood teams, Water utilities and environmental consultants]
+bottlenecks:
+  - {before: Somebody refreshes gauge pages through the night, after: "One request reads all gauges every 15 minutes, and silence means that nothing changed"}
+  - {before: An alert fires only once the water is already over the line, after: "The rate of rise and the official forecast raise the level before the stage is reached"}
+  - {before: One bad sensor reading wakes everybody up, after: "Single spikes are dropped. A jump in the newest reading waits one interval, and is paged at once if it would mean flooding"}
+  - {before: The gauge fails at the peak and the dashboard looks calm, after: "A silent gauge keeps the last flood level, pages the duty officer and opens a repair ticket"}
+trigger: {type: schedule, detail: Every 15 minutes, the usual recording interval of USGS gauges.}
+inputs:
+  - {name: gauges, type: "array of {id, name, contact, riseLimit, stages, nws, readings, forecast, state}", source: "Google Sheet, USGS, National Weather Service and Postgres", required: true, notes: "Stage in feet above gauge datum. Stages lists action, minor, moderate and major"}
+  - {name: openPages, type: "array of {key, createdAt}", source: PagerDuty, required: true, notes: Pages that nobody has acknowledged}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Limits for spikes, stale data, trend, forecast, hysteresis and acknowledgement"}
+  - {name: now, type: text, source: Clock, required: true}
+outputs:
+  - {name: changes, type: array, destination: "Slack, Gmail and PagerDuty", notes: "New, raised, lowered, cleared or still-flooding sites, with the route for each"}
+  - {name: faults, type: array, destination: "Slack, Jira and PagerDuty", notes: "Stale, jumping or badly configured gauges"}
+  - {name: escalations, type: array, destination: "Gmail and Slack", notes: Pages without an answer}
+  - {name: rows, type: array, destination: Postgres, notes: Level and reason for every gauge in every run}
+  - {name: highestLevel, type: number from 0 to 4, destination: Run history}
+steps:
+  - {name: Start every 15 minutes, kind: trigger, detail: Reads the gauge list with contacts and any local limits., make: Scheduler and Google Sheets, zapier: Schedule by Zapier and Google Sheets}
+  - {name: Collect stage and forecast, kind: fetch, detail: "Gets six hours of stage from USGS, and flood stages, a second reading and the river forecast from the National Weather Service.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Recall the last run, kind: store, detail: "Loads the level, peak, messages and faults of each gauge from Postgres, and unanswered pages from PagerDuty.", make: PostgreSQL and HTTP, zapier: PostgreSQL and PagerDuty}
+  - {name: Clean the readings, kind: logic, detail: "Drops single spikes, holds back a sudden last jump, and compares USGS with the National Weather Service.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Set the flood level, kind: decision, detail: "Takes the highest of the observed stage, the projected stage and the forecast crest. Hysteresis and a hold time stop flapping.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell people by severity, kind: action, detail: "Action stage goes to Slack. Flooding also goes to the site contact. Moderate and major flooding page the duty officer.", make: "Router, Slack, Gmail and PagerDuty", zapier: "Paths, Slack, Gmail and PagerDuty"}
+  - {name: Look after failing gauges, kind: action, detail: "Posts the fault and opens a repair ticket. A gauge lost during flooding is paged.", make: "Jira, Slack and PagerDuty", zapier: "Jira, Slack and PagerDuty"}
+  - {name: Chase unanswered pages, kind: human, detail: "After 15 minutes without an acknowledgement, the deputy gets an email and the channel is notified. This happens once per page.", make: Gmail and Slack, zapier: Gmail and Slack}
+  - {name: Record and report alive, kind: store, detail: "Saves state and a log row per gauge, then pings a watchdog that raises an alarm if the pings stop.", make: PostgreSQL and HTTP, zapier: PostgreSQL and Webhooks by Zapier}
+decision_rules:
+  - "The observed level is the highest flood stage that the current reading has reached. Stages come from the gauge list, then from the National Weather Service, then from the last saved copy."
+  - "The rate of rise is the least-squares slope of the last 2 hours. It needs at least 4 readings that span an hour."
+  - "If the rate reaches the limit for the gauge (1 ft/h unless you set one), the stage is projected 3 hours ahead. A projection raises the level by one category at most, because rivers do not rise in a straight line. A fast rise in low water is a watch."
+  - "A forecast crest within 48 hours counts in full if its category starts within 24 hours. A later one is a watch. A forecast issued more than 30 hours ago is ignored."
+  - "The level falls only when the stage is at least 0.3 ft below the line and 3 hours have passed since the last message. It never falls while the gauge is silent."
+  - "A reading that differs from both neighbours by more than 2 ft is dropped. A 2 ft jump in the newest reading waits for the next one."
+  - "Readings older than 2 hours are stale. A gap above 0.5 ft between USGS and the National Weather Service is reported as a possible datum or sensor mismatch."
+  - "Contacts get a message when the level changes and every 6 hours during flooding."
+failure_modes:
+  - {what: The gauge stops during a flood, handling: "The last level is kept, the duty officer is paged and a ticket is opened. The fault is repeated once a day"}
+  - {what: The National Weather Service API does not answer, handling: "Saved flood stages and the USGS reading keep the warning running without a forecast. In n8n this covers error answers; a connection that cannot be opened fails the run"}
+  - {what: "USGS, Postgres, PagerDuty or a message fails, or n8n is down", handling: "The run stops before the watchdog ping. The watchdog alarms from outside after the grace time you set"}
+  - {what: A message is sent but the state is not saved, handling: The next run sends it again. A repeated flood alert is better than a lost one}
+  - {what: A real flash flood rises more than 2 ft in 15 minutes, handling: The first jump pages the duty officer if it would mean flooding. The next reading confirms the level}
+  - {what: Many gauges change at once, handling: Each site gets its own message. PagerDuty and Slack rate limits apply above roughly one message per second}
+idempotency: Postgres holds one state row per gauge, so an unchanged level sends nothing. The log has one row per gauge and minute. Page keys contain the gauge, event start and level, and PagerDuty rejects a second open incident with the same key.
+security: Uses public river data. Site contacts are the only personal data and stay in your sheet and mailbox. Give the database user access to the two flood tables only.
+limits: "This is a supplement to official warnings, not a replacement. USGS stage is provisional and can arrive late, since stations send readings in batches. Gauges upstream or downstream of a site need local stages for that site. The rate limit has no universal value; take it from past floods at each gauge. As written it covers gauges in the United States that report in feet. Times are in UTC."
+metrics: [Time from the first message to the crest, Alerts per flood event, Pages acknowledged within 15 minutes, Hours without data per gauge]
+setup:
+  - "Create a Google Sheet with a Gauges tab: nwsId, usgsId, name, contactEmail, riseFtPerHour, actionFt, minorFt, moderateFt, majorFt. Find both IDs on the gauge page at water.noaa.gov. Leave stages blank to use the official ones."
+  - "Create the state table: CREATE TABLE flood_state (gauge_id text PRIMARY KEY, level int NOT NULL, opened_at timestamptz, notified_at timestamptz, peak_ft numeric, page_key text, escalated_at timestamptz, faults text, faults_at timestamptz, stages jsonb)."
+  - "Create the log table: CREATE TABLE flood_log (decided_at timestamptz, gauge_id text, level int, basis text, action text, stage_ft numeric, rate_ft_per_hour numeric, crest_ft numeric, faults text, PRIMARY KEY (decided_at, gauge_id))."
+  - "Request a free USGS API key and store it as a header credential named X-Api-Key. Connect Google Sheets, Postgres, PagerDuty, Slack, Gmail and Jira. For the code versions, PAGERDUTY_AUTH holds the whole header value, Token token=..."
+  - "Create a check at healthchecks.io or a similar watchdog with a 15 minute period and a 30 minute grace time, and put its address in Settings."
+  - "Replay a past flood for each gauge, set riseFtPerHour from it, and agree with each contact what every level means on their site."
+sources:
+  - {title: "USGS Water Data API: continuous values", url: "https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous?f=json", note: "Current source for 15-minute stage, called live while this was written"}
+  - {title: "USGS: WaterServices will be decommissioned", url: "https://waterdata.usgs.gov/blog/api-waterservices-decom", note: "The older waterservices.usgs.gov API that most examples use ends in the first quarter of 2027, so this automation uses its replacement"}
+  - {title: "USGS provisional data statement", url: "https://waterdata.usgs.gov/provisional-data-statement/", note: "Real-time stage can be wrong and may be revised"}
+  - {title: "National Water Prediction Service API", url: "https://api.water.noaa.gov/nwps/v1/docs/", note: "Flood stages, observed stage and forecasts per gauge. -999 and -9999 mean no value"}
+  - {title: "National Weather Service hydrology definitions", url: "https://weather.gov/lot/hydrology_definitions", note: "Meaning of action, minor, moderate and major flood stage"}
+  - {title: "Texas Water Development Board: Flood Early Warning Systems guidance", url: "https://www.twdb.texas.gov/publications/reports/contracted_reports/doc/2101792481.pdf", note: "How communities build these systems today, and why blocked or silted gauges mislead them"}
+  - {title: "Healthchecks.io HTTP API", url: "https://healthchecks.io/docs/http_api/", note: "The watchdog ping"}

@@ -1,0 +1,257 @@
+nodes:
+  - name: Form submitted
+    section: 1. Receive and clean
+    type: webhook
+    params: {httpMethod: POST, path: inbound-lead, options: {}}
+    note: Answers the website at once
+  - name: Settings
+    type: set
+    json:
+      sheetId: YOUR_SHEET_ID
+      leadsChannel: "#inbound-leads"
+      managerChannel: "#sales-managers"
+      awayCalendarId: sales-away@example.com
+      ownDomains: [ourcompany.example]
+      freeDomains: [gmail.com, googlemail.com, outlook.com, hotmail.com, live.com, yahoo.com, icloud.com, proton.me]
+      hotInterests: [demo, pricing]
+      hotMinutes: 15
+      normalMinutes: 60
+      enterpriseEmployees: 200
+      windowDays: 14
+      repeatHours: 24
+      utcOffsetMinutes: 180
+      openHour: 8
+      closeHour: 17
+  - name: Clean the lead
+    type: code
+    code: |
+      const f = $('Form submitted').first().json.body;
+      const s = $input.first().json;
+      const text = (v) => String(v ?? '').trim();
+      const email = text(f.email).toLowerCase();
+      const domain = email.split('@')[1] ?? '';
+      const size = text(f.employees);
+      const reject = text(f.fax) ? 'hidden field filled in' : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? 'invalid email' : s.ownDomains.includes(domain) ? 'our own domain' : null;
+      return [{ json: { now: new Date().toISOString(), reject, lead: {
+        email, domain, freeMail: s.freeDomains.includes(domain), firstName: text(f.firstname), lastName: text(f.lastname), company: text(f.company),
+        country: text(f.country).toUpperCase(), employees: /^[0-9]+$/.test(size) ? Number(size) : null, interest: text(f.interest).toLowerCase() || 'general', message: text(f.message),
+      } } }];
+  - {name: "Usable lead?", type: if, when: "$json.reject === null"}
+  - name: Log rejected
+    type: googleSheets
+    after: "Usable lead?:false"
+    params:
+      operation: append
+      documentId: &sheet {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Rejected}
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $json.now }}", email: "={{ $json.lead.email }}", reason: "={{ $json.reject }}"}, schema: []}
+
+  - name: Find contact
+    retry: true
+    section: 2. Look up and choose
+    type: httpRequest
+    after: "Usable lead?:true"
+    params: &hubspot
+      method: POST
+      url: https://api.hubapi.com/crm/v3/objects/contacts/search
+      authentication: predefinedCredentialType
+      nodeCredentialType: hubspotAppToken
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'email', operator: 'EQ', value: $json.lead.email }] }], properties: ['email', 'hubspot_owner_id', 'lifecyclestage'], limit: 1 }) }}"
+  - name: Find company
+    retry: true
+    type: httpRequest
+    after: "Usable lead?:true"
+    note: Same email domain means same account
+    params:
+      <<: *hubspot
+      url: https://api.hubapi.com/crm/v3/objects/companies/search
+      jsonBody: "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'domain', operator: 'EQ', value: $json.lead.domain }] }], properties: ['name', 'hubspot_owner_id', 'numberofemployees', 'lifecyclestage'], limit: 10 }) }}"
+  - name: List owners
+    type: httpRequest
+    after: "Usable lead?:true"
+    note: Shows who has left
+    params: &hubspotGet {url: "https://api.hubapi.com/crm/v3/owners?limit=100", authentication: predefinedCredentialType, nodeCredentialType: hubspotAppToken}
+  - name: Read reps
+    type: googleSheets
+    after: "Usable lead?:true"
+    params: {documentId: *sheet, sheetName: {__rl: true, mode: name, value: Reps}}
+  - name: Read assignments
+    type: googleSheets
+    after: "Usable lead?:true"
+    always: true
+    params: {documentId: *sheet, sheetName: &log {__rl: true, mode: name, value: Assignments}}
+  - name: Read away calendar
+    type: httpRequest
+    after: "Usable lead?:true"
+    note: Events that cover this minute
+    params:
+      url: "=https://www.googleapis.com/calendar/v3/calendars/{{ encodeURIComponent($('Settings').first().json.awayCalendarId) }}/events"
+      authentication: predefinedCredentialType
+      nodeCredentialType: googleCalendarOAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: timeMin, value: "={{ $json.now }}"}
+          - {name: timeMax, value: "={{ new Date(Date.parse($json.now) + 60000).toISOString() }}"}
+          - {name: singleEvents, value: "true"}
+  - name: Wait for all lookups
+    type: merge
+    after: [Find contact, Find company, List owners, Read reps, Read assignments, Read away calendar]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const { now, lead } = $('Clean the lead').first().json;
+      const s = $('Settings').first().json;
+      const owners = $('List owners').first().json;
+      if (owners.paging?.next) throw new Error('More than 100 HubSpot owners: add paging, or active owners look as if they had left');
+      const email = new Map(owners.results.map((o) => [String(o.id), o.email.toLowerCase()]));
+      const away = $('Read away calendar').first().json.items.map((e) => e.creator?.email?.toLowerCase());
+      const contact = $('Find contact').first().json.results[0];
+      const companies = $('Find company').first().json.results;
+      const company = companies.find((c) => c.properties.hubspot_owner_id) ?? companies[0];
+      const size = company?.properties.numberofemployees;
+      const { hotInterests, hotMinutes, normalMinutes, enterpriseEmployees, windowDays, repeatHours, utcOffsetMinutes, openHour, closeHour } = s;
+      return [{ json: {
+        now, lead,
+        contact: contact ? { id: contact.id, ownerId: contact.properties.hubspot_owner_id || null, stage: contact.properties.lifecyclestage || null } : null,
+        company: company ? { id: company.id, ownerId: company.properties.hubspot_owner_id || null, employees: /^[0-9]+$/.test(size ?? '') ? Number(size) : null, stage: company.properties.lifecyclestage || null } : null,
+        reps: $('Read reps').all().map((i) => i.json).map((r) => ({
+          ownerId: String(r.ownerId), name: r.name, slackId: r.slackId, segment: r.segment, countries: r.countries.split(',').map((c) => c.trim().toUpperCase()), weight: Number(r.weight), maxLeads: Number(r.maxLeads),
+          active: email.has(String(r.ownerId)), away: email.has(String(r.ownerId)) && away.includes(email.get(String(r.ownerId))),
+        })),
+        activeOwnerIds: [...email.keys()],
+        assignments: $('Read assignments').all().map((i) => i.json).filter((a) => ['assigned', 'moved'].includes(a.outcome)).map((a) => ({ email: a.email, contactId: String(a.contactId), ownerId: String(a.ownerId), assignedAt: a.loggedAt })),
+        settings: { hotInterests, hotMinutes, normalMinutes, enterpriseEmployees, windowDays, repeatHours, utcOffsetMinutes, openHour, closeHour },
+      } }];
+
+  - {name: Choose the rep, type: logic}
+  - {name: Route, type: switch, route: "$json.route === 'repeat' ? 1 : 0", outputs: 2, labels: [new lead, same person again]}
+
+  - {name: How to save, section: 3. Save the contact, type: switch, after: "Route:0", route: "$json.contactId === null ? 0 : $json.ownerId !== null ? 1 : 2", outputs: 3, labels: [new contact, set owner, leave as is]}
+  - name: Create contact
+    type: httpRequest
+    after: "How to save:0"
+    params:
+      <<: *hubspot
+      url: https://api.hubapi.com/crm/v3/objects/contacts
+      jsonBody: "={{ JSON.stringify({ properties: { email: $('Build input').first().json.lead.email, firstname: $('Build input').first().json.lead.firstName, lastname: $('Build input').first().json.lead.lastName, company: $('Build input').first().json.lead.company, country: $('Build input').first().json.lead.country, message: $('Build input').first().json.lead.message, ...($json.ownerId ? { hubspot_owner_id: $json.ownerId } : {}) }, associations: $json.companyId ? [{ to: { id: $json.companyId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 279 }] }] : [] }) }}"
+  - name: Update contact owner
+    type: httpRequest
+    after: "How to save:1"
+    note: Other fields are left as they are
+    params:
+      <<: *hubspot
+      method: PATCH
+      url: "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $json.contactId }}"
+      jsonBody: "={{ JSON.stringify({ properties: { hubspot_owner_id: $json.ownerId } }) }}"
+  - name: Contact saved
+    type: code
+    after: [Create contact, Update contact owner, "How to save:2"]
+    code: |
+      const r = $('Choose the rep').first().json;
+      return [{ json: { contactId: r.contactId ?? $input.first().json.id } }];
+  - {name: "Has a rep?", type: if, when: "$('Choose the rep').first().json.workerId !== null"}
+
+  - name: Log assignment
+    section: 4. Hand to the rep
+    type: googleSheets
+    after: "Has a rep?:true"
+    note: First, so the next lead sees it
+    params: &row
+      operation: append
+      documentId: *sheet
+      sheetName: *log
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", outcome: assigned, email: "={{ $('Build input').first().json.lead.email }}", contactId: "={{ $('Contact saved').first().json.contactId }}", ownerId: "={{ $('Choose the rep').first().json.workerId }}", dueAt: "={{ $('Choose the rep').first().json.dueAt }}", reason: "={{ $('Choose the rep').first().json.reason }}"}, schema: []}
+  - name: Create task
+    type: httpRequest
+    params:
+      <<: *hubspot
+      url: https://api.hubapi.com/crm/v3/objects/tasks
+      jsonBody: "={{ JSON.stringify({ properties: { hs_timestamp: $('Choose the rep').first().json.dueAt, hs_task_subject: $('Choose the rep').first().json.taskSubject, hs_task_body: $('Build input').first().json.lead.message, hs_task_priority: $('Choose the rep').first().json.priority, hs_task_status: 'NOT_STARTED', hubspot_owner_id: $('Choose the rep').first().json.workerId }, associations: [{ to: { id: $('Contact saved').first().json.contactId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 204 }] }] }) }}"
+  - name: Tell the rep
+    type: slack
+    params: &lead {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.leadsChannel }}"}, text: "={{ $('Choose the rep').first().json.message }}"}
+
+  - name: Wait until due
+    section: 5. Check that it happened
+    type: wait
+    params: {resume: specificTime, dateTime: "={{ $('Choose the rep').first().json.dueAt }}"}
+  - name: Read task
+    type: httpRequest
+    params: {<<: *hubspotGet, url: "=https://api.hubapi.com/crm/v3/objects/tasks/{{ $('Create task').first().json.id }}?properties=hs_task_status"}
+  - {name: "Task done?", type: switch, route: "$json.properties.hs_task_status === 'COMPLETED' ? 0 : $('Choose the rep').first().json.backupId ? 1 : 2", outputs: 3, labels: [done, backup free, nobody free]}
+  - name: Ask manager to move it
+    type: slack
+    after: "Task done?:1"
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managerChannel }}"}
+      message: "={{ $('Choose the rep').first().json.lateMessage }}\n\nMove it to {{ $('Choose the rep').first().json.backupName }}?"
+      approvalOptions: {values: {approvalType: double, approveLabel: Move it, disapproveLabel: Leave it}}
+  - name: Tell manager nobody is free
+    type: slack
+    after: "Task done?:2"
+    params: &manager {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.managerChannel }}"}, text: "={{ $('Choose the rep').first().json.lateMessage }}\n\nNo other rep is free. Please decide."}
+  - {name: "Move it?", type: if, after: Ask manager to move it, when: "$json.data?.approved === true"}
+  - name: Log left in place
+    type: googleSheets
+    after: "Move it?:false"
+    params:
+      <<: *row
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", outcome: left, email: "={{ $('Build input').first().json.lead.email }}", contactId: "={{ $('Contact saved').first().json.contactId }}", ownerId: "={{ $('Choose the rep').first().json.workerId }}", reason: Overdue but the manager left it}, schema: []}
+  - name: Move task
+    section: 6. Move the lead
+    type: httpRequest
+    after: "Move it?:true"
+    params:
+      <<: *hubspot
+      method: PATCH
+      url: "=https://api.hubapi.com/crm/v3/objects/tasks/{{ $('Create task').first().json.id }}"
+      jsonBody: "={{ JSON.stringify({ properties: { hubspot_owner_id: $('Choose the rep').first().json.backupId } }) }}"
+  - name: Tell the backup
+    type: slack
+    params: {<<: *lead, text: "={{ $('Choose the rep').first().json.backupMessage }}"}
+  - name: Log move
+    type: googleSheets
+    params:
+      <<: *row
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", outcome: moved, email: "={{ $('Build input').first().json.lead.email }}", contactId: "={{ $('Contact saved').first().json.contactId }}", ownerId: "={{ $('Choose the rep').first().json.backupId }}", reason: First contact was overdue}, schema: []}
+  - {name: "New lead?", type: if, when: "!$('Choose the rep').first().json.keepOwner", note: Account owners keep their accounts}
+  - name: Move contact
+    type: httpRequest
+    after: "New lead?:true"
+    params:
+      <<: *hubspot
+      method: PATCH
+      url: "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $('Contact saved').first().json.contactId }}"
+      jsonBody: "={{ JSON.stringify({ properties: { hubspot_owner_id: $('Choose the rep').first().json.backupId } }) }}"
+
+  - name: Alert manager
+    section: 7. No rep, or the same person again
+    type: slack
+    after: "Has a rep?:false"
+    params: {<<: *manager, text: "={{ $('Choose the rep').first().json.message }}"}
+  - name: Log without rep
+    type: googleSheets
+    params:
+      <<: *row
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", outcome: no rep, email: "={{ $('Build input').first().json.lead.email }}", contactId: "={{ $('Contact saved').first().json.contactId }}", reason: "={{ $('Choose the rep').first().json.reason }}"}, schema: []}
+  - name: Add note to contact
+    type: httpRequest
+    after: "Route:1"
+    params:
+      <<: *hubspot
+      url: https://api.hubapi.com/crm/v3/objects/notes
+      jsonBody: "={{ JSON.stringify({ properties: { hs_timestamp: $('Build input').first().json.now, hs_note_body: 'Wrote again through the website form: ' + ($('Build input').first().json.lead.message || 'no message'), hubspot_owner_id: $json.workerId }, associations: [{ to: { id: $json.contactId }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 202 }] }] }) }}"
+  - name: Tell the same rep
+    type: slack
+    params: *lead
+  - name: Log repeat
+    type: googleSheets
+    params:
+      <<: *row
+      columns: {mappingMode: defineBelow, value: {loggedAt: "={{ $('Build input').first().json.now }}", outcome: repeat, email: "={{ $('Build input').first().json.lead.email }}", contactId: "={{ $('Choose the rep').first().json.contactId }}", ownerId: "={{ $('Choose the rep').first().json.workerId }}", reason: "={{ $('Choose the rep').first().json.reason }}"}, schema: []}

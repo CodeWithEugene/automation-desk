@@ -1,0 +1,1616 @@
+{
+  "name": "M-PESA paybill payments matched to invoices",
+  "nodes": [
+    {
+      "id": "729a25e9-1b1a-57cb-b43b-a6d8fefb01ee",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## M-PESA paybill payments matched to invoices\nChecks each paybill payment against M-PESA's own transaction list, matches it to open QuickBooks invoices even when the account number is mistyped, books the sure ones and asks an accountant about the rest.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Create the table: CREATE TABLE mpesa_payments (trans_id text PRIMARY KEY, amount numeric NOT NULL, reference text, payer text, paid_at text NOT NULL, received_at timestamptz NOT NULL, status text NOT NULL, note text, qbo_id text).\n2. In the Daraja portal, go live with C2B and Pull Transactions. Register the webhook address as ConfirmationURL. Register the paybill once for pulling.\n3. Safaricom refuses addresses that contain words such as mpesa, safaricom or query. The path here avoids them.\n4. Connect the Daraja consumer key and secret as Basic Auth, and QuickBooks Online as OAuth2 with the accounting scope.\n5. Put the paybill, the QuickBooks company address, the ID of your M-PESA bank account and the Slack channel in Settings. In Python and Rust, MATCH_RULES holds the rules as JSON.\n6. Print \"Account number: your invoice number\" on every invoice. It is the cheapest improvement you can make.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 599
+      }
+    },
+    {
+      "id": "6151d9db-7367-5058-88cd-bda88e9e9441",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Receive and store",
+        "width": 1660,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "9eaf2ee3-ce9b-5d37-94a7-ff39344b0798",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Verify with M-PESA",
+        "width": 1180,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "e300635e-1422-5e07-bfda-5f7403e19026",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2930,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Read the ledger",
+        "width": 700,
+        "height": 690,
+        "color": 4
+      }
+    },
+    {
+      "id": "cecb575a-b5d5-5c39-a513-8d8b6375d063",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3710,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide",
+        "width": 460,
+        "height": 890,
+        "color": 5
+      }
+    },
+    {
+      "id": "6fd177c0-cd95-5eae-a987-87e23552c4a4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4250,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Ask about doubtful payments",
+        "width": 1180,
+        "height": 490,
+        "color": 6
+      }
+    },
+    {
+      "id": "954d5945-66b0-5dd3-933c-221dbdcb5dd2",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5510,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Book and confirm",
+        "width": 1180,
+        "height": 290,
+        "color": 7
+      }
+    },
+    {
+      "id": "1e6eb9dc-ef4f-5851-a256-1a113c24b97d",
+      "name": "Section 7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        6770,
+        -100
+      ],
+      "parameters": {
+        "content": "## 7. Exceptions",
+        "width": 220,
+        "height": 490,
+        "color": 2
+      }
+    },
+    {
+      "id": "3afa6c80-a7e3-5cc5-877b-155c27a57f1f",
+      "name": "Payment confirmation",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "c2b/confirmation",
+        "responseMode": "responseNode"
+      },
+      "webhookId": "91b73034-0f59-5134-bcb0-51a4687c8eea",
+      "notes": "Registered as the ConfirmationURL of the paybill",
+      "notesInFlow": true
+    },
+    {
+      "id": "e2812b14-1fb5-58c4-a97c-df72e9ea6787",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"shortCode\": \"600638\",\n  \"qboUrl\": \"https://quickbooks.api.intuit.com/v3/company/YOUR_COMPANY_ID\",\n  \"slackChannel\": \"#receivables\",\n  \"rules\": {\n    \"currency\": \"KES\",\n    \"unverifiedAfterMinutes\": 120,\n    \"pageSize\": 100,\n    \"depositAccountId\": \"35\"\n  }\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f9544107-0b8e-586a-bbe4-7d258c695791",
+      "name": "Check the call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = $('Payment confirmation').first().json.body ?? {};\nconst text = (v) => String(v ?? '').trim();\nconst valid = /^[A-Z0-9]{10}$/.test(text(b.TransID)) && Number(b.TransAmount) > 0 && /^\\d{14}$/.test(text(b.TransTime)) && text(b.BusinessShortCode) === $('Settings').first().json.shortCode;\nreturn [{ json: { valid, trans_id: text(b.TransID), amount: Number(b.TransAmount), reference: text(b.BillRefNumber), payer: [b.FirstName, b.MiddleName, b.LastName].map(text).filter(Boolean).join(' '), paid_at: text(b.TransTime) } }];"
+      },
+      "notes": "Anyone can call this address, so the shape is checked first",
+      "notesInFlow": true
+    },
+    {
+      "id": "da0e2106-96d5-57b8-8eb8-11968fff32cd",
+      "name": "Well formed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "074793bb-4657-551a-8571-47d5985df2d0",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f14fd5de-192a-568b-9f1b-a020544ce86e",
+      "name": "Refuse the call",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ResultCode\": 1, \"ResultDesc\": \"Rejected\"}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "962dde63-3779-5a44-a5d8-368e8e8594b1",
+      "name": "Store payment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status) VALUES ($1, $2::numeric, $3, $4, $5, now(), 'new') ON CONFLICT (trans_id) DO NOTHING RETURNING trans_id",
+        "options": {
+          "queryReplacement": "={{ [$json.trans_id, $json.amount, $json.reference, $json.payer, $json.paid_at] }}"
+        }
+      },
+      "alwaysOutputData": true,
+      "notes": "Returns nothing when the receipt is already known",
+      "notesInFlow": true
+    },
+    {
+      "id": "d4dfd916-4a6e-5b15-9b95-8685c2c9a395",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ResultCode\": 0, \"ResultDesc\": \"Success\"}",
+        "options": {}
+      },
+      "notes": "Only after storing. Without this answer Safaricom sends it again",
+      "notesInFlow": true
+    },
+    {
+      "id": "0f9e01c4-1abd-5a05-a74e-ff6d4b6c21d8",
+      "name": "First time seen?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "76cf6bb6-dd67-5637-b6e7-457a9a1a9b86",
+              "leftValue": "={{ Boolean($('Store payment').first().json.trans_id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f59f9375-8f00-5ab3-bccb-16720901a336",
+      "name": "Give M-PESA a minute",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 60,
+        "unit": "seconds"
+      },
+      "webhookId": "d3a75498-613f-52bd-b498-fddb17b33305"
+    },
+    {
+      "id": "09144053-88e5-5de9-863b-d7fc1c95bfcc",
+      "name": "Load recent payments",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT trans_id, amount::float8 AS amount, reference, payer, paid_at, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS received_at, status FROM mpesa_payments WHERE received_at > now() - interval '47 hours' ORDER BY paid_at"
+      }
+    },
+    {
+      "id": "fda0bc81-02c7-5bfa-bf92-ba03a939259f",
+      "name": "Plan the pull",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst rows = $input.all().map((i) => i.json);\nconst current = $('Check the call').first().json.trans_id;\n// M-PESA times are Nairobi time without an offset. Treating them as UTC on both sides keeps the arithmetic right.\nconst ms = (t) => Date.UTC(t.slice(0, 4), t.slice(4, 6) - 1, t.slice(6, 8), t.slice(8, 10), t.slice(10, 12), t.slice(12, 14));\nconst show = (n) => new Date(n).toISOString().slice(0, 19).replace('T', ' ');\nconst nairobi = Date.parse(now) + 3 * 3600000;\nconst floor = nairobi - 47 * 3600000;\nconst earlier = rows.filter((r) => r.trans_id !== current).map((r) => ms(r.paid_at));\nconst open = rows.filter((r) => r.status === 'new').map((r) => ms(r.paid_at));\nconst start = earlier.length ? Math.max(floor, Math.min(Math.max(...earlier), ...open) - 600000) : floor;\nreturn [{ json: { now, start: show(start), end: show(nairobi), since: show(nairobi - 7 * 86400000).slice(0, 10) } }];"
+      },
+      "notes": "Reaches back to the last known payment, so nothing in between is missed",
+      "notesInFlow": true
+    },
+    {
+      "id": "254f5623-58f8-55b3-a308-a0774ad9c565",
+      "name": "Get M-PESA token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.safaricom.co.ke/oauth/v1/generate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "grant_type",
+              "value": "client_credentials"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "3e9680d5-7447-5ea5-9241-de8f22cdeb4d",
+      "name": "Pull transactions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.safaricom.co.ke/pulltransactions/v1/query",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.access_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ShortCode: $('Settings').first().json.shortCode, StartDate: $('Plan the pull').first().json.start, EndDate: $('Plan the pull').first().json.end, OffSetValue: '0' }) }}"
+      },
+      "notes": "M-PESA's own list. Only payments on it are booked",
+      "notesInFlow": true
+    },
+    {
+      "id": "e4f0cf76-bcff-52df-991e-18cb0f4c8f72",
+      "name": "Read open invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.qboUrl }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "select * from Invoice where Balance > '0' maxresults 1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "a16a31ea-24ef-5b9e-ba56-ab9df2357ace",
+      "name": "Read customers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.qboUrl }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "select * from Customer where Active = true maxresults 1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Phone numbers link a payer to a customer",
+      "notesInFlow": true
+    },
+    {
+      "id": "c8b5bbb8-fe13-5adb-8846-d6d5a740ec4d",
+      "name": "Read booked payments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.qboUrl }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=select * from Payment where TxnDate >= '{{ $json.since }}' maxresults 1000"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Catches receipts that a clerk entered by hand",
+      "notesInFlow": true
+    },
+    {
+      "id": "0c2bee22-a43d-566e-8769-bf45701573e1",
+      "name": "Wait for all sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        3240,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "c59cf5aa-fa70-517b-9afc-1c4fa889330e",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Plan the pull').first().json;\nconst rows = $('Load recent payments').all().map((i) => i.json);\nconst list = (name, entity) => {\n  const data = $(name).first().json.QueryResponse[entity] ?? [];\n  if (data.length >= 1000) throw new Error(`${name} returned 1000 records or more. Narrow the query before trusting a match`);\n  return data;\n};\nconst reply = $('Pull transactions').first().json;\nconst page = Array.isArray(reply.Response) ? reply.Response.flat() : []; // the list is nested twice, and is text when empty\nconst phone = (p) => p?.FreeFormNumber;\nreturn [{ json: {\n  now: plan.now, settings: $('Settings').first().json.rules,\n  payments: rows.filter((r) => r.status === 'new').map((r) => ({ transId: r.trans_id, amount: r.amount, reference: r.reference, payer: r.payer, paidAt: r.paid_at, receivedAt: r.received_at })),\n  known: rows.map((r) => r.trans_id),\n  pulled: page.map((t) => ({ transId: t.transactionId, amount: Number(t.amount), reference: String(t.billreference ?? '').trim(), phone: String(t.msisdn ?? ''), payer: t.sender ?? '', paidAt: t.trxDate.replace(/[^0-9]/g, '').slice(0, 14) })),\n  invoices: list('Read open invoices', 'Invoice').map((i) => ({ id: i.Id, number: i.DocNumber ?? '', customerId: i.CustomerRef.value, customerName: i.CustomerRef.name ?? '', balance: i.Balance, dueDate: i.DueDate ?? '', email: i.BillEmail?.Address ?? '' })),\n  customers: list('Read customers', 'Customer').map((c) => ({ id: c.Id, name: c.DisplayName, phones: [c.PrimaryPhone, c.Mobile, c.AlternatePhone].map(phone).filter(Boolean), email: c.PrimaryEmailAddr?.Address ?? '' })),\n  booked: list('Read booked payments', 'Payment').map((p) => p.PaymentRefNum).filter(Boolean),\n} }];"
+      }
+    },
+    {
+      "id": "8982cea1-674a-5627-8867-308bba76337b",
+      "name": "Match payments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3780,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d = 2) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst plain = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');\n// Last run of digits without leading zeros: \"INV-2026-01042\" and \"inv 1042\" both give \"1042\".\nconst serial = (s) => (s.match(/\\d+/g)?.at(-1) ?? '').replace(/^0+/, '');\nconst phoneKey = (s) => { const d = s.replace(/[^0-9]/g, ''); return d.length >= 9 && !s.includes('*') ? d.slice(-9) : ''; };\n\n// One wrong, missing, extra or swapped digit.\nfunction oneSlip(a, b) {\n  if (a.length === b.length) {\n    const off = [...a].map((_, i) => i).filter((i) => a[i] !== b[i]);\n    return off.length === 1 || (off.length === 2 && off[1] === off[0] + 1 && a[off[0]] === b[off[1]] && a[off[1]] === b[off[0]]);\n  }\n  const [long, short] = a.length > b.length ? [a, b] : [b, a];\n  return long.length === short.length + 1 && [...long].some((_, i) => long.slice(0, i) + long.slice(i + 1) === short);\n}\n\n// Decides which invoices a payment belongs to. `sure` may be booked at once; anything else needs a person.\nfunction identify(p, invoices, customers) {\n  const open = invoices.filter((i) => i.balance > 0);\n  const byPhone = (key) => { const hit = key ? customers.filter((c) => c.phones.map(phoneKey).includes(key)) : []; return hit.length === 1 ? hit[0] : null; };\n  const [ref, digits, payer] = [plain(p.reference), serial(p.reference), byPhone(phoneKey(p.phone))];\n  const long = digits.length >= 3;\n\n  let hit = ref ? open.filter((i) => plain(i.number) === ref) : [];\n  if (hit.length !== 1 && long) hit = open.filter((i) => serial(i.number) === digits);\n  if (hit.length === 1) return { sure: true, list: hit, why: `The account number is invoice ${hit[0].number}` };\n\n  const near = long ? open.filter((i) => oneSlip(serial(i.number), digits)) : [];\n  const [amountFits, phoneFits] = [(i) => i.balance === p.amount, (i) => payer !== null && i.customerId === payer.id];\n  const both = near.filter((i) => amountFits(i) && phoneFits(i));\n  if (both.length === 1) return { sure: true, list: both, why: `The account number is one digit off invoice ${both[0].number}, and phone and amount agree` };\n  const either = near.filter((i) => amountFits(i) || phoneFits(i));\n  if (either.length === 1) return { sure: false, list: either, why: `The account number is one digit off invoice ${either[0].number}, and only the ${amountFits(either[0]) ? 'amount' : 'phone'} agrees` };\n\n  const customer = byPhone(phoneKey(p.reference)) ?? payer;\n  if (customer) {\n    const mine = open.filter((i) => i.customerId === customer.id).sort((a, b) => (a.dueDate + a.number < b.dueDate + b.number ? -1 : 1));\n    const same = mine.filter(amountFits);\n    const phone = `The phone belongs to ${customer.name}`;\n    if (same.length === 1) return { sure: true, list: same, customer, why: `${phone} and the amount is exactly invoice ${same[0].number}` };\n    if (mine.length > 1 && round(mine.reduce((s, i) => s + i.balance, 0)) === p.amount) return { sure: true, list: mine, customer, why: `${phone} and the amount clears all ${mine.length} open invoices` };\n    if (mine.length) return { sure: false, list: mine, customer, why: `${phone}, but no invoice number or exact amount fits. Oldest invoice first` };\n    return { sure: false, list: [], customer, why: `${phone}, who has no open invoice. Keep it as credit` };\n  }\n  const same = open.filter(amountFits);\n  return same.length === 1 ? { sure: false, list: same, why: `Only the amount fits, invoice ${same[0].number} of ${same[0].customerName}` } : null;\n}\n\nmodule.exports = function run({ now, settings: s, payments, known, pulled, invoices, customers, booked }) {\n  const ledger = invoices.map((i) => ({ ...i })); // balances fall as payments are applied\n  const listed = (id) => pulled.find((x) => x.transId === id);\n  const queue = [\n    ...payments.map((p) => ({ ...p, phone: listed(p.transId)?.phone ?? '', payer: p.payer || listed(p.transId)?.payer || '' })),\n    ...pulled.filter((x) => !known.includes(x.transId)).map((x) => ({ ...x, receivedAt: now, recovered: true })),\n  ].sort((a, b) => (a.paidAt + a.transId < b.paidAt + b.transId ? -1 : 1));\n\n  const decisions = queue.map((p) => {\n    const money = `${s.currency} ${p.amount}`;\n    const from = `${p.transId}: ${money} from ${p.payer || 'unknown payer'}, account \"${p.reference}\"`;\n    const make = (outcome, why, more = {}) => ({\n      transId: p.transId, outcome, recovered: Boolean(p.recovered), why, lines: [], credit: 0, email: '', receipt: '', payment: null, text: `${from}. ${why}.`,\n      row: { trans_id: p.transId, amount: p.amount, reference: p.reference, payer: p.payer, paid_at: p.paidAt, status: { apply: 'settled', suggest: 'asked' }[outcome] ?? outcome, note: why, qbo_id: '' }, ...more,\n    });\n    const real = listed(p.transId);\n    if (!real) {\n      const minutes = Math.floor((Date.parse(now) - Date.parse(p.receivedAt)) / 60000);\n      return minutes >= s.unverifiedAfterMinutes ? make('suspect', `M-PESA does not list it after ${minutes} minutes. Do not release goods against it`) : make('pending', 'M-PESA does not list it yet');\n    }\n    if (real.amount !== p.amount) return make('mismatch', `M-PESA lists ${s.currency} ${real.amount} for this receipt. Nothing was booked`);\n    if (booked.includes(p.transId)) return make('booked', 'It is already in QuickBooks');\n    const found = identify(p, ledger, customers);\n    if (!found) return make('suspense', 'No open invoice or customer fits');\n\n    let left = p.amount;\n    const lines = [];\n    for (const inv of found.list) {\n      if (left <= 0) break;\n      const amount = Math.min(inv.balance, left);\n      inv.balance = round(inv.balance - amount);\n      left = round(left - amount);\n      lines.push({ invoiceId: inv.id, number: inv.number, amount, stillDue: inv.balance });\n    }\n    const customerId = found.customer?.id ?? found.list[0].customerId;\n    const customer = customers.find((c) => c.id === customerId);\n    const name = customer?.name ?? found.list[0].customerName;\n    const date = `${p.paidAt.slice(0, 4)}-${p.paidAt.slice(4, 6)}-${p.paidAt.slice(6, 8)}`;\n    const plan = [...lines.map((l) => `${l.amount} to invoice ${l.number}`), ...(left > 0 ? [`${left} as credit`] : [])].join(', ');\n    return make(found.sure ? 'apply' : 'suggest', found.why, {\n      lines, credit: left, email: found.list[0]?.email || customer?.email || '',\n      receipt: [`We received ${money} by M-PESA on ${date}, receipt ${p.transId}.`, ...lines.map((l) => `Invoice ${l.number}: ${l.amount} applied, ${l.stillDue} still due.`), ...(left > 0 ? [`${left} is kept as credit on your account.`] : [])].join('\\n'),\n      payment: {\n        TotalAmt: p.amount, TxnDate: date, PaymentRefNum: p.transId, PrivateNote: `M-PESA, account \"${p.reference}\". ${found.why}.`, CustomerRef: { value: customerId }, DepositToAccountRef: { value: s.depositAccountId },\n        Line: lines.map((l) => ({ Amount: l.amount, LinkedTxn: [{ TxnId: l.invoiceId, TxnType: 'Invoice' }] })),\n      },\n      text: `${from}. ${found.why}. Plan for ${name}: ${plan}.`,\n    });\n  });\n\n  const pick = (...outcomes) => decisions.filter((d) => outcomes.includes(d.outcome));\n  const [post, suggest, close] = [pick('apply'), pick('suggest'), pick('booked', 'suspense', 'suspect', 'mismatch')];\n  const alerts = [\n    ...pick('suspense', 'suspect', 'mismatch').map((d) => d.text),\n    ...post.filter((d) => d.credit > 0).map((d) => `${d.transId}: ${s.currency} ${d.credit} more than was owed is kept as credit.`),\n    ...(pulled.length >= s.pageSize ? [`M-PESA returned ${pulled.length} payments, a full page. Check the M-PESA portal for any that are missing here.`] : []),\n  ];\n  return {\n    decisions, post, suggest, close, waiting: pick('pending').length,\n    approvalText: suggest.length ? [`${suggest.length} M-PESA payment(s) need a decision. Book them as planned?`, ...suggest.map((d) => `- ${d.text}`)].join('\\n') : '',\n    alertText: alerts.length ? ['M-PESA payments that need attention:', ...alerts.map((a) => `- ${a}`)].join('\\n') : '',\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "942d4294-8dbc-50b0-9670-a995951f6adf",
+      "name": "Any sure matches?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4020,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "75313c49-ebed-5e87-b289-9cc1f6f51a43",
+              "leftValue": "={{ $json.post.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0dacf328-48aa-5f86-af44-04ced968bafc",
+      "name": "Any suggestions?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4020,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "79e56f4b-c491-5748-9fa6-736266588e69",
+              "leftValue": "={{ $json.suggest.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1a8517e8-e6ec-53f1-959c-cc80d255b968",
+      "name": "Any to close?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4020,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ffe801b4-b51c-500f-a50c-498e0f6e3f48",
+              "leftValue": "={{ $json.close.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "487cd0a6-930e-55d2-96c2-722d9e068f5c",
+      "name": "Any alerts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4020,
+        600
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c78c00fe-fb4c-5bdb-9e6d-2ccf403b6bf7",
+              "leftValue": "={{ $json.alertText !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "84083e36-9d77-5380-b9ec-55c36c968ef2",
+      "name": "Mark as asked",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.suggest.map((d) => d.row))] }}"
+        }
+      },
+      "notes": "The next callback must not ask about them again",
+      "notesInFlow": true
+    },
+    {
+      "id": "30a7a314-9909-52e6-a820-bdac9855045f",
+      "name": "Reduce to one message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { text: $('Match payments').first().json.approvalText } }];"
+      }
+    },
+    {
+      "id": "345caaed-5b90-5003-b3e8-0c2cce8c846a",
+      "name": "Ask accountant",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "message": "={{ $json.text }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 24,
+              "resumeUnit": "hours"
+            }
+          }
+        }
+      },
+      "notes": "No answer in a day counts as no",
+      "notesInFlow": true
+    },
+    {
+      "id": "852dd653-f689-5369-88a9-cef17263b146",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "95b64edc-4bb3-50d3-8128-a712f3247ba9",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1356dbce-5fc9-528e-be07-b46b297588cd",
+      "name": "Park the money",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Match payments').first().json.suggest.map((d) => ({ ...d.row, status: 'suspense' })))] }}"
+        }
+      }
+    },
+    {
+      "id": "c53f4a26-4d4b-554f-91d0-4b7985829f34",
+      "name": "Confirm parking",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=Not booked. Book these by hand once the payer is known: {{ $('Match payments').first().json.suggest.map((d) => d.transId).join(', ') }}"
+      }
+    },
+    {
+      "id": "b2a9e28c-1e7f-513f-b392-6b7712cedcfd",
+      "name": "Payments to book",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5580,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $('Match payments').first().json;\nconst approved = $input.first().json.data?.approved === true;\nreturn (approved ? r.suggest : r.post).map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "6aae906f-5774-5f7b-a810-b82016f46658",
+      "name": "Book payment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.qboUrl }}/payment?requestid={{ $json.transId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payment) }}"
+      },
+      "notes": "The receipt number is the request ID, so a repeat returns the first result",
+      "notesInFlow": true
+    },
+    {
+      "id": "35dd8a7d-decb-54e5-a9dd-da4160da3ddb",
+      "name": "Save booking",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify([{ ...$('Payments to book').item.json.row, status: 'settled', qbo_id: $json.Payment.Id }])] }}"
+        }
+      }
+    },
+    {
+      "id": "c35a918f-6cdf-5b8f-8da2-027c7be69757",
+      "name": "Customer has email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d80c16a0-1b18-5469-a203-28d0cea59863",
+              "leftValue": "={{ $('Payments to book').item.json.email !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2d5a552d-6d66-54cd-a58b-60899c63be36",
+      "name": "Email receipt",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Payments to book').item.json.email }}",
+        "subject": "=Payment received, {{ $('Payments to book').item.json.transId }}",
+        "emailType": "text",
+        "message": "={{ $('Payments to book').item.json.receipt }}"
+      }
+    },
+    {
+      "id": "d7b036c3-424d-509b-b4bb-d1fffb66269e",
+      "name": "Save closed payments",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6840,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.close.map((d) => d.row))] }}"
+        }
+      },
+      "notes": "Suspense, suspect, wrong amount, or booked by hand",
+      "notesInFlow": true
+    },
+    {
+      "id": "c3ea2e37-e1b2-599a-bbac-86cd584e85ad",
+      "name": "Alert receivables",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6840,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.slackChannel }}"
+        },
+        "text": "=:warning: {{ $json.alertText }}"
+      }
+    }
+  ],
+  "connections": {
+    "Payment confirmation": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check the call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the call": {
+      "main": [
+        [
+          {
+            "node": "Well formed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Well formed?": {
+      "main": [
+        [
+          {
+            "node": "Store payment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refuse the call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store payment": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "First time seen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First time seen?": {
+      "main": [
+        [
+          {
+            "node": "Give M-PESA a minute",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Give M-PESA a minute": {
+      "main": [
+        [
+          {
+            "node": "Load recent payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load recent payments": {
+      "main": [
+        [
+          {
+            "node": "Plan the pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan the pull": {
+      "main": [
+        [
+          {
+            "node": "Get M-PESA token",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read open invoices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read customers",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read booked payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get M-PESA token": {
+      "main": [
+        [
+          {
+            "node": "Pull transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull transactions": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read open invoices": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read customers": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Read booked payments": {
+      "main": [
+        [
+          {
+            "node": "Wait for all sources",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for all sources": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Match payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match payments": {
+      "main": [
+        [
+          {
+            "node": "Any sure matches?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any suggestions?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any to close?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any alerts?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any suggestions?": {
+      "main": [
+        [
+          {
+            "node": "Mark as asked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as asked": {
+      "main": [
+        [
+          {
+            "node": "Reduce to one message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reduce to one message": {
+      "main": [
+        [
+          {
+            "node": "Ask accountant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask accountant": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Payments to book",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Park the money",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Confirm parking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any sure matches?": {
+      "main": [
+        [
+          {
+            "node": "Payments to book",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payments to book": {
+      "main": [
+        [
+          {
+            "node": "Book payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Book payment": {
+      "main": [
+        [
+          {
+            "node": "Save booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save booking": {
+      "main": [
+        [
+          {
+            "node": "Customer has email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Customer has email?": {
+      "main": [
+        [
+          {
+            "node": "Email receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any to close?": {
+      "main": [
+        [
+          {
+            "node": "Save closed payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any alerts?": {
+      "main": [
+        [
+          {
+            "node": "Alert receivables",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Payment confirmation": [
+      {
+        "json": {
+          "headers": {},
+          "params": {},
+          "query": {},
+          "body": {
+            "TransactionType": "Pay Bill",
+            "TransID": "SCC7QX41BM",
+            "TransTime": "20260312101955",
+            "TransAmount": "15000",
+            "BusinessShortCode": "600638",
+            "BillRefNumber": "inv 1024",
+            "InvoiceNumber": "",
+            "OrgAccountBalance": "49197.00",
+            "ThirdPartyTransID": "",
+            "MSISDN": "25472****001",
+            "FirstName": "JUMA",
+            "MiddleName": "",
+            "LastName": "OTIENO"
+          }
+        }
+      }
+    ],
+    "Store payment": [
+      {
+        "json": {
+          "trans_id": "SCC7QX41BM"
+        }
+      }
+    ],
+    "Give M-PESA a minute": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Load recent payments": [
+      {
+        "json": {
+          "trans_id": "SCC1ZZ90QP",
+          "amount": 50000,
+          "reference": "1042",
+          "payer": "A B",
+          "paid_at": "20260312080000",
+          "received_at": "2026-03-12T05:00:00Z",
+          "status": "new"
+        }
+      },
+      {
+        "json": {
+          "trans_id": "SCC2AA11BB",
+          "amount": 3000,
+          "reference": "1031",
+          "payer": "MERCY N",
+          "paid_at": "20260312085500",
+          "received_at": "2026-03-12T05:55:04Z",
+          "status": "settled"
+        }
+      },
+      {
+        "json": {
+          "trans_id": "SCC7QX41BM",
+          "amount": 15000,
+          "reference": "inv 1024",
+          "payer": "JUMA OTIENO",
+          "paid_at": "20260312101955",
+          "received_at": "2026-03-12T07:20:00Z",
+          "status": "new"
+        }
+      }
+    ],
+    "Get M-PESA token": [
+      {
+        "json": {
+          "access_token": "EXAMPLE_TOKEN",
+          "expires_in": "3599"
+        }
+      }
+    ],
+    "Pull transactions": [
+      {
+        "json": {
+          "ResponseRefID": "26178-42530161-2",
+          "ResponseCode": "1000",
+          "ResponseMessage": "Success",
+          "Response": [
+            [
+              {
+                "transactionId": "SCC2AA11BB",
+                "trxDate": "2026-03-12T08:55:00Z",
+                "msisdn": 711000009,
+                "sender": "MERCY N",
+                "transactiontype": "c2b-pay-bill-debit",
+                "billreference": "1031",
+                "amount": "3000.00",
+                "organizationname": "Example Supplies"
+              },
+              {
+                "transactionId": "SCC6PW30AK",
+                "trxDate": "2026-03-12T09:40:12Z",
+                "msisdn": 733000002,
+                "sender": "",
+                "transactiontype": "c2b-pay-bill-debit",
+                "billreference": "MAMA OIL",
+                "amount": "8000.00",
+                "organizationname": "Example Supplies"
+              },
+              {
+                "transactionId": "SCC6RT55LD",
+                "trxDate": "2026-03-12T09:52:30Z",
+                "msisdn": 744000003,
+                "sender": "PETER K",
+                "transactiontype": "c2b-pay-bill-debit",
+                "billreference": "school",
+                "amount": "1200.00",
+                "organizationname": "Example Supplies"
+              },
+              {
+                "transactionId": "SCC7QX41BM",
+                "trxDate": "2026-03-12T10:19:55Z",
+                "msisdn": 722000001,
+                "sender": "JUMA OTIENO",
+                "transactiontype": "c2b-pay-bill-debit",
+                "billreference": "inv 1024",
+                "amount": "15000.00",
+                "organizationname": "Example Supplies"
+              }
+            ]
+          ]
+        }
+      }
+    ],
+    "Read open invoices": [
+      {
+        "json": {
+          "QueryResponse": {
+            "Invoice": [
+              {
+                "Id": "201",
+                "DocNumber": "INV-1039",
+                "CustomerRef": {
+                  "value": "59",
+                  "name": "Wanjiku Stores"
+                },
+                "Balance": 6000,
+                "DueDate": "2026-02-20"
+              },
+              {
+                "Id": "204",
+                "DocNumber": "INV-1042",
+                "CustomerRef": {
+                  "value": "58",
+                  "name": "Baraka Hardware"
+                },
+                "Balance": 15000,
+                "DueDate": "2026-03-10",
+                "BillEmail": {
+                  "Address": "accounts@baraka.example.com"
+                }
+              },
+              {
+                "Id": "206",
+                "DocNumber": "INV-1044",
+                "CustomerRef": {
+                  "value": "59",
+                  "name": "Wanjiku Stores"
+                },
+                "Balance": 4500,
+                "DueDate": "2026-03-20"
+              }
+            ],
+            "startPosition": 1,
+            "maxResults": 3
+          }
+        }
+      }
+    ],
+    "Read customers": [
+      {
+        "json": {
+          "QueryResponse": {
+            "Customer": [
+              {
+                "Id": "58",
+                "DisplayName": "Baraka Hardware",
+                "PrimaryPhone": {
+                  "FreeFormNumber": "0722 000 001"
+                }
+              },
+              {
+                "Id": "59",
+                "DisplayName": "Wanjiku Stores",
+                "Mobile": {
+                  "FreeFormNumber": "+254 733 000 002"
+                },
+                "PrimaryEmailAddr": {
+                  "Address": "wanjiku@example.com"
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Read booked payments": [
+      {
+        "json": {
+          "QueryResponse": {
+            "Payment": [
+              {
+                "Id": "880",
+                "PaymentRefNum": "SCC2AA11BB",
+                "TotalAmt": 3000
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "Mark as asked": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask accountant": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Park the money": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Confirm parking": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Book payment": [
+      {
+        "json": {
+          "Payment": {
+            "Id": "901",
+            "SyncToken": "0"
+          }
+        }
+      }
+    ],
+    "Save booking": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Email receipt": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Save closed payments": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Alert receivables": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}

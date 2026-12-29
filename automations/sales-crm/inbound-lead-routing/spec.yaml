@@ -1,0 +1,78 @@
+title: Inbound lead routing with follow-up
+summary: Sends each website lead to the person who already owns the account or to the least loaded rep who is at work, sets a deadline in working hours, and asks a manager to move the lead when nobody has called.
+effort: M
+tags: [hubspot, lead-routing, round-robin, speed-to-lead, slack]
+problem: >
+  People who fill in a form expect a quick answer, but simple rotation gives the lead to somebody on holiday, to a second rep at an account
+  that a colleague already owns, or to two people when the visitor submits twice. HubSpot users have asked for availability-aware rotation
+  for years and many still edit the workflow by hand before each holiday. Once a lead is assigned, nothing checks that anyone made contact.
+who: [Sales operations, Sales managers, Founders who share leads among a few reps]
+bottlenecks:
+  - {before: Someone edits the rotation before every holiday, after: Reps on the shared away calendar are skipped or covered by a colleague}
+  - {before: A second rep contacts an account that has an owner, after: "The contact owner is checked first, then the owner of the company with the same email domain"}
+  - {before: Leads go out in turn even when one rep is swamped, after: "The lead goes to the rep with the fewest leads for their share, up to a limit"}
+  - {before: Nobody notices an untouched lead, after: The task is read when it falls due and a manager can move it to the next rep}
+trigger: {type: webhook, detail: "The website form posts each submission. The form gets its answer at once and the routing runs afterwards."}
+inputs:
+  - {name: lead, type: "{email, domain, freeMail, firstName, lastName, company, country, employees, interest, message}", source: Website form, required: true, notes: "country is a two-letter code. interest is for example demo, pricing or support"}
+  - {name: contact, type: "{id, ownerId, stage} or null", source: HubSpot, required: false, notes: Exact email match}
+  - {name: company, type: "{id, ownerId, employees, stage} or null", source: HubSpot, required: false, notes: "Same email domain. Ignored for free mail such as gmail.com"}
+  - {name: reps, type: "array of {ownerId, name, slackId, segment, countries, weight, maxLeads, active, away}", source: "Reps tab, HubSpot owners, Google Calendar", required: true}
+  - {name: activeOwnerIds, type: array, source: HubSpot owners, required: true, notes: Tells an owner who has left from one who is missing on the tab}
+  - {name: assignments, type: "array of {email, contactId, ownerId, assignedAt}", source: Assignments tab, required: true, notes: What earlier runs decided}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Response minutes, office hours, segment size, load window"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: route, type: "assign, manager or repeat", destination: Routing}
+  - {name: ownerId, type: text or null, destination: HubSpot contact, notes: Owner of the record}
+  - {name: workerId, type: text or null, destination: HubSpot task, notes: Who makes contact. Differs from the owner when a colleague covers}
+  - {name: backupId and backupName, type: text or null, destination: Manager question}
+  - {name: keepOwner, type: true or false, destination: Routing, notes: Account owners keep the contact when the task moves}
+  - {name: dueAt, type: ISO time, destination: HubSpot task and wait step}
+  - {name: reason, type: text, destination: Slack and Assignments tab}
+  - {name: "message, lateMessage and backupMessage", type: text, destination: Slack, notes: Form text is escaped}
+steps:
+  - {name: Form submitted, kind: trigger, detail: "Cleans the fields and rejects bots, broken addresses and your own staff.", make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Look everything up, kind: fetch, detail: "Reads the contact, the company with the same domain, active HubSpot owners, the rep list, recent assignments and the away calendar.", make: "HubSpot CRM, Google Sheets, Google Calendar", zapier: "HubSpot, Google Sheets, Google Calendar"}
+  - {name: Choose the rep, kind: logic, detail: "Same person again, existing owner, then the least loaded suitable rep. Works out a deadline in office hours.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Save the contact, kind: action, detail: Creates the contact or changes only its owner., make: HubSpot CRM, zapier: HubSpot}
+  - {name: Hand to the rep, kind: action, detail: "Logs the assignment, creates a task with the deadline and mentions the rep in Slack with the reason.", make: "HubSpot CRM, Slack", zapier: "HubSpot, Slack"}
+  - {name: Check that it happened, kind: decision, detail: Waits until the deadline and reads the task., make: Sleep and HubSpot CRM, zapier: Delay and HubSpot}
+  - {name: Ask the manager, kind: human, detail: "Offers to move an overdue lead to the next rep. The manager can leave it, and either answer is logged.", make: Slack, zapier: Slack}
+  - {name: Handle the rest, kind: action, detail: "Leads without a free rep go to the manager. A repeated submission becomes a note for the same rep.", make: "HubSpot CRM, Slack", zapier: "HubSpot, Slack"}
+  - {name: Keep the log, kind: store, detail: The Assignments tab is the memory for fair shares and repeats., make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "The same email within 24 hours goes to the same rep as a note, without a new task."
+  - "An existing contact owner wins, then the owner of the company with the same email domain. Free mail domains never match a company."
+  - "If that owner is away, a colleague does the task and the owner keeps the record. If the owner has left HubSpot, the lead goes to the pool."
+  - "An owner who is active in HubSpot but missing on the Reps tab is never replaced. A manager decides."
+  - "The pool is every rep who is active, not away, below maxLeads, and matches the segment and country. Enterprise starts at 200 employees. Unknown size counts as small business."
+  - "The lowest (leads in the last 14 days + 1) divided by weight gets the lead. On a tie, the rep whose last lead is oldest."
+  - "Demo and pricing requests are due in 15 working minutes, others in 60. Minutes count only from 08:00 to 17:00, Monday to Friday."
+  - When a lead that came from the pool is moved, the contact moves too. When it belongs to an account owner, only the task moves.
+failure_modes:
+  - {what: HubSpot search does not show a contact created seconds ago, handling: "The Assignments tab catches most repeats. If two submissions arrive at the same moment, HubSpot refuses the second contact with the same email and that run fails visibly"}
+  - {what: Two leads arrive at once, handling: "Both may see the same load and go to the same rep. The next lead evens it out. Limit the workflow to one execution at a time if this matters"}
+  - {what: A rep forgets to mark the calendar, handling: The task falls due and the manager is asked to move it}
+  - {what: The rep made contact but left the task open, handling: "The manager is asked and can leave it. Agree that finishing the task is the signal"}
+  - {what: HubSpot has more than 100 owners, handling: "The run stops with a clear error, because a missing owner would look like one who left"}
+  - {what: A lookup is down, handling: "n8n tries it three times, then the run fails before anything is written. Set an n8n error workflow so that the lead is not lost"}
+idempotency: "The assignment is logged before the task and the Slack message. A resubmitted form within 24 hours becomes a note, not a second assignment. If the run fails between the contact and the log, a retry updates the same contact."
+security: "The form address is public, so add rate limiting or a CAPTCHA on the website. Form text is escaped before it goes to Slack, so a visitor cannot mention the whole channel. The log holds email addresses: limit who can open the sheet and delete old rows. The HubSpot token needs contacts, companies and owners scopes only."
+limits: "Office hours use one fixed offset from UTC for the whole team, so change it when daylight saving starts, and public holidays are not known. A lead is matched to an account by email domain only. The Python and Rust versions wait in the running process and only tell the manager about an overdue lead. One-click moving works in n8n."
+metrics: [Minutes from form to finished task, Share of tasks finished before the deadline, Leads per rep compared with their weight, Leads without a free rep per week]
+setup:
+  - "Create a Google Sheet with three tabs. Reps: ownerId, name, slackId, segment, countries, weight, maxLeads. Assignments: loggedAt, outcome, email, contactId, ownerId, dueAt, reason. Rejected: loggedAt, email, reason."
+  - "On Reps, segment is enterprise, smb or all. countries is a list such as KE, UG or * for any. List everybody who owns accounts, and give weight 0 to those who take no new leads."
+  - "Create a shared Google calendar for absences. Each rep adds their own events with the address they use in HubSpot."
+  - "Set office hours, utcOffsetMinutes (180 is Nairobi), channels and domains in Settings."
+  - "Point the form at the webhook with the fields email, firstname, lastname, company, country, employees, interest, message, and a hidden field fax that people cannot see."
+  - "Connect HubSpot (private app token), Google Sheets, Google Calendar and Slack."
+sources:
+  - {title: "HubSpot community: lead routing based on user availability", url: "https://community.hubspot.com/t/lead-routing-based-on-user-availability/145514", note: "Teams describe editing workflows by hand before each absence"}
+  - {title: "RevenueHero: HubSpot round robin guide", url: "https://www.revenuehero.io/blog/hubspot-round-robin-assignment-guide", note: "A vendor's account of the usual setup and its gaps: absent reps, existing owners, no check after assignment"}
+  - {title: "HubSpot API: CRM search", url: "https://developers.hubspot.com/docs/api-reference/search/guide", note: "Filters, the limit of five searches a second, and the delay before new records appear"}
+  - {title: "HubSpot API: owners", url: "https://developers.hubspot.com/docs/guides/api/crm/owners", note: "Deactivated owners are archived and missing from the normal list"}
+  - {title: "HubSpot API: tasks", url: "https://developers.hubspot.com/docs/api-reference/crm-tasks-v3/guide", note: "Task fields and status values"}
+  - {title: "HubSpot API: associations", url: "https://developers.hubspot.com/docs/api-reference/crm-associations-v4/guide", note: "Type numbers 279, 204 and 202 that link contacts, tasks and notes"}
+  - {title: "Google Calendar API: list events", url: "https://developers.google.com/workspace/calendar/api/v3/reference/events/list", note: "timeMin and timeMax select events that overlap the current minute"}

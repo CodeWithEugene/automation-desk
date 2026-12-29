@@ -1,0 +1,244 @@
+nodes:
+  - name: Every 15 minutes
+    section: 1. Start
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: minutes, minutesInterval: 15}]}}
+    note: Most USGS gauges record every 15 minutes
+  - name: Settings
+    type: set
+    json: {sheetId: YOUR_SHEET_ID, slackChannel: "#flood-watch", deputyEmail: deputy@example.com, pagerDutyService: YOUR_SERVICE_ID, pagerDutyFrom: duty@example.com, jiraProjectId: "10000", jiraIssueTypeId: "10001", heartbeatUrl: "https://hc-ping.com/YOUR_CHECK_ID", defaultRiseLimit: 1, limits: {spikeFt: 2, staleMinutes: 120, rateWindowHours: 2, projectionHours: 3, lookaheadHours: 48, forecastFirmHours: 24, forecastMaxAgeHours: 30, hysteresisFt: 0.3, holdMinutes: 180, updateHours: 6, ackMinutes: 15, datumToleranceFt: 0.5}}
+  - name: Read gauge list
+    type: googleSheets
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Gauges}
+  - name: Plan requests
+    type: code
+    note: A gauge listed twice is used once
+    code: |
+      const now = new Date().toISOString();
+      const seen = new Set();
+      // A sheet may turn 03085152 into a number and lose the zero.
+      const gauges = $input.all().map((i) => ({ ...i.json, usgsId: String(i.json.usgsId).padStart(8, '0') })).filter((g) => g.nwsId && !seen.has(g.nwsId) && seen.add(g.nwsId));
+      if (!gauges.length) throw new Error('The Gauges tab has no rows with an nwsId');
+      return [{ json: { now, gauges, usgsIds: gauges.map((g) => `USGS-${g.usgsId}`).join(',') } }];
+
+  - name: Read gauge state
+    section: 2. Collect stages, forecasts and memory
+    type: postgres
+    always: true
+    note: What earlier runs saw and sent
+    params:
+      operation: executeQuery
+      query: >-
+        SELECT gauge_id, level, to_char(opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI"Z"') AS opened_at,
+        to_char(notified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI"Z"') AS notified_at, peak_ft::float8 AS peak_ft, page_key,
+        to_char(escalated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI"Z"') AS escalated_at, faults,
+        to_char(faults_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI"Z"') AS faults_at, stages FROM flood_state
+  - name: Fetch USGS stages
+    type: httpRequest
+    after: Plan requests
+    note: One request for all gauges
+    params:
+      url: https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous/items
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: f, value: json}
+          - {name: monitoring_location_id, value: "={{ $json.usgsIds }}"}
+          - {name: parameter_code, value: "00065"}
+          - {name: time, value: PT6H}
+          - {name: properties, value: "monitoring_location_id,time_series_id,time,value,unit_of_measure"}
+          - {name: limit, value: "10000"}
+  - name: Fetch open pages
+    type: httpRequest
+    after: Plan requests
+    note: Triggered means nobody has acknowledged it
+    params:
+      url: https://api.pagerduty.com/incidents
+      authentication: predefinedCredentialType
+      nodeCredentialType: pagerDutyApi
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: "service_ids[]", value: "={{ $('Settings').first().json.pagerDutyService }}"}
+          - {name: "statuses[]", value: triggered}
+          - {name: limit, value: "100"}
+  - name: One item per gauge
+    type: splitOut
+    after: Plan requests
+    params: {fieldToSplitOut: gauges, options: {}}
+  - name: Fetch flood stages
+    type: httpRequest
+    note: Also gives a second reading of the same water
+    params:
+      url: "=https://api.water.noaa.gov/nwps/v1/gauges/{{ encodeURIComponent($json.nwsId) }}"
+      options: {response: {response: {neverError: true}}, batching: {batch: {batchSize: 5, batchInterval: 1000}}}
+  - name: Fetch river forecast
+    type: httpRequest
+    after: One item per gauge
+    note: Many small streams have none
+    params:
+      url: "=https://api.water.noaa.gov/nwps/v1/gauges/{{ encodeURIComponent($json.nwsId) }}/stageflow/forecast"
+      options: {response: {response: {neverError: true}}, batching: {batch: {batchSize: 5, batchInterval: 1000}}}
+  - name: Wait for all sources
+    type: merge
+    after: [Read gauge state, Fetch USGS stages, Fetch open pages, Fetch flood stages, Fetch river forecast]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const { now, gauges } = $('Plan requests').first().json;
+      const settings = $('Settings').first().json;
+      const all = (name) => $(name).all().map((i) => i.json);
+      const [states, stages, forecasts] = [all('Read gauge state'), all('Fetch flood stages'), all('Fetch river forecast')];
+      const usgs = $('Fetch USGS stages').first().json.features.map((f) => f.properties);
+      const iso = (t) => new Date(t).toISOString().slice(0, 16) + 'Z';
+      const real = (v) => (typeof v === 'number' && v > -900 ? v : null); // the NWS writes -999 and -9999 for "none"
+      const limit = (v) => (typeof v === 'number' ? v : null);
+
+      // A site can carry several stage sensors, such as pool and tailwater. Use the one that agrees with the NWS.
+      const readingsOf = (g, nws) => {
+        const series = new Map();
+        for (const p of usgs) {
+          const ft = p.value === null || p.value === '' ? NaN : Number(p.value);
+          if (p.monitoring_location_id !== `USGS-${g.usgsId}` || p.unit_of_measure !== 'ft' || !(ft > -900)) continue;
+          if (!series.has(p.time_series_id)) series.set(p.time_series_id, new Map());
+          series.get(p.time_series_id).set(iso(p.time), ft);
+        }
+        const lists = [...series].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([, m]) => [...m].map(([time, ft]) => ({ time, ft })).sort((a, b) => (a.time < b.time ? -1 : 1)));
+        const gap = (list) => (nws ? Math.abs(list.at(-1).ft - nws.ft) : 0);
+        return lists.reduce((best, list) => (best === null || gap(list) < gap(best) ? list : best), null) ?? [];
+      };
+
+      return [{ json: {
+        now: iso(now),
+        gauges: gauges.map((g, i) => {
+          const s = states.find((r) => r.gauge_id === g.nwsId) ?? {};
+          const [nwsStages, seen, f] = [stages[i].flood?.categories ?? {}, stages[i].status?.observed ?? {}, forecasts[i]];
+          const nws = real(seen.primary) !== null && seen.primaryUnit === 'ft' ? { ft: seen.primary, time: iso(seen.validTime) } : null;
+          const points = f.primaryUnits === 'ft' ? f.data.filter((p) => real(p.primary) !== null).map((p) => ({ time: iso(p.validTime), ft: p.primary })) : [];
+          return {
+            id: g.nwsId, name: g.name, contact: g.contactEmail ?? '', riseLimit: limit(g.riseFtPerHour) ?? settings.defaultRiseLimit,
+            stages: ['action', 'minor', 'moderate', 'major'].map((c, n) => limit(g[`${c}Ft`]) ?? real(nwsStages[c]?.stage) ?? s.stages?.[n] ?? null),
+            nws, readings: readingsOf(g, nws), forecast: points.length ? { issued: iso(f.issuedTime), points } : null,
+            state: { level: s.level ?? 0, openedAt: s.opened_at ?? null, notifiedAt: s.notified_at ?? null, peakFt: s.peak_ft ?? null, pageKey: s.page_key ?? null, escalatedAt: s.escalated_at ?? null, faults: s.faults ? s.faults.split(',') : [], faultsAt: s.faults_at ?? null },
+          };
+        }),
+        openPages: $('Fetch open pages').first().json.incidents.map((p) => ({ key: p.incident_key, createdAt: iso(p.created_at) })),
+        settings: settings.limits,
+      } }];
+
+  - {name: Assess every gauge, section: 3. Decide, type: logic}
+
+  - name: One item per change
+    section: 4. Tell people about the water
+    type: splitOut
+    params: {fieldToSplitOut: changes, options: {}}
+    note: Nothing passes when no level changed
+  - {name: Route by severity, type: switch, route: "['clear', 'watch', 'flood', 'severe'].indexOf($json.route)", outputs: 4}
+  - name: Page duty officer
+    type: pagerDuty
+    after: "Route by severity:3"
+    params:
+      title: "={{ $json.title }}"
+      serviceId: "={{ $('Settings').first().json.pagerDutyService }}"
+      email: "={{ $('Settings').first().json.pagerDutyFrom }}"
+      additionalFields: {incidentKey: "={{ $json.pageKey }}", urgency: high, details: "={{ $json.text }}"}
+  - name: Post flood alert
+    type: slack
+    after: ["Route by severity:2", "Route by severity:3"]
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:rotating_light: *{{ $json.title }}*\n{{ $json.text }}"}
+  - name: Post watch note
+    type: slack
+    after: "Route by severity:1"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:eyes: *{{ $json.title }}*\n{{ $json.text }}"}
+  - name: Post all clear
+    type: slack
+    after: "Route by severity:0"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:white_check_mark: *{{ $json.title }}*\n{{ $json.text }}"}
+  - name: "Tell site contact?"
+    type: if
+    after: ["Route by severity:0", "Route by severity:2", "Route by severity:3"]
+    when: "$json.email"
+    note: Contacts hear about flooding and its end, not about every watch
+  - name: Email site contact
+    type: gmail
+    after: "Tell site contact?:true"
+    params: {sendTo: "={{ $json.contact }}", subject: "={{ $json.title }}", emailType: text, message: "={{ $json.text }}"}
+
+  - name: One item per gauge fault
+    section: 5. Look after the gauges
+    type: splitOut
+    after: Assess every gauge
+    params: {fieldToSplitOut: faults, options: {}}
+  - {name: "Blind or jumping in a flood?", type: if, when: $json.page}
+  - name: Page about gauge
+    type: pagerDuty
+    after: "Blind or jumping in a flood?:true"
+    params:
+      title: "={{ $json.title }}"
+      serviceId: "={{ $('Settings').first().json.pagerDutyService }}"
+      email: "={{ $('Settings').first().json.pagerDutyFrom }}"
+      additionalFields: {incidentKey: "={{ $json.key }}", urgency: high, details: "={{ $json.text }}"}
+  - name: Post gauge problem
+    type: slack
+    after: One item per gauge fault
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:wrench: *{{ $json.title }}*\n{{ $json.text }}"}
+  - {name: "Needs a technician?", type: if, after: One item per gauge fault, when: $json.ticket}
+  - name: Open repair ticket
+    type: jira
+    after: "Needs a technician?:true"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.title }}"
+      additionalFields: {description: "={{ $json.text }}"}
+
+  - name: One item per unanswered page
+    section: 6. Escalate unanswered pages
+    type: splitOut
+    after: Assess every gauge
+    params: {fieldToSplitOut: escalations, options: {}}
+  - name: Email the deputy
+    type: gmail
+    params: {sendTo: "={{ $('Settings').first().json.deputyEmail }}", subject: "={{ $json.title }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Post escalation
+    type: slack
+    after: One item per unanswered page
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=<!channel> *{{ $json.title }}*\n{{ $json.text }}"}
+
+  - name: Save gauge state
+    section: 7. Remember and prove the run finished
+    type: postgres
+    after: Assess every gauge
+    note: After the messages, so a failed run repeats an alert and never loses one
+    params:
+      operation: executeQuery
+      query: >-
+        INSERT INTO flood_state (gauge_id, level, opened_at, notified_at, peak_ft, page_key, escalated_at, faults, faults_at, stages)
+        SELECT "gaugeId", level, "openedAt", "notifiedAt", "peakFt", "pageKey", "escalatedAt", faults, "faultsAt", stages
+        FROM json_to_recordset($1::json) AS r("gaugeId" text, level int, "openedAt" timestamptz, "notifiedAt" timestamptz, "peakFt" numeric, "pageKey" text, "escalatedAt" timestamptz, faults text, "faultsAt" timestamptz, stages jsonb)
+        ON CONFLICT (gauge_id) DO UPDATE SET level = excluded.level, opened_at = excluded.opened_at, notified_at = excluded.notified_at, peak_ft = excluded.peak_ft, page_key = excluded.page_key,
+        escalated_at = excluded.escalated_at, faults = excluded.faults, faults_at = excluded.faults_at, stages = coalesce(excluded.stages, flood_state.stages) RETURNING gauge_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.rows)] }}"}
+  - name: Log decisions
+    type: postgres
+    after: Assess every gauge
+    note: One row per gauge and run
+    params:
+      operation: executeQuery
+      query: >-
+        INSERT INTO flood_log (decided_at, gauge_id, level, basis, action, stage_ft, rate_ft_per_hour, crest_ft, faults)
+        SELECT "decidedAt", "gaugeId", level, basis, action, "stageFt", "rateFtPerHour", "crestFt", faults
+        FROM json_to_recordset($1::json) AS r("decidedAt" timestamptz, "gaugeId" text, level int, basis text, action text, "stageFt" numeric, "rateFtPerHour" numeric, "crestFt" numeric, faults text)
+        ON CONFLICT (decided_at, gauge_id) DO NOTHING RETURNING gauge_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.rows)] }}"}
+  - name: Ping the watchdog
+    type: httpRequest
+    after: Assess every gauge
+    note: Reached only when everything above worked. Silence raises an alarm elsewhere
+    params:
+      url: "={{ $('Settings').first().json.heartbeatUrl }}"

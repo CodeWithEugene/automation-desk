@@ -1,0 +1,265 @@
+nodes:
+  - name: Three times each evening
+    section: 1. Find the missing days
+    type: scheduleTrigger
+    params: {rule: {interval: [{field: cronExpression, expression: "30 15,18,21 * * *"}]}}
+    note: The ECB publishes around 16:00 CET. Later runs catch late rates and answers
+  - name: Settings
+    type: set
+    json: {companyId: YOUR_COMPANY_ID, sheetId: YOUR_SHEET_ID, financeChannel: "#finance", jiraProjectId: "10000", jiraIssueTypeId: "10001", lookbackDays: 10, backfillDays: 31, maxAgeDays: 4, maxSourceGapPct: 1, maxPegDriftPct: 0.5}
+  - name: Read currency policy
+    type: googleSheets
+    params:
+      documentId: {__rl: true, mode: id, value: "={{ $json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Currencies}
+  - name: Read QuickBooks preferences
+    type: httpRequest
+    after: Settings
+    note: Home currency and the date the books are closed through
+    params:
+      url: "=https://quickbooks.api.intuit.com/v3/company/{{ $json.companyId }}/preferences"
+      authentication: predefinedCredentialType
+      nodeCredentialType: quickBooksOAuth2Api
+  - name: Read last synced rates
+    type: postgres
+    after: Settings
+    always: true
+    params:
+      operation: executeQuery
+      query: SELECT DISTINCT ON (currency) currency, as_of::text AS as_of, rate::float8 AS rate FROM fx_rates ORDER BY currency, as_of DESC
+      options: {}
+  - name: Read earlier answers
+    type: postgres
+    after: Settings
+    always: true
+    params:
+      operation: executeQuery
+      query: SELECT DISTINCT ON (currency) currency, published_on::text AS published_on, decision FROM fx_reviews ORDER BY currency, published_on DESC
+      options: {}
+  - name: Wait for records
+    type: merge
+    after: [Read currency policy, Read QuickBooks preferences, Read last synced rates, Read earlier answers]
+    params: {}
+  - name: Plan missing days
+    type: code
+    code: |
+      // One window per currency: from the day after the last synced rate, but never inside closed books.
+      const now = new Date().toISOString();
+      const today = now.slice(0, 10);
+      const settings = $('Settings').first().json;
+      const add = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+      const all = (name) => $(name).all().map((i) => i.json);
+      const prefs = $('Read QuickBooks preferences').first().json.Preferences;
+      const home = prefs.CurrencyPrefs.HomeCurrency.value;
+      const closed = prefs.AccountingInfoPrefs.BookCloseDate ?? null;
+      const [synced, answers] = [all('Read last synced rates'), all('Read earlier answers')];
+      const currencies = all('Read currency policy').filter((c) => c.code && c.code !== home).map((c) => {
+        const last = synced.find((r) => r.currency === c.code), answer = answers.find((r) => r.currency === c.code);
+        const starts = [last ? add(last.as_of, 1) : today, closed ? add(closed, 1) : '', add(today, -settings.backfillDays)];
+        return { code: c.code, provider: c.provider, maxMovePct: Number(c.maxMovePct), pegRate: c.pegRate ? Number(c.pegRate) : null, from: starts.sort().at(-1),
+          lastRate: last ? last.rate : null, answer: answer ? { publishedOn: answer.published_on, decision: answer.decision } : null };
+      }).filter((c) => c.from <= today);
+      const reason = prefs.CurrencyPrefs.MultiCurrencyEnabled !== true ? 'Multicurrency is off in QuickBooks' : currencies.length ? '' : 'Every currency is up to date';
+      return [{ json: { now, today, home, currencies, reason, start: add(today, -settings.lookbackDays - settings.backfillDays) } }];
+  - {name: "Days to fill?", type: if, when: "$json.reason === ''"}
+  - name: Log idle run
+    type: postgres
+    after: "Days to fill?:false"
+    params:
+      operation: executeQuery
+      query: "INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, 0, $2) RETURNING id"
+      options: {queryReplacement: "={{ [$json.now, $json.reason] }}"}
+
+  - name: Fetch central bank rates
+    section: 2. Collect rates
+    type: httpRequest
+    after: "Days to fill?:true"
+    note: One call. Every row lists what each bank published and when
+    params:
+      url: https://api.frankfurter.dev/v2/rates
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: base, value: "={{ $json.home }}"}
+          - {name: quotes, value: "={{ $json.currencies.map((c) => c.code).join(',') }}"}
+          - {name: providers, value: "={{ [...new Set($json.currencies.map((c) => c.provider))].join(',') }}"}
+          - {name: expand, value: providers}
+          - {name: from, value: "={{ $json.start }}"}
+          - {name: to, value: "={{ $json.today }}"}
+  - name: Fetch second source
+    type: httpRequest
+    after: "Days to fill?:true"
+    note: Used only to compare, never posted
+    params: {url: "=https://open.er-api.com/v6/latest/{{ $json.home }}"}
+  - name: Wait for both sources
+    type: merge
+    after: [Fetch central bank rates, Fetch second source]
+    params: {}
+  - name: Build input
+    type: code
+    code: |
+      const plan = $('Plan missing days').first().json;
+      const settings = $('Settings').first().json;
+      const rows = $('Fetch central bank rates').all().map((i) => i.json);
+      const second = $('Fetch second source').first().json;
+      const currencies = plan.currencies.map((c) => {
+        // Take only the bank named in the policy, under the date that bank gave. A date can appear again on later rows.
+        const byDate = {};
+        for (const r of rows.filter((x) => x.quote === c.code)) for (const p of r.providers) if (p.key === c.provider) byDate[p.date] = p.rate;
+        const published = Object.keys(byDate).sort().map((date) => ({ date, rate: byDate[date] }));
+        return { ...c, published, secondRate: second.result === 'success' ? second.rates[c.code] ?? null : null };
+      });
+      const { lookbackDays, maxAgeDays, maxSourceGapPct, maxPegDriftPct } = settings;
+      return [{ json: { now: plan.now, today: plan.today, homeCurrency: plan.home, currencies, settings: { lookbackDays, maxAgeDays, maxSourceGapPct, maxPegDriftPct } } }];
+
+  - {name: Check every rate, section: 3. Decide, type: logic}
+  - {name: "Rates to write?", type: if, when: "$json.ready.length > 0"}
+  - {name: "Rates in doubt?", type: if, after: Check every rate, when: "$json.review.length > 0"}
+  - {name: "Rates unusable?", type: if, after: Check every rate, when: "$json.blocked.length > 0"}
+
+  - name: One item per day
+    section: 4. Write to QuickBooks
+    type: splitOut
+    after: "Rates to write?:true"
+    params: {fieldToSplitOut: ready, options: {}}
+  - name: Read QuickBooks rate
+    type: httpRequest
+    note: QuickBooks refuses an update without the current SyncToken
+    params:
+      url: "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/exchangerate"
+      authentication: predefinedCredentialType
+      nodeCredentialType: quickBooksOAuth2Api
+      sendQuery: true
+      queryParameters:
+        parameters:
+          - {name: sourcecurrencycode, value: "={{ $json.currency }}"}
+          - {name: asofdate, value: "={{ $json.asOf }}"}
+  - name: Compare with QuickBooks
+    type: code
+    code: |
+      const rows = $('Check every rate').first().json.ready;
+      const home = $('Build input').first().json.homeCurrency;
+      return $input.all().map((item, i) => {
+        const now = item.json.ExchangeRate, r = rows[i];
+        const same = now.AsOfDate === r.asOf && Math.abs(now.Rate - r.rate) < 1e-8;
+        return { json: { same, body: { SyncToken: now.SyncToken, AsOfDate: r.asOf, SourceCurrencyCode: r.currency, TargetCurrencyCode: home, Rate: r.rate } } };
+      });
+  - {name: "Already the same?", type: if, when: "$json.same"}
+  - name: Update QuickBooks rate
+    type: httpRequest
+    after: "Already the same?:false"
+    params:
+      method: POST
+      url: "=https://quickbooks.api.intuit.com/v3/company/{{ $('Settings').first().json.companyId }}/exchangerate"
+      authentication: predefinedCredentialType
+      nodeCredentialType: quickBooksOAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.body) }}"
+      options: {batching: {batch: {batchSize: 5, batchInterval: 1000}}}
+  - name: Wait for all days
+    type: merge
+    after: ["Already the same?:true", Update QuickBooks rate]
+    params: {}
+  - name: Rates now in place
+    type: code
+    code: |
+      const out = $('Check every rate').first().json;
+      return [{ json: { rows: JSON.stringify(out.ready), count: out.ready.length, closing: out.closing, text: out.readyText } }];
+  - name: Remember synced rates
+    type: postgres
+    note: Written last. After a crash the same days are done again
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO fx_rates (currency, as_of, rate, published_on, provider)
+        SELECT currency, "asOf", rate, "publishedOn", provider FROM jsonb_to_recordset($1::jsonb) AS r(currency text, "asOf" date, rate numeric, "publishedOn" date, provider text)
+        ON CONFLICT (currency, as_of) DO UPDATE SET rate = EXCLUDED.rate, published_on = EXCLUDED.published_on, provider = EXCLUDED.provider
+        RETURNING currency
+      options: {queryReplacement: "={{ [$json.rows] }}"}
+
+  - name: Tell finance
+    section: 5. Report and keep closing rates
+    type: slack
+    after: Rates now in place
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.financeChannel }}"}, text: "={{ $json.text }}"}
+  - name: Log this run
+    type: postgres
+    after: Rates now in place
+    params:
+      operation: executeQuery
+      query: "INSERT INTO fx_runs (ran_at, written, note) VALUES ($1::timestamptz, $2, $3) RETURNING id"
+      options: {queryReplacement: "={{ [$('Build input').first().json.now, $json.count, 'Rates written'] }}"}
+  - {name: "Month end included?", type: if, after: Rates now in place, when: "$json.closing.length > 0"}
+  - name: One closing rate each
+    type: splitOut
+    after: "Month end included?:true"
+    params: {fieldToSplitOut: closing, options: {}}
+  - name: Append closing rates
+    type: googleSheets
+    note: The table used for month-end revaluation
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Closing rates}
+      columns: {mappingMode: defineBelow, value: {asOf: "={{ $json.asOf }}", currency: "={{ $json.currency }}", rate: "={{ $json.rate }}", publishedOn: "={{ $json.publishedOn }}", provider: "={{ $json.provider }}"}, schema: []}
+
+  - name: Record the question
+    section: 6. Ask about doubtful rates
+    type: postgres
+    after: "Rates in doubt?:true"
+    note: Later runs then do not ask again
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO fx_reviews (currency, published_on, rate, reasons, decision)
+        SELECT currency, "publishedOn", rate, reasons, 'asked' FROM jsonb_to_recordset($1::jsonb) AS r(currency text, "publishedOn" date, rate numeric, reasons text)
+        ON CONFLICT (currency, published_on) DO NOTHING RETURNING currency
+      options: {queryReplacement: "={{ [JSON.stringify($json.review)] }}"}
+  - name: Ask the controller
+    type: slack
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.financeChannel }}"}
+      message: "={{ $('Check every rate').first().json.reviewText }}"
+      approvalOptions: {values: {approvalType: double}}
+  - name: Save the answer
+    type: postgres
+    note: The next run writes approved rates
+    params:
+      operation: executeQuery
+      query: |-
+        UPDATE fx_reviews f SET decision = $2, decided_at = now()
+        FROM jsonb_to_recordset($1::jsonb) AS r(currency text, "publishedOn" date)
+        WHERE f.currency = r.currency AND f.published_on = r."publishedOn" RETURNING f.currency
+      options: {queryReplacement: "={{ [JSON.stringify($('Check every rate').first().json.review), $json.data.approved === true ? 'approved' : 'rejected'] }}"}
+
+  - name: Claim new problems
+    section: 7. Raise unusable rates once a day
+    type: postgres
+    after: "Rates unusable?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: |-
+        INSERT INTO fx_problems (currency, day, problem)
+        SELECT currency, $2::date, problem FROM jsonb_to_recordset($1::jsonb) AS r(currency text, problem text)
+        ON CONFLICT (currency, day) DO NOTHING RETURNING currency
+      options: {queryReplacement: "={{ [JSON.stringify($json.blocked), $('Build input').first().json.today] }}"}
+  - name: Gather claims
+    type: code
+    code: "return [{ json: { fresh: $input.all().map((i) => i.json.currency).filter(Boolean) } }];"
+  - {name: "New today?", type: if, when: "$json.fresh.length > 0"}
+  - name: Warn finance
+    type: slack
+    after: "New today?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.financeChannel }}"}, text: "=:warning: {{ $('Check every rate').first().json.blockedText }}"}
+  - name: Open rate issue
+    type: jira
+    after: "New today?:true"
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Exchange rate missing or wrong: {{ $json.fresh.join(', ') }}"
+      additionalFields: {description: "={{ $('Check every rate').first().json.blockedText }}"}

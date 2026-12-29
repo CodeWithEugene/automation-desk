@@ -1,0 +1,72 @@
+title: Quality check of delivered rasters
+summary: Compares the gdalinfo report of every delivered raster with the order, then accepts the delivery, asks the GIS lead, or returns it with a numbered list of faults and fixes.
+effort: M
+tags: [gis, raster, gdal, quality-control, geotiff, groundwater]
+problem: >
+  A supplier sends a folder of GeoTIFFs and somebody opens a few of them in QGIS. They look right.
+  Weeks later the recharge model fails, because one tile has -9999 as a real elevation, another sits half a pixel off the grid,
+  and a third carries the label of the neighbouring UTM zone.
+  By then the invoice is paid and the faults have to be explained one email at a time.
+who: [GIS teams that receive data from contractors, Groundwater modellers who stack rasters on one grid, Survey and remote sensing companies that check their own deliveries]
+bottlenecks:
+  - {before: Someone opens a sample of the files and looks at them, after: "Every file is checked against the order, band by band"}
+  - {before: Overlap and gaps are found when the mosaic is built, after: "The covered share of the project area is calculated from the tile bounds"}
+  - {before: Feedback is a chain of screenshots and emails, after: "The supplier gets one numbered list, with a GDAL command where one can repair the fault"}
+  - {before: Nobody notices that a returned file came back unchanged, after: Checksums of faulty files are compared with the next revision}
+trigger: {type: webhook, detail: "A script on the file server posts the gdalinfo reports of a delivery. The rasters themselves stay where they are."}
+inputs:
+  - {name: delivery, type: "object {id, project, revision, supplier, files}", source: "Webhook, and Postgres for the supplier address", required: true, notes: "For each file: size, geotransform, EPSG code, centre in WGS 84, checksum, and per band the type, no-data value, statistics, unit, scale and offset"}
+  - {name: products, type: array, source: Postgres, required: true, notes: "The order: CRS, pixel size, grid origin, no-data value, type, unit, value range, valid share, coverage and project area. File names start with the prefix of their product"}
+  - {name: crs, type: "array of {epsg, bbox}", source: spatialreference.org, required: false, notes: "Area of use as west, south, east, north. Without it that one check is skipped"}
+  - {name: history, type: "object {returns, faultyHashes}", source: Postgres, required: true, notes: Earlier revisions of the same delivery}
+  - {name: settings, type: object, source: Settings, required: true, notes: Tolerances}
+outputs:
+  - {name: status, type: "accepted, review or returned", destination: "Gmail, Slack and Postgres", notes: "Critical findings return the delivery, major ones go to a person, minor ones are only noted"}
+  - {name: groups, type: array, destination: "Supplier by email, Jira and Postgres", notes: "One line per kind of fault and product, the worst first"}
+  - {name: files, type: array, destination: "Raster register in Google Sheets, and Postgres", notes: "Result, fault codes and checksum of every file"}
+  - {name: coverage, type: array, destination: Email text, notes: "Share of the project area per product, or null when a file is misplaced"}
+  - {name: escalate, type: boolean, destination: Project manager by email, notes: True when the delivery was already returned twice}
+steps:
+  - {name: Receive the reports, kind: trigger, detail: "Takes one gdalinfo report and one checksum per file, and refuses a request it cannot read.", make: Custom webhook, zapier: Webhooks by Zapier}
+  - {name: Find the order and history, kind: fetch, detail: "Reads what was ordered and how earlier revisions ended. A revision is checked only once.", make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Look up each CRS, kind: fetch, detail: Gets the area in which every EPSG code is meant to be used., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Check every file, kind: logic, detail: "Checks place, CRS, grid, bands, no-data, units and value range against the order.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Check the set, kind: logic, detail: "Calculates coverage and overlap, and finds copies, missing products and files that came back unchanged.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Decide, kind: decision, detail: "Accepts, asks or returns, by the worst finding.", make: Router, zapier: Paths}
+  - {name: Ask the GIS lead, kind: human, detail: A person decides whether repairable faults are acceptable this time., make: Slack, zapier: Slack}
+  - {name: Accept, kind: action, detail: "Tells the supplier, opens the publishing task and adds every file to the register.", make: "Gmail, Slack, Jira and Google Sheets", zapier: "Gmail, Slack, Jira and Google Sheets"}
+  - {name: Return, kind: action, detail: "Sends the numbered faults, opens a rework task and tells the project manager after the third failure.", make: "Gmail, Slack and Jira", zapier: "Gmail, Slack and Jira"}
+  - {name: Record, kind: store, detail: "Saves the result, the findings and all checksums for the next revision.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "Critical, so the delivery is returned: no georeference or CRS, another CRS than ordered, rotation, a place outside the area of use of its own CRS, a wrong unit, values outside the ordered range, a missing product, or too little of the project area covered."
+  - "Major, so a person decides: no EPSG code, a wrong pixel size, a shift against the project grid, south-up storage, a wrong band count, data type or no-data value, too many empty pixels, a single value in the whole band, no statistics, copies, overlaps, and faulty files that came back unchanged."
+  - "Minor, so it is only noted: compression, missing overviews on rasters over 2048 pixels, PixelIsPoint, and files that nobody ordered."
+  - "The pixel size may differ as long as the difference adds up to less than 0.1 pixel across the whole raster. The grid shift may be 0.01 pixel."
+  - "A value outside the range that equals a common filler, such as -9999, 32767 or the lowest float, is reported as undeclared no-data and not as an outlier."
+  - "Value ranges are compared after scale and offset, because GDAL statistics describe the stored numbers."
+  - "A file must lie within 1 degree of the area of use of its EPSG code. This finds a label from the wrong UTM zone, which looks normal in every other check."
+  - "Coverage is the exact area of all tile bounds inside the project area, with overlaps counted once. It is left out while any file of the product is misplaced."
+failure_modes:
+  - {what: Statistics stored in the file are out of date, handling: "gdalinfo -stats reuses stored statistics. Remove .aux.xml files and run gdal_edit.py -unsetstats on a copy before the report, as the setup says"}
+  - {what: spatialreference.org is down or does not know a code, handling: "The check of the area of use is skipped, and all other checks run. In n8n a lost connection stops the run, which can be started again"}
+  - {what: The report has no EPSG code, handling: "GDAL cannot always match a custom CRS to a code. The file goes to a person and is not called wrong"}
+  - {what: The same revision is sent twice, handling: "Nothing is checked again. The channel gets the earlier result"}
+  - {what: The GIS lead does not answer, handling: "The run waits, and neither side is told anything. Set a time limit on the Slack node to escalate"}
+  - {what: A suggested command does not fit the file, handling: "Commands are text for a person and are never run. Resampling changes values, so the text asks for a new export first"}
+idempotency: A project, delivery and revision is processed once. The result is saved last, so a run that fails halfway can be repeated, and messages sent before the failure go out again.
+security: "The webhook needs a header credential. File names and IDs may hold only letters, digits, dots, slashes, hyphens and underscores, because they appear in messages. Emails go only to the address in the order. The rasters never leave the file server."
+limits: "The checks see metadata and statistics, not pixels. They do not find striping, steps between tiles, a shifted image with a correct header, or wrong values inside the allowed range; compare with control points for that. Coverage uses tile bounds, so empty pixels inside a tile count only in the valid share. The project area is a rectangle in the ordered CRS. Vertical datum and geoid are not checked. Tolerances are a starting point and should match your contract."
+metrics: [Share of deliveries accepted at the first revision, Days from delivery to answer, Faults per supplier and kind, Faults found after acceptance]
+setup:
+  - "Create the order table: CREATE TABLE raster_products (project text NOT NULL, product text NOT NULL, file_prefix text NOT NULL, epsg int NOT NULL, pixel_size numeric NOT NULL, origin_x numeric NOT NULL, origin_y numeric NOT NULL, nodata text NOT NULL, data_type text NOT NULL, bands int NOT NULL, unit text, min_value numeric NOT NULL, max_value numeric NOT NULL, min_valid_pct numeric NOT NULL, min_coverage_pct numeric NOT NULL, aoi jsonb NOT NULL, resampling text NOT NULL, compression text, supplier_email text NOT NULL, PRIMARY KEY (project, product))."
+  - "Create the result table: CREATE TABLE raster_deliveries (project text, delivery_id text, revision int, status text, checked_at timestamptz, files jsonb, findings jsonb, PRIMARY KEY (project, delivery_id, revision))."
+  - "Add one row per product. aoi is [west, south, east, north] in the ordered CRS, nodata is text such as -9999 or NaN, and resampling is a gdalwarp method: near for classes, bilinear for elevation, average for coarser grids."
+  - "On the file server, run gdalinfo -json -stats and sha256sum for each file. Use GDAL 3.6 or later, which adds the EPSG code to the report. Work on a copy without old statistics."
+  - "Post {deliveryId, project, revision, files: [{name, sha256, gdalinfo}]} to the webhook. For very large deliveries keep only size, coordinateSystem, geoTransform, metadata, wgs84Extent, bands and stac.proj:epsg of each report."
+  - "Create a Google Sheet with a Register tab and the columns project, deliveryId, revision, product, file, sha256, result, notes, checkedAt."
+  - Put the channel, sheet, Jira project and manager address in Settings, and connect the header credential, Postgres, Slack, Gmail, Google Sheets and Jira.
+sources:
+  - {title: "GDAL: gdalinfo", url: "https://gdal.org/en/stable/programs/gdalinfo.html", note: "The JSON report, the statistics options and the STAC block that holds the EPSG code"}
+  - {title: "GDAL: JSON schema of the gdalinfo report", url: "https://raw.githubusercontent.com/OSGeo/gdal/master/apps/data/gdalinfo_output.schema.json", note: "Field names and types. The no-data value may be a number or text"}
+  - {title: "USGS Lidar Base Specification: deliverables", url: "https://www.usgs.gov/ngp-standards-and-specifications/lidar-base-specification-deliverables", note: "How a large buyer states raster requirements: one CRS, a defined no-data value, PixelIsArea, tiles without overlap, and rejection for edge faults"}
+  - {title: "EPSG:32737 on spatialreference.org", url: "https://spatialreference.org/ref/epsg/32737/projjson.json", note: "Definition of a CRS with its area of use as a bounding box"}

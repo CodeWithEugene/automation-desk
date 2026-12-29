@@ -1,0 +1,73 @@
+title: Alert deduplication and routing
+summary: Takes every Alertmanager delivery, works out what is new since people were last told, and sends one page, one team message or nothing, with the reason for each decision kept in Postgres.
+effort: L
+tags: [alerting, alertmanager, pagerduty, on-call, postgres]
+problem: >
+  One fault can fire the same alert for every pod, again on each repeat, and again when the alert flips between firing and resolved.
+  Alertmanager groups what it sees, but it does not know who owns a service, what people were already told, or that a page closed and reopened six times this hour.
+  On-call engineers then learn to ignore pages. Simple webhook-to-Slack flows make it worse, because they forward every delivery and forget it.
+who: [Site reliability engineers, Platform teams that run Prometheus, Small teams with a shared on-call rota]
+bottlenecks:
+  - {before: "Every pod, retry and repeat sends its own message", after: "Alerts collapse to a stable key, and a message goes out only when something changed"}
+  - {before: A flapping check pages all night, after: "Six changes in an hour send one notice. Then it stays quiet until it settles"}
+  - {before: A cluster outage opens dozens of incidents, after: "Four or more new pages in one delivery share one incident, which closes when the last alert recovers"}
+  - {before: Nobody can say why an alert was not sent, after: "Every decision is stored with its reason, including the ones that sent nothing"}
+trigger: {type: webhook, detail: "Alertmanager posts to the webhook each time a group changes or repeats. The answer is sent after the work is done, so a failed run is retried by Alertmanager."}
+inputs:
+  - {name: alerts, type: "array of {key, fingerprint, status, name, service, environment, severity, summary, runbookUrl, sourceUrl, startsAt}", source: Alertmanager webhook, required: true, notes: "The key is built from stable labels, so pods of one service share it"}
+  - {name: states, type: array, source: Postgres alert_state, required: true, notes: "Open instances, who was told what and when, and recent changes"}
+  - {name: services, type: "array of {service, team, channel, tier}", source: Postgres service_routes, required: true, notes: Tier 1 is the most important}
+  - {name: windows, type: array, source: Postgres maintenance_windows, required: true, notes: "An empty service, environment or alert name matches all"}
+  - {name: delivery, type: "{text, stormKey, truncated}", source: Alertmanager webhook, required: true, notes: Identifies the delivery and its alert group}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Limits for paging, reminders, flapping and storms"}
+outputs:
+  - {name: decisions, type: "array of {alertKey, action, reason, service, team}", destination: Postgres alert_decisions, notes: "page, notify, unstable, resolve, hold or ignore"}
+  - {name: pages, type: array, destination: PagerDuty}
+  - {name: resolves, type: "array of {dedupKey}", destination: PagerDuty}
+  - {name: posts, type: "array of {channel, text}", destination: Slack, notes: One message per team}
+  - {name: states, type: array, destination: Postgres alert_state}
+  - {name: counts, type: object, destination: Webhook answer}
+steps:
+  - {name: Receive the delivery, kind: trigger, detail: "Checks the payload. An unreadable one is saved, reported to the platform channel and answered with 400.", make: Custom webhook, zapier: Webhooks by Zapier}
+  - {name: Claim it once, kind: decision, detail: "A copy from a retry or a second Alertmanager is answered without acting. If the first run crashed, a retry takes over after 2 minutes.", make: PostgreSQL and Router, zapier: PostgreSQL and Filter}
+  - {name: Load what is known, kind: fetch, detail: "Reads the state of these alerts and of any that share a page, the service owners and the open maintenance windows.", make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Judge each alert key, kind: logic, detail: "Compares open instances with what people were told, then picks page, notify, unstable, resolve, hold or ignore.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Group a storm, kind: decision, detail: "Four or more new pages become one incident. Later alerts of the same group join it while it is open.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Tell people, kind: action, detail: "Opens or closes PagerDuty incidents and posts one Slack message per team.", make: "PagerDuty, Slack", zapier: "PagerDuty, Slack"}
+  - {name: Remember and answer, kind: store, detail: "Saves state and every decision, marks the delivery finished and answers 200.", make: "PostgreSQL, Webhook response", zapier: PostgreSQL}
+decision_rules:
+  - "The key joins the labels alertname, cluster, namespace, service and environment. Pod and instance are left out on purpose and are counted as open instances instead."
+  - "An alert closes only when its last open instance recovers."
+  - "Only critical alerts in production on a tier 1 or 2 service page someone. A service without an owner counts as tier 1, so it is not lost."
+  - "Other warnings and errors go to the team channel. Info is recorded only. An unknown severity counts as error."
+  - "While an alert stays open, people hear again if it rises in severity, if its open instances double, or after 60 minutes (critical), 4 hours (error) or 24 hours (warning). 4 hours is Alertmanager's own default repeat."
+  - "Six open or close changes within 60 minutes mark an alert unstable. It counts as settled below three. Two limits stop it from switching back and forth, as in Shinken."
+  - "An unstable critical alert still pages once if nobody was paged. Its incident stays open until a person closes it."
+  - "Maintenance holds new messages. An alert that is still firing at the next delivery after the window is then sent."
+  - "State that was not updated for 24 hours is treated as a new incident."
+failure_modes:
+  - {what: PagerDuty or Slack is down, handling: "The run fails and answers 500 before state is saved. Alertmanager retries, and after 2 minutes a retry repeats the work. PagerDuty merges repeats by dedup key. A Slack message may appear twice"}
+  - {what: Postgres is down, handling: "Nothing can be decided, so the run fails and Alertmanager retries. Keep one direct Alertmanager route to PagerDuty for a dead-man's-switch alert"}
+  - {what: Alertmanager sends no recovery, handling: "The alert stays open here until 24 hours pass without news. Set send_resolved to true"}
+  - {what: Two groups carry the same alert key at the same moment, handling: "The later save wins, so one instance may be missed until the next delivery. Group by the same labels as the key"}
+  - {what: A shared key hides a second fault, handling: "The doubling rule reports it. Add instance to keyLabels if each machine needs its own alert"}
+  - {what: Alertmanager cuts a long list, handling: The triage channel is told how many alerts are missing}
+idempotency: The delivery is claimed in Postgres by a hash of its receiver, group and alerts. A finished copy is ignored for 4 minutes, which is shorter than Alertmanager's default 5 minute group interval, so real repeats still count. State is written after messages, so a crash repeats a message rather than losing it.
+security: The webhook needs a token, because anyone who can post to it can page people. The PagerDuty routing key lives in a credential, not in the workflow. Alert text is escaped before it reaches Slack. All queries use parameters.
+limits: It decides who hears about an alert, not whether the alert is right. It acts only when Alertmanager sends something, so a reminder or the end of a maintenance window waits for the next repeat. It does not link different alerts that share a cause, except when they arrive together in one group.
+metrics: [Pages per on-call shift, Share of deliveries that sent nothing, Alerts marked unstable each week, Alerts without an owner, Minutes from first firing to page]
+setup:
+  - "Run [schema.sql](schema.sql) in PostgreSQL 14 or later. Then fill service_routes with service, team, Slack channel and tier."
+  - "In Alertmanager add a webhook receiver with the workflow's production URL, send_resolved: true and http_config.authorization with your token. Set repeat_interval to 1h, because this flow now decides who hears a repeat."
+  - "Connect the webhook's Header Auth credential: name Authorization, value Bearer and your token."
+  - "In PagerDuty create an Events API v2 integration. Store its key in a Custom Auth credential as {\"body\": {\"routing_key\": \"...\"}} and use it on both PagerDuty nodes. The Python and Rust versions read PAGERDUTY_ROUTING_KEY and DATABASE_URL."
+  - "Set the triage and platform channels in Settings and connect Slack and Postgres."
+  - "Run it for a week next to your current route. Read alert_decisions, adjust the limits, then switch over."
+  - "Delete alert_deliveries rows older than a week with a nightly job."
+sources:
+  - {title: "Prometheus: Alertmanager configuration", url: "https://prometheus.io/docs/alerting/latest/configuration/", note: "Webhook payload, send_resolved, max_alerts, and the 5 minute group and 4 hour repeat defaults"}
+  - {title: "Alertmanager source: notify/util.go", url: "https://raw.githubusercontent.com/prometheus/alertmanager/main/notify/util.go", note: "Retries 5xx answers and not 4xx ones, which decides how this flow answers"}
+  - {title: "PagerDuty: send an alert event", url: "https://docs.pagerduty.com/developer/send-alert-event", note: "Endpoint, event fields and the 255 character limit on dedup_key"}
+  - {title: "Google SRE workbook: Being on-call", url: "https://sre.google/workbook/on-call/", note: "Counts one incident per problem, however many alerts fired, and targets at most two per shift"}
+  - {title: "Shinken: detection and handling of state flapping", url: "https://shinken.readthedocs.io/en/latest/07_advanced/flapping.html", note: "Separate start and stop thresholds, with notifications held in between"}
+  - {title: "Rootly: alert deduplication", url: "https://docs.rootly.com/alerts/alert-deduplication", note: "How a commercial tool does it today, and why keys must avoid text and timestamps"}

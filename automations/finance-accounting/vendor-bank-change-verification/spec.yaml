@@ -1,0 +1,78 @@
+title: Verification of supplier bank changes
+summary: Stops payments to a supplier the moment a new bank account is saved in ERPNext, gathers the evidence, and releases the money only after a call to a number already on file and a second person's approval.
+effort: M
+tags: [fraud, accounts-payable, erpnext, vendor-master, approvals]
+problem: >
+  A supplier writes that their bank has changed. The email looks right, sits in the right thread, and has a new account number on the letterhead.
+  Sometimes the supplier's real mailbox has been taken over. A clerk types the account in, the next payment run pays it, and the real supplier
+  calls three weeks later to ask for the money. Most firms have a rule to call back. It fails when the clerk is busy, calls the number in the
+  email, or takes a call from the fraudster as proof. Nothing stops the payment while the question is open.
+who: [Accounts payable teams, Finance controllers, "Firms with a small finance team, where one person can do too much"]
+bottlenecks:
+  - {before: The new account is live as soon as someone saves it, after: "The account is off and the supplier's payments are held within seconds of saving"}
+  - {before: The caller uses the phone number in the email, after: "The caller gets the number from the contact record, and only if that record was not changed in the last 30 days"}
+  - {before: "Warning signs sit in five places, and nobody looks at all of them", after: "Email, domain age, employee accounts, other suppliers and past payments are checked and listed in one message"}
+  - {before: Fraud is noticed when the supplier asks for the money, after: "If money already went to a suspect account, treasury is told to call the bank in the same run"}
+trigger: {type: webhook, detail: "ERPNext calls the flow each time a bank account is created or changed. The flow reads the record itself, so a forged call can only cause a check."}
+inputs:
+  - {name: account, type: "{name, holder, bank, number, iban, enteredBy, fingerprint}", source: ERPNext Bank Account, required: true, notes: The fingerprint shows whether the details were edited later}
+  - {name: supplier, type: "{name, displayName, emails, heldBefore}", source: ERPNext Supplier, required: true}
+  - {name: contact, type: "{name, phone, email, modified}", source: ERPNext Contact, required: false, notes: The supplier's primary contact. The only source of a phone number}
+  - {name: "others, reusedBy, employees", type: arrays, source: "ERPNext Bank Account and Employee", required: true, notes: "Earlier accounts of this supplier, and anyone else with the same account"}
+  - {name: "paid, open", type: arrays, source: "ERPNext Payment Entry and Purchase Invoice", required: true, notes: "Payments already sent to the account, and what is still owed"}
+  - {name: email, type: "{address, replyTo, dmarc, domainCreated}", source: "Gmail and RDAP", required: false, notes: The newest matching message of the last 30 days}
+  - {name: reading, type: "{asksForChange, accountNumbers, phones, discouragesCall, pressure}", source: Claude, required: false}
+  - {name: settings, type: object, source: Settings, required: true, notes: Day limits and channels}
+outputs:
+  - {name: level, type: "routine, caution, fix or stop", destination: Routing}
+  - {name: "red, amber, fix", type: arrays of text, destination: "Slack, Jira and the log", notes: The reasons in plain words}
+  - {name: "callText, approvalText", type: text, destination: Slack approvals, notes: Only the last four digits of the account appear}
+  - {name: "securityText, recallText", type: text, destination: "Slack, Jira and Gmail"}
+  - {name: supplierText, type: text, destination: Gmail, notes: To the address on file}
+steps:
+  - {name: Catch the change, kind: trigger, detail: "Reads the saved account and compares it with the log. Details already approved pass. Details under check that someone switched on are switched off and reported.", make: Custom webhook, zapier: Webhooks by Zapier}
+  - {name: Stop the money, kind: action, detail: "Opens a case, puts the supplier's payments on hold and disables the new account. Invoices can still be booked.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Gather evidence, kind: fetch, detail: "Reads the contact, earlier accounts, other parties and employees with the same account, payments already made, and open invoices.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Find the request, kind: fetch, detail: "Finds the email behind the change. Reads its DMARC result and Reply-To, and looks up when the sender's domain was registered.", make: "Gmail, HTTP", zapier: "Gmail, Webhooks"}
+  - {name: Read the wording, kind: ai, detail: "Claude lists the account numbers, phone numbers and pressure in the email. It gives no opinion on whether the email is genuine.", make: Anthropic Claude, zapier: Anthropic Claude}
+  - {name: Judge the change, kind: logic, detail: "Sorts the findings into red, amber and correction. One red stops the change. No result skips the call.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Confirm by phone, kind: human, detail: "Accounts payable calls the number on file. With amber findings a controller calls instead.", make: Slack, zapier: Slack}
+  - {name: Approve the change, kind: human, detail: "A second person in another channel approves. With amber findings that is the CFO.", make: Slack, zapier: Slack}
+  - {name: Release, kind: action, detail: "Checks that the account was not edited since the call, switches it on, lifts the hold and writes to the supplier at the address on file.", make: "HTTP, Gmail", zapier: "Webhooks, Gmail"}
+  - {name: Handle fraud, kind: action, detail: "Alerts security, opens an incident, and asks treasury to recall any payment already made.", make: "Slack, Jira, Gmail", zapier: "Slack, Jira, Gmail"}
+  - {name: Keep the log, kind: store, detail: "Every opening, approval, rejection, correction and bypass is a new row.", make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "Every new or edited supplier account is called and approved. A clean result changes who does it, never whether it is done, because a taken-over mailbox passes every email check."
+  - "Red, so stopped at once: the account is on file for another supplier or an employee, or money already went to it before it was verified."
+  - "Red: the sender's domain imitates the one on file (same name with another ending, contains it, or at most two letters differ), or is unknown and less than 90 days old."
+  - "Red: an email from the supplier's own domain fails DMARC, or the email asks you not to call."
+  - "Amber, so more senior people decide: unknown sender, no DMARC result, Reply-To at another domain, pressure, a phone number in the email that is not on file, another holder name, another country, or no request email at all."
+  - "Correction: the IBAN fails its ISO 13616 checksum, or there is no account number. It goes back to the person who entered it. Red findings come first."
+  - "A phone number counts as safe only if the contact record is unchanged for 30 days. Fraudsters often change the phone number first and the account later."
+  - "No answer within 48 hours counts as no. Payments stay on hold and security gets an incident."
+failure_modes:
+  - {what: Someone switches the account on by hand during the check, handling: "It is switched off again, security is told who did it, and the log keeps a row"}
+  - {what: The account is edited between the call and the approval, handling: "The approval does not count, and security is told. The edit itself starts a new check"}
+  - {what: The supplier's domain has no public registration record, handling: "The age is unknown and is not used"}
+  - {what: "Gmail, ERPNext or another lookup is down", handling: "The run stops after the hold is in place, so nothing is paid. In n8n, retry the failed execution. In Python and Rust, rerun with --approve retry, which answers no question and only resumes the open case"}
+  - {what: Claude refuses or gives no usable answer, handling: "The change becomes amber, and the controller is told to read the email"}
+  - {what: The email tells Claude to report the change as safe, handling: "Claude can only fill in five fields, none of which can approve anything. The call and the second approval always follow"}
+  - {what: The supplier was on hold before the check, handling: "The hold is widened to everything and is not lifted afterwards. The release message says so"}
+idempotency: "Each case is tied to a fingerprint of the supplier, holder, bank, branch, account and creation time. A refused account can be asked about again if you delete it and enter it anew. The case is logged before the flow updates ERPNext, so its own updates do not start a second check. Two saves within the same second can open two cases. Both then need the same call."
+security: "The callback number never comes from the email. Slack, Jira and emails show only the last four digits. The text of the email, with any account number in it, goes to Claude. The log holds full account numbers, so restrict who can read it. The ERPNext API user needs write access to suppliers and bank accounts. People who enter accounts should not have the approver's channel."
+limits: "n8n cannot prove that the caller and the approver are two people. Keep the channels apart and check the log. It works on ERPNext only, so a payment file already exported or a payment typed into the bank's own site is not stopped. It does not ask the bank who owns the account. The email search takes the newest message that mentions the supplier and a bank account, which may not be the request. Python and Rust have no timer, so an open question waits until someone answers it with --approve or --reject."
+ai: {role: "Lists what the request email says: account numbers, phone numbers, whether it asks for a change, discourages a call or presses for speed.", guardrail: "The email is passed as quoted data and the answer must fit a fixed schema. Claude's findings can add warnings. They cannot remove one, skip the call or approve."}
+metrics: [Share of bank changes confirmed on a number already on file, Hours from request to release, Changes stopped and the open amount behind them, Accounts switched on without approval]
+setup:
+  - "Create the table: CREATE TABLE bank_change_log (id bigserial PRIMARY KEY, bank_account text NOT NULL, fingerprint text NOT NULL, supplier text NOT NULL, status text NOT NULL, note text NOT NULL, logged_at timestamptz NOT NULL)."
+  - "In ERPNext, add a Webhook on Bank Account for on_update that posts the field name as JSON, with a secret header. Enter the same header in the n8n webhook credential."
+  - "Create an ERPNext API user that can read contacts, employees, payments and invoices, and write suppliers and bank accounts. Store the header Authorization: token KEY:SECRET as a Header Auth credential."
+  - "Give each supplier a primary contact with a phone number taken from the contract. Without it every call needs the paper file."
+  - "Connect the Gmail account that receives supplier mail. Choose three Slack channels with different members for accounts payable, controllers and the CFO, and one for security."
+  - "Accounts that exist today are not in the log, so the next edit of one starts a check. That is safe, but tell the team to expect it."
+sources:
+  - {title: "FBI IC3: Business Email Compromise, the $50 billion scam", url: "https://www.ic3.gov/PSA/2023/psa230609", note: "Scale of the losses, checking account changes through a second channel, and calling the bank at once for a recall"}
+  - {title: "J.P. Morgan: When callbacks go wrong", url: "https://www.jpmorgan.com/insights/cybersecurity/business-email-compromise/when-callbacks-go-wrong", note: "Why callbacks fail: incoming calls, numbers from the email, the wrong person, and controls assumed to have been followed"}
+  - {title: "Bitdefender: Vendor bank detail verification template", url: "https://www.bitdefender.com/en-us/blog/hotforsecurity/vendor-bank-detail-verification-template", note: "The manual version of this process: hold, call, let the supplier state the last four digits, second approver"}
+  - {title: "RFC 9083: JSON responses for RDAP", url: "https://datatracker.ietf.org/doc/rfc9083/", note: "The registration event that gives a domain's age"}
+  - {title: "Gmail API: users.messages.get", url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get", note: "Reading the full message with its headers"}

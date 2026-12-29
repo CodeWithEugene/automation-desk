@@ -1,0 +1,224 @@
+nodes:
+  - name: Delivery arrives
+    section: 1. Receive the delivery
+    type: webhook
+    params: {httpMethod: POST, path: raster-delivery, authentication: headerAuth}
+    note: A small script on the file server sends gdalinfo -json -stats for each file
+  - name: Settings
+    type: set
+    json: {slackChannel: "#gis-deliveries", managerEmail: project-manager@example.com, sheetId: YOUR_SHEET_ID, jiraProjectId: "10000", jiraIssueTypeId: "10001", limits: {crsMarginDeg: 1, maxDriftPixels: 0.1, maxGridOffsetPixels: 0.01, overviewPixels: 2048, maxOverlapPct: 0.1, maxReturns: 2}}
+  - name: Check request
+    type: code
+    note: File names and IDs end up in messages, so only plain characters pass
+    code: |
+      const now = new Date().toISOString();
+      const d = $('Delivery arrives').first().json.body;
+      const plain = (v) => typeof v === 'string' && /^[A-Za-z0-9._\/-]{1,200}$/.test(v);
+      const problems = [];
+      if (!plain(d.deliveryId)) problems.push('deliveryId is missing or has unusual characters');
+      if (!plain(d.project)) problems.push('project is missing or has unusual characters');
+      if (!Number.isInteger(d.revision) || d.revision < 1) problems.push('revision must be a whole number from 1');
+      const files = Array.isArray(d.files) ? d.files : [];
+      if (!files.length) problems.push('the delivery lists no files');
+      files.forEach((f, i) => {
+        if (!plain(f.name)) problems.push(`file ${i + 1} has no name or unusual characters in it`);
+        else if (!/^[0-9a-f]{64}$/.test(f.sha256 ?? '')) problems.push(`${f.name} has no SHA-256 checksum`);
+        else if (!Array.isArray(f.gdalinfo?.size) || !Array.isArray(f.gdalinfo?.bands)) problems.push(`${f.name} has no gdalinfo report`);
+      });
+      return [{ json: { now, ok: problems.length === 0, problems: problems.slice(0, 10), project: d.project, deliveryId: d.deliveryId, revision: d.revision, files: problems.length ? [] : files } }];
+  - {name: "Request is usable?", type: if, when: $json.ok}
+  - name: Report bad request
+    type: slack
+    after: "Request is usable?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: A raster delivery could not be read:\n{{ $json.problems.map((p) => '- ' + p).join('\\n') }}"}
+
+  - name: Read the order
+    section: 2. Find the order and its history
+    type: postgres
+    after: "Request is usable?:true"
+    always: true
+    note: One row for each product the supplier owes
+    params:
+      operation: executeQuery
+      query: >-
+        SELECT product, file_prefix, epsg, pixel_size::float8 AS pixel_size, origin_x::float8 AS origin_x, origin_y::float8 AS origin_y, nodata, data_type, bands, unit, min_value::float8 AS min_value, max_value::float8 AS max_value,
+        min_valid_pct::float8 AS min_valid_pct, min_coverage_pct::float8 AS min_coverage_pct, aoi, resampling, compression, supplier_email FROM raster_products WHERE project = $1 ORDER BY product
+      options: {queryReplacement: "={{ [$json.project] }}"}
+  - name: Read earlier revisions
+    type: postgres
+    after: "Request is usable?:true"
+    always: true
+    params:
+      operation: executeQuery
+      query: SELECT revision, status, files FROM raster_deliveries WHERE project = $1 AND delivery_id = $2 ORDER BY revision
+      options: {queryReplacement: "={{ [$json.project, $json.deliveryId] }}"}
+  - name: Wait for order and history
+    type: merge
+    after: [Read the order, Read earlier revisions]
+    params: {}
+  - name: Compare with history
+    type: code
+    code: |
+      const request = $('Check request').first().json;
+      const products = $('Read the order').all().map((i) => i.json).filter((p) => p.product);
+      const earlier = $('Read earlier revisions').all().map((i) => i.json).filter((r) => r.revision);
+      const same = earlier.find((r) => r.revision === request.revision);
+      const codes = new Set(products.map((p) => p.epsg));
+      for (const f of request.files) if (f.gdalinfo.stac?.['proj:epsg']) codes.add(f.gdalinfo.stac['proj:epsg']);
+      return [{ json: {
+        state: same ? 'repeat' : products.length ? 'new' : 'no-order', status: same ? same.status : '', project: request.project, deliveryId: request.deliveryId, revision: request.revision, products,
+        returns: earlier.filter((r) => r.status === 'returned').length, faultyHashes: earlier.filter((r) => r.status === 'returned').flatMap((r) => r.files.filter((f) => f.faulty).map((f) => f.sha256)), codes: [...codes].sort((a, b) => a - b).map((epsg) => ({ epsg })),
+      } }];
+  - {name: "What is it?", type: switch, route: "['new', 'repeat', 'no-order'].indexOf($json.state)", outputs: 3}
+  - name: Say it was checked
+    type: slack
+    after: "What is it?:1"
+    note: A new check needs a new revision number
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "={{ $json.project }} delivery {{ $json.deliveryId }}, revision {{ $json.revision }} was checked before. Result: {{ $json.status }}. Send changed files as a new revision."}
+  - name: Ask for an order
+    type: slack
+    after: "What is it?:2"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: {{ $json.project }} delivery {{ $json.deliveryId }} arrived, but the project has no products in raster_products. Add them and send the delivery again."}
+
+  - name: One item per CRS
+    section: 3. Check against the order
+    type: splitOut
+    after: "What is it?:0"
+    params: {fieldToSplitOut: codes, options: {}}
+  - name: Fetch CRS definition
+    type: httpRequest
+    note: Gives the area where the system is used, which exposes wrong labels
+    params:
+      url: "=https://spatialreference.org/ref/epsg/{{ $json.epsg }}/projjson.json"
+      options: {response: {response: {neverError: true}}, batching: {batch: {batchSize: 2, batchInterval: 1000}}}
+  - name: Build input
+    type: code
+    code: |
+      const order = $('Compare with history').first().json;
+      const request = $('Check request').first().json;
+      const definitions = $input.all().map((i) => i.json);
+      // The order and GDAL both may write no-data as text, for example "NaN".
+      const nodata = (v) => (v === null || v === undefined || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : 'NaN');
+      const stat = (v) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+      const describe = ({ name, sha256, gdalinfo: g }) => {
+        const ring = g.wgs84Extent?.coordinates?.[0]?.slice(0, 4);
+        const mean = (n) => ring.reduce((s, c) => s + c[n], 0) / ring.length;
+        return {
+          name, sha256, width: g.size[0], height: g.size[1], hasCrs: Boolean(g.coordinateSystem?.wkt), epsg: g.stac?.['proj:epsg'] ?? null, geo: g.geoTransform ?? null, center: ring?.length ? [mean(0), mean(1)] : null,
+          pixelIs: g.metadata?.['']?.AREA_OR_POINT ?? '', compression: g.metadata?.IMAGE_STRUCTURE?.COMPRESSION ?? null, overviews: (g.bands[0]?.overviews ?? []).length > 0,
+          bands: g.bands.map((b) => {
+            const stats = b.metadata?.[''] ?? {}; // exact, where minimum and maximum are rounded to 3 decimals
+            return { type: b.type, nodata: nodata(b.noDataValue), min: stat(stats.STATISTICS_MINIMUM ?? b.minimum), max: stat(stats.STATISTICS_MAXIMUM ?? b.maximum), validPct: stat(stats.STATISTICS_VALID_PERCENT), unit: b.unit ?? '', scale: b.scale ?? 1, offset: b.offset ?? 0 };
+          }),
+        };
+      };
+      return [{ json: {
+        now: request.now, delivery: { id: request.deliveryId, project: request.project, revision: request.revision, supplier: order.products[0].supplier_email, files: request.files.map(describe) },
+        products: order.products.map((p) => ({
+          product: p.product, filePrefix: p.file_prefix, epsg: p.epsg, pixelSize: p.pixel_size, originX: p.origin_x, originY: p.origin_y, nodata: nodata(p.nodata), dataType: p.data_type, bands: p.bands, unit: p.unit ?? '',
+          minValue: p.min_value, maxValue: p.max_value, minValidPct: p.min_valid_pct, minCoveragePct: p.min_coverage_pct, aoi: p.aoi, resampling: p.resampling, compression: p.compression ?? '',
+        })),
+        crs: order.codes.map((c, i) => ({ epsg: c.epsg, bbox: definitions[i]?.bbox })).filter((c) => c.bbox)
+          .map((c) => ({ epsg: c.epsg, bbox: [c.bbox.west_longitude, c.bbox.south_latitude, c.bbox.east_longitude, c.bbox.north_latitude] })),
+        history: { returns: order.returns, faultyHashes: order.faultyHashes }, settings: $('Settings').first().json.limits,
+      } }];
+  - {name: Judge the delivery, type: logic}
+  - {name: Route by result, type: switch, route: "['accepted', 'review', 'returned'].indexOf($json.status)", outputs: 3}
+
+  - name: Ask GIS lead
+    section: 4. Decide on concessions
+    type: slack
+    after: "Route by result:1"
+    note: Serious but repairable faults. A person may accept them
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.summary }}\n\n{{ $json.letter }}\n\nAccept it with these faults? If not, it goes back to the supplier."
+      approvalOptions: {values: {approvalType: double}}
+  - {name: "Accept with faults?", type: if, when: "$json.data.approved === true"}
+
+  - name: Write acceptance
+    section: 5. Accept
+    type: code
+    after: ["Route by result:0", "Accept with faults?:true"]
+    code: |
+      const r = $('Judge the delivery').first().json;
+      const d = $('Compare with history').first().json;
+      const status = r.status === 'review' ? 'accepted with faults' : 'accepted';
+      return [{ json: {
+        status, to: d.products[0].supplier_email, subject: `${r.label}: ${status}`, text: [r.summary, '', ...(r.letter ? ['Notes:', r.letter] : ['No findings.'])].join('\n'),
+        rows: r.files.map((f) => ({ project: d.project, deliveryId: d.deliveryId, revision: d.revision, product: f.product, file: f.name, sha256: f.sha256, result: f.result, notes: f.codes, checkedAt: $('Check request').first().json.now })),
+      } }];
+  - name: Tell supplier it is accepted
+    type: gmail
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Post acceptance
+    type: slack
+    after: Write acceptance
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:white_check_mark: *{{ $json.subject }}*\n{{ $json.text }}"}
+  - name: Open publishing task
+    type: jira
+    after: Write acceptance
+    note: Load into the map server and catalogue
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "=Publish {{ $('Judge the delivery').first().json.label }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - name: One item per file
+    type: splitOut
+    after: Write acceptance
+    params: {fieldToSplitOut: rows, options: {}}
+  - name: Add to raster register
+    type: googleSheets
+    params:
+      operation: append
+      documentId: {__rl: true, mode: id, value: "={{ $('Settings').first().json.sheetId }}"}
+      sheetName: {__rl: true, mode: name, value: Register}
+      columns: {mappingMode: autoMapInputData, value: {}}
+
+  - name: Write return
+    section: 6. Return to the supplier and record the result
+    type: code
+    after: ["Route by result:2", "Accept with faults?:false"]
+    code: |
+      const r = $('Judge the delivery').first().json;
+      const d = $('Compare with history').first().json;
+      return [{ json: {
+        status: 'returned', escalate: r.escalate, to: d.products[0].supplier_email, subject: `${r.label}: please correct and send again`,
+        text: [r.summary, '', 'Please correct:', r.letter, '', `Send the corrected files as revision ${d.revision + 1}. In the commands, INPUT, OUTPUT and FILE stand for your file names.`].join('\n'),
+      } }];
+  - name: Send findings to supplier
+    type: gmail
+    params: {sendTo: "={{ $json.to }}", subject: "={{ $json.subject }}", emailType: text, message: "={{ $json.text }}"}
+  - name: Open rework task
+    type: jira
+    after: Write return
+    params:
+      project: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraProjectId }}"}
+      issueType: {__rl: true, mode: id, value: "={{ $('Settings').first().json.jiraIssueTypeId }}"}
+      summary: "={{ $json.subject }}"
+      additionalFields: {description: "={{ $json.text }}"}
+  - name: Post return
+    type: slack
+    after: Write return
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:x: *{{ $json.subject }}*\n{{ $json.text }}"}
+  - {name: "Returned too often?", type: if, after: Write return, when: $json.escalate}
+  - name: Email project manager
+    type: gmail
+    after: "Returned too often?:true"
+    note: The third failed revision is a contract matter
+    params: {sendTo: "={{ $('Settings').first().json.managerEmail }}", subject: "=Repeated failure: {{ $('Judge the delivery').first().json.label }}", emailType: text, message: "=This delivery has now been returned {{ $('Compare with history').first().json.returns + 1 }} times.\n\n{{ $json.text }}"}
+
+  - name: Save result
+    type: postgres
+    after: [Write acceptance, Write return]
+    note: Runs last, so a failed run can be repeated
+    params:
+      operation: executeQuery
+      query: >-
+        INSERT INTO raster_deliveries (project, delivery_id, revision, status, checked_at, files, findings) VALUES ($1, $2, $3::int, $4, $5::timestamptz, $6::jsonb, $7::jsonb)
+        ON CONFLICT (project, delivery_id, revision) DO NOTHING RETURNING revision
+      options:
+        queryReplacement: "={{ [$('Compare with history').first().json.project, $('Compare with history').first().json.deliveryId, $('Compare with history').first().json.revision, $json.status, $('Check request').first().json.now, JSON.stringify($('Judge the delivery').first().json.files), JSON.stringify($('Judge the delivery').first().json.groups)] }}"

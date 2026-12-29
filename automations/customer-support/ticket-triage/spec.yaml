@@ -1,0 +1,78 @@
+title: Support ticket triage with checked evidence
+summary: Reads each new Zendesk ticket, picks the team and priority, proves every reason with a quote from the ticket, and asks a person whenever the proof is missing.
+effort: M
+tags: [zendesk, triage, routing, claude, on-call]
+problem: >
+  New tickets land in one queue and somebody has to read each one to decide who gets it and how fast.
+  Customers write URGENT on password questions and mention lost data in the fourth paragraph. Keyword rules miss both.
+  A language model reads better, but it can be sure and wrong, it can be talked round by text in the ticket, and a wrong label
+  hides a serious ticket in a slow queue. Meanwhile an agent may already have picked the ticket up.
+who: [Support leads, On-call engineers, Support operations]
+bottlenecks:
+  - {before: A person opens every ticket to choose a team, after: Clear tickets are routed at once and only doubtful ones reach the triage lead}
+  - {before: Priority follows whoever shouts loudest, after: "High and urgent need a verified quote such as lost data. Tone alone changes nothing"}
+  - {before: One outage produces fifty separate pages, after: Outage reports that match an open incident are tagged with it and do not page again}
+  - {before: An urgent ticket sits because everyone assumes someone else has it, after: The owner is checked after 15 minutes and managers are told if there is none}
+trigger: {type: webhook, detail: "A Zendesk trigger posts ticket_id when a ticket is created, or when the customer replies and the tag triaged is still missing. Finished, owned and machine-written tickets are logged as skipped."}
+inputs:
+  - {name: ticket, type: "{id, subject, text, priority, groupId, tags, updatedAt}", source: Zendesk, required: true, notes: "text holds only the customer's own public comments, cut at 8,000 characters"}
+  - {name: customer, type: "{name, tier}", source: Zendesk organisation, required: true, notes: "tier comes from the organisation field support_tier and is standard when empty"}
+  - {name: recentTickets, type: "array of {id, subject, status, createdAt}", source: Zendesk, required: true, notes: Same requester. Used to spot duplicates}
+  - {name: incidents, type: "array of {id, name, url}", source: Statuspage, required: true, notes: Open incidents only}
+  - {name: answer, type: "{category, secondCategory, confidence, signals, incidentId, summary}", source: Claude, required: true, notes: Each signal has a kind and a quote}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Team for each category, minConfidence (0.8), duplicateDays (7), priorityTiers"}
+  - {name: now, type: ISO time, source: Clock, required: true}
+outputs:
+  - {name: route, type: "auto, review or urgent", destination: Routing}
+  - {name: category and groupId, type: text and number, destination: Zendesk, notes: The triage group when no team matches}
+  - {name: priority, type: "low, normal, high or urgent", destination: Zendesk, notes: Never lower than the ticket already has}
+  - {name: addTags, type: array, destination: Zendesk, notes: "triaged, the category, a matching incident, possible-duplicate"}
+  - {name: note, type: text, destination: Private comment, notes: "Summary, quotes and open doubts"}
+  - {name: message, type: text, destination: Slack, notes: Customer text is escaped}
+  - {name: issues, type: array, destination: "Slack and Google Sheet", notes: Why a person should look}
+steps:
+  - {name: Ticket event, kind: trigger, detail: A Zendesk webhook sends the ticket number., make: Webhooks, zapier: Webhooks by Zapier}
+  - {name: Screen, kind: decision, detail: "Skips tickets that are tagged triaged, owned, solved, or automatic replies.", make: Zendesk and Filter, zapier: Zendesk and Filter}
+  - {name: Gather context, kind: fetch, detail: "Reads the comments, the customer's support tier, their recent tickets and the open incidents on the status page.", make: "Zendesk and HTTP", zapier: "Zendesk and Webhooks"}
+  - {name: Classify, kind: ai, detail: "Claude names a category and lists facts such as data loss, each with the exact words that show it.", make: Anthropic Claude, zapier: Anthropic (Claude)}
+  - {name: Check and decide, kind: logic, detail: "Looks up every quote in the ticket, checks team and incident, then sets priority by fixed rules.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Alert on-call, kind: action, detail: Urgent tickets reach on-call in Slack before anything else happens., make: Slack, zapier: Slack}
+  - {name: Ask the triage lead, kind: human, detail: "Doubtful tickets show the suggestion with the reasons for doubt. No, or silence for 2 hours, sends the ticket to the manual queue.", make: Slack, zapier: Slack}
+  - {name: Update the ticket, kind: action, detail: "Sets team, priority and tags and adds a private note, unless somebody changed the ticket in the meantime.", make: Zendesk, zapier: Zendesk}
+  - {name: Log, kind: store, detail: Records outcome and confidence for later comparison with where the ticket ended up., make: Google Sheets, zapier: Google Sheets}
+  - {name: Check the owner, kind: decision, detail: Looks at urgent tickets again after 15 minutes and tells managers if nobody has taken them., make: Sleep and Zendesk, zapier: Delay and Zendesk}
+decision_rules:
+  - "A signal counts only if its quote of 8 or more characters is found in the ticket. Case, spacing and curly quotes are ignored."
+  - "Urgent: a verified report of data loss, a security breach, or an outage that is not on the status page yet. It pages even when other checks fail, because a false page costs less than a missed one."
+  - "High: many users blocked, a payment problem, or an outage that matches an open incident. Otherwise normal, and low for how-to questions and feature requests."
+  - An enterprise customer moves up one step from low or normal, so the tier alone never makes a ticket urgent.
+  - "A person decides when Claude gave no answer, confidence is below 0.8, a quote cannot be found, the category has no team, two teams are needed, the ticket is marked urgent without evidence, or it has no text."
+  - A verified security report goes to the security team whatever category was suggested.
+  - "The same subject from the same person in the last 7 days, still open, is marked as a possible duplicate. Tickets are never merged automatically."
+ai:
+  role: Claude picks a category, copies out the sentences that show business impact, matches the ticket to an open incident and writes a one-line summary.
+  guardrail: The model never sets priority, sends a reply or closes anything. Its quotes, category and incident number are checked by code, and an answer that fails a check goes to a person. The ticket is passed as data with an instruction to ignore commands in it.
+failure_modes:
+  - {what: Claude is down or declines the ticket, handling: "The triage lead is asked in Slack and sees the reason. Whatever they answer, the ticket goes to the triage group. Nothing is paged, because no emergency could be read"}
+  - {what: An agent or customer changes the ticket during the run, handling: "Zendesk answers 409 to the safe update and nothing is overwritten. A customer reply fires the trigger again"}
+  - {what: A real emergency is described without a clear sentence, handling: "No signal is verified, so it is not paged. Low confidence usually sends it to the triage lead. Review missed cases each month"}
+  - {what: The status page is down, handling: "The request is tried three times in n8n, then the run fails and the ticket stays untagged in the default queue. Set an n8n error workflow, and keep a Zendesk view of untagged tickets"}
+  - {what: A ticket contains only a screenshot, handling: "There is no text to check, so a person is asked"}
+idempotency: The tag triaged is written in the same update as the team and priority, so a second event is skipped. If the update fails, a repeated run can alert on-call a second time.
+security: "Ticket text goes to the Claude API, so check your data agreement first and turn on Zendesk's card number redaction. Internal notes are never sent. The webhook needs a header secret. Use a Zendesk agent account that cannot delete tickets."
+limits: "The confidence figure is the model's own estimate and is not calibrated. 0.8 is a starting point to adjust from your log. Attachments and images are not read. A quote proves that the customer wrote the words, not that they are true. The category list is written in the schema and in Settings, so change both."
+metrics: [Share of tickets moved to another group after triage, Share sent to the triage lead, "Minutes from arrival to first owner, by priority", Urgent tickets that were found late]
+setup:
+  - "In Zendesk create a webhook to the n8n URL with a header secret, and a trigger for new tickets and customer replies where the tags do not contain triaged. Send {\"ticket_id\": \"{{ticket.id}}\"}."
+  - "Add a text field with the key support_tier to organisations, and put your group numbers in Settings."
+  - "Point statusUrl at your Statuspage. With another provider, replace that request."
+  - "Create a Google Sheet with a tab Triage: loggedAt, ticketId, outcome, category, priority, confidence, reasons."
+  - "Connect Zendesk, Anthropic, Slack and Google Sheets. For Python and Rust, ZENDESK_EMAIL_TOKEN is the agent address followed by /token."
+  - "Start with minConfidence at 1.1 so that every ticket goes to the triage lead except proven emergencies. Lower it once the suggestions hold up."
+sources:
+  - {title: "Claude docs: ticket routing guide", url: "https://platform.claude.com/docs/en/about-claude/use-case-guides/ticket-routing", note: "Covers emotion overriding intent and several issues in one ticket, and suggests measuring the rerouting rate"}
+  - {title: "Zendesk: intelligent triage use cases and workflows", url: "https://support.zendesk.com/hc/en-us/articles/5222280338202-Intelligent-triage-use-cases-and-workflows", note: "The built-in paid alternative, which routes by topic, sentiment and language, and leaves the confidence limit to you"}
+  - {title: "Zendesk: creating and updating tickets", url: "https://developer.zendesk.com/documentation/ticketing/managing-tickets/creating-and-updating-tickets/", note: "How safe_update and updated_stamp prevent overwriting another change"}
+  - {title: "Zendesk API: ticket comments", url: "https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_comments/", note: "Fields that separate public replies from internal notes"}
+  - {title: "Claude docs: structured output schema rules", url: "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules", note: "Number ranges are not supported in the schema, so the confidence range is checked in code"}
+  - {title: "n8n template 3868: ticket triage with Jira and AI", url: "https://n8n.io/workflows/3868", note: "A popular simpler version"}

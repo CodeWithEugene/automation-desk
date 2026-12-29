@@ -1,0 +1,66 @@
+title: Exchange rates into QuickBooks for every calendar day
+summary: Writes the central bank rate your policy names into QuickBooks for every day since the last run, fills weekends and holidays, and asks the controller before a doubtful rate is used.
+effort: M
+tags: [fx, quickbooks, ecb, month-end, multicurrency]
+problem: >
+  Companies that trade in several currencies must translate at the rate their accounting policy names, often the ECB or a national bank.
+  QuickBooks fills in rates of its own, so somebody types the official rates over them. Central banks publish nothing at weekends and on holidays,
+  and quote in the opposite direction to the ledger. The usual accidents are a missing month-end rate, a rate typed upside down,
+  and a gap nobody saw until revaluation.
+who: [Controllers with foreign currency ledgers, Bookkeepers for multi-entity groups, Finance operations teams]
+bottlenecks:
+  - {before: Someone copies rates from a central bank page into QuickBooks, after: "The run finds every missing day per currency and writes it, also after a week offline"}
+  - {before: "Saturday, Sunday and holidays keep whatever rate QuickBooks had", after: "Those days carry the last published rate, up to 4 days, and the publication date is stored beside it"}
+  - {before: An inverted or mistyped rate is found at revaluation, after: "Each rate is compared with the previous one, its peg and a second source before it is posted"}
+  - {before: Auditors ask where a rate came from, after: "Every row names the bank, the publication date and whether a person approved it"}
+trigger: {type: schedule, detail: "At 15:30, 18:30 and 21:30 UTC every day. The ECB publishes around 16:00 CET on working days. A run with nothing to do stops early."}
+inputs:
+  - {name: today, type: date, source: Clock, required: true}
+  - {name: homeCurrency, type: text, source: QuickBooks preferences, required: true}
+  - {name: currencies, type: "array of {code, provider, maxMovePct, pegRate, from, lastRate, answer, published, secondRate}", source: "Currencies tab, Postgres, Frankfurter, ExchangeRate-API", required: true, notes: "published and secondRate are foreign units per 1 home unit. lastRate is the reverse, as QuickBooks stores it"}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Maximum age 4 days, source gap 1%, peg drift 0.5%"}
+outputs:
+  - {name: ready, type: "array of {asOf, currency, rate, publishedOn, provider, monthEnd}", destination: QuickBooks and Postgres}
+  - {name: closing, type: array, destination: Closing rates tab, notes: Rows for the last day of a month}
+  - {name: review, type: "array of {currency, publishedOn, rate, reasons}", destination: Controller in Slack}
+  - {name: blocked, type: "array of {currency, problem}", destination: Slack and Jira}
+  - {name: waiting, type: array of currency codes, destination: Nothing, notes: Already asked or refused for this publication}
+steps:
+  - {name: Plan missing days, kind: logic, detail: "Reads the currency policy, the last synced day and the date the books are closed through. Builds one window per currency.", make: "Google Sheets, QuickBooks, PostgreSQL", zapier: "Google Sheets, QuickBooks, Code"}
+  - {name: Stop if complete, kind: decision, detail: Logs an idle run when every currency is up to date or multicurrency is off., make: Router, zapier: Filter}
+  - {name: Collect published rates, kind: fetch, detail: One Frankfurter call returns what each named central bank published on each day. A second source is read for comparison only., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Check every rate, kind: decision, detail: "Inverts the quote, carries it over days without publication, and tests age, movement, direction, peg and source gap.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Write to QuickBooks, kind: action, detail: "Reads the current rate and SyncToken for each day, skips days that already match, and updates the rest.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Remember and report, kind: store, detail: "Stores the rates with their origin, posts a summary and appends month-end rates to the closing table.", make: "PostgreSQL, Slack, Google Sheets", zapier: "PostgreSQL, Slack, Google Sheets"}
+  - {name: Ask the controller, kind: human, detail: "Shows each doubtful rate with the reason. The answer is stored, and the next run writes approved rates.", make: Slack, zapier: Slack}
+  - {name: Raise unusable rates, kind: action, detail: Warns finance and opens one issue per day when a source is silent or a rate looks inverted., make: "Slack, Jira", zapier: "Slack, Jira"}
+decision_rules:
+  - "Rate for QuickBooks = 1 / published quote, rounded to 8 decimals. The published quote is foreign units per 1 home unit."
+  - "A day without publication uses the last earlier one if it is at most 4 days old. That covers Good Friday to Easter Monday, the longest regular ECB pause."
+  - Days on or before the QuickBooks closing date are never touched.
+  - "A move above the currency's own limit since the previous rate needs approval. In December 2025 to December 2026 the largest daily ECB move against the dollar was 1.3% for EUR and 2.5% for JPY, so 2% and 3% are workable starts."
+  - "A gap above 1% to the second source needs approval. On 29 December 2026, 15 major currencies differed by 0.3% or less."
+  - A pegged currency more than 0.5% from its peg needs approval.
+  - "If new rate x old rate is within 5% of 1 and the two are more than 25% apart, the quote is treated as inverted. Nobody can approve it."
+  - An answer counts only for the publication it was given for.
+failure_modes:
+  - {what: QuickBooks fails halfway, handling: Rates are remembered only after all writes. The next run repeats the days and skips those that already match}
+  - {what: Frankfurter is down, handling: Three tries and then the run fails. The next of the three daily runs covers the same days}
+  - {what: The second source is down, handling: Rates go to the controller as having no second source}
+  - {what: A person changed a rate in QuickBooks by hand, handling: Days already synced are not checked again. Delete the row in fx_rates to have it rewritten}
+  - {what: The bank publishes a day late, handling: "The day keeps the carried rate. The new publication is used from its own date onwards, if that date is not synced yet"}
+idempotency: "The primary key of fx_rates is currency and day. Updates that match QuickBooks are skipped. Questions are stored per publication and problems per day, so three runs an evening do not repeat messages in n8n."
+security: "Needs the QuickBooks accounting scope and write access to four tables. No customer data leaves your systems. The rate sources see only currency codes."
+limits: "Changing a rate does not revalue transactions already posted. ECB rates are published for information, so do not use them to price trades. One yes or no covers all rates in a message. In Python and Rust a live run repeats the question until it is answered with --approve or --reject. The QuickBooks fields were taken from a third-party copy of the reference, because Intuit's own page needs a browser."
+metrics: [Days without a policy rate at month end, Rates held and share approved, Days between publication and posting, Largest gap to the second source]
+setup:
+  - "Create a sheet with two tabs. Currencies: code, provider, maxMovePct, pegRate. Closing rates: asOf, currency, rate, publishedOn, provider. Provider is a key from https://api.frankfurter.dev/v2/providers, for example ECB or CBK. pegRate is foreign units per 1 home unit."
+  - "Create the tables. fx_rates: currency text, as_of date, rate numeric, published_on date, provider text, primary key (currency, as_of). fx_reviews: currency text, published_on date, rate numeric, reasons text, decision text, decided_at timestamptz, primary key (currency, published_on). fx_problems: currency text, day date, problem text, primary key (currency, day). fx_runs: id bigserial, ran_at timestamptz, written int, note text."
+  - "Turn on multicurrency in QuickBooks, then connect QuickBooks, Postgres, Google Sheets, Slack and Jira. Put the company ID and channel in Settings."
+  - "Test in a sandbox company with a currency far from 1, such as JPY, and compare one day with the bank's page."
+sources:
+  - {title: "Frankfurter API", url: "https://frankfurter.dev/", note: Central bank rates by provider with the publication date of each}
+  - {title: "ECB euro foreign exchange reference rates", url: "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html", note: "Publication time, closing days and the note that the rates are for information"}
+  - {title: "ERP exchange rate integration", url: "https://allratestoday.com/blog/erp-exchange-rate-integration/", note: "How teams load rates today, and the direction and weekend mistakes they meet"}
+  - {title: "QuickBooks update exchange rate, third-party reference", url: "https://www.withone.ai/knowledge/quickbooks/conn_mod_def%3A%3AGJ6MhAvdnAY%3A%3ALzQAORxRQbe7Pr-zUYXA9g/md", note: "Required fields, the SyncToken rule and the home currency default"}
+  - {title: "ExchangeRate-API open access", url: "https://www.exchangerate-api.com/docs/free", note: "Second source. Free, daily, and asks for attribution where rates are shown"}

@@ -1,0 +1,68 @@
+title: Mean groundwater recharge from climate and soil layers
+summary: Produces the area-weighted mean annual recharge for a set of zones each month, checks it against a second rainfall source and the last published figure, and asks a hydrologist before a doubtful number goes out.
+effort: M
+tags: [gis, hydrology, water-balance, soilgrids, nasa-power]
+problem: >
+  Water-resource teams often have a working GIS script that only its author can run. Each update means
+  downloading climate layers, clipping them, fixing units, running the balance and copying one figure into a report.
+  The figure is hard to defend later. Nobody recorded which months, soils or rainfall source went into it,
+  and two respectable rainfall products can disagree by a third for the same place.
+who: [Hydrogeologists, Basin and county water authorities, Environmental consultants]
+bottlenecks:
+  - {before: One person reruns the GIS steps by hand for every new month, after: "A schedule collects 12 months of climate, fills missing soil values and reruns the same balance"}
+  - {before: Missing months and wrong units surface after the report is out, after: "Gaps and impossible values block the run, name the zone and month, and open an issue"}
+  - {before: Nobody knows whether the rainfall input is right, after: "Every zone is compared with NASA POWER, and large gaps go to a hydrologist with the numbers"}
+  - {before: The figure is published without a range, after: The report states the mean and how far it moves if evapotranspiration is off by 10%}
+trigger: {type: schedule, detail: "Monthly, on the 8th, once the climate archive covers the whole previous month. A period that is already published is skipped."}
+inputs:
+  - {name: zones, type: "array of {id, areaKm2, rootDepthM, fieldCapacity, wiltingPoint, soil}", source: Google Sheet and SoilGrids, required: true, notes: "Water contents are fractions from 0 to 1. Leave them blank to use SoilGrids texture"}
+  - {name: climate, type: "array of {zoneId, month, precipMm, petMm, nasaPrecipMm}", source: Open-Meteo and NASA POWER, required: true, notes: Monthly totals in mm for 12 consecutive months}
+  - {name: previous, type: "{period, meanAnnualRechargeMm} or null", source: Runs tab, required: false, notes: Last published figure}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Starting soil storage, and the limits on source gap (25%) and change (30%)"}
+  - {name: period, type: text, source: Clock, required: true, notes: "For example 2025-01 to 2025-12"}
+outputs:
+  - {name: status, type: "ok, review or blocked", destination: Routing}
+  - {name: meanAnnualRechargeMm, type: number, destination: "Report, Slack and Google Sheet", notes: Area-weighted mean}
+  - {name: lowMm and highMm, type: number, destination: "Report and Slack", notes: Mean with evapotranspiration 10% higher and lower}
+  - {name: rows, type: array, destination: Google Sheet, notes: "Rainfall, capacity, soil source and recharge for each zone"}
+  - {name: reasons, type: array, destination: Hydrologist, notes: Why the figure needs a look}
+  - {name: issues, type: array, destination: Slack and Jira, notes: Data problems that block the run}
+steps:
+  - {name: Monthly schedule, kind: trigger, detail: Works out the last 12 complete months., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Skip finished periods, kind: decision, detail: Reads the run log. A published period is logged as skipped and nothing else happens., make: Google Sheets and Router, zapier: Google Sheets and Filter}
+  - {name: Collect climate and soil, kind: fetch, detail: "Asks Open-Meteo for daily rainfall and evapotranspiration, NASA POWER for a second rainfall figure, and SoilGrids for clay, sand and carbon in the top metre.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Check the data, kind: decision, detail: "Rejects missing months, negative rainfall, evapotranspiration above 500 mm a month, and soils that cannot hold water.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Run the water balance, kind: logic, detail: "Thornthwaite-Mather bookkeeping for each zone, repeated with evapotranspiration 10% higher and lower to give a range.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Judge the figure, kind: decision, detail: Compares rainfall sources and the last published mean. Large gaps turn the result into a review., make: Router, zapier: Paths}
+  - {name: Ask a hydrologist, kind: human, detail: Shows the figure with the reasons for doubt. A refusal opens a task and is logged., make: Slack, zapier: Slack}
+  - {name: Publish, kind: action, detail: "Writes the zone table, posts the figure and emails the report with any doubts that were accepted.", make: "Google Sheets, Slack, Gmail", zapier: "Google Sheets, Slack, Gmail"}
+  - {name: Log the run, kind: store, detail: "Records published, rejected, skipped and blocked runs, so every figure can be traced.", make: Google Sheets, zapier: Google Sheets}
+decision_rules:
+  - "Storage capacity in mm is (field capacity - wilting point) x root depth in m x 1000."
+  - Soil values in the zone table win. Otherwise they are estimated from SoilGrids texture with the Saxton and Rawls (2006) equations.
+  - "In a wet month (rain at or above evapotranspiration) the surplus fills storage first. Only the overflow is recharge."
+  - "In a dry month storage falls by exp(-(evapotranspiration - rain) / capacity) and recharge is zero."
+  - The basin figure is the mean of the zones weighted by area.
+  - A rainfall gap above 25%, a change above 30% since the last figure, or missing NASA data sends the result to a person.
+  - Any data problem blocks publication. A wrong mean is worse than a late one.
+failure_modes:
+  - {what: SoilGrids or NASA POWER is down, handling: The request is retried three times and the run then fails without a log entry. The next run picks the period up again}
+  - {what: One point does not represent a large zone, handling: Split the zone or replace the point requests with zonal statistics from your rasters}
+  - {what: "Steep, irrigated or snow-covered basin", handling: "The method ignores runoff, irrigation and snow. Use a fuller model such as USGS SWB"}
+  - {what: Nobody answers the review message, handling: The run waits and the figure stays unpublished. Set a time limit on the Slack node to escalate}
+idempotency: The run log is read first and written last. A published period is skipped, and a run that failed halfway is repeated. A failure between the zone table and the log can leave duplicate zone rows, which the period column makes easy to find.
+security: Holds no personal data. Only zone coordinates leave your systems. A private GIS script can stay private behind an HTTP endpoint that returns the same input.
+limits: A root-zone balance gives potential recharge, not measured recharge. Calibrate against water-table or baseflow data before using it for abstraction permits.
+metrics: [Days from month end to published figure, Share of runs that need review, Gap between rainfall sources by zone, Difference from an independent recharge estimate]
+setup:
+  - "Create a Google Sheet with three tabs. Zones: id, areaKm2, latitude, longitude, fieldCapacity, wiltingPoint, rootDepthM. Recharge: period, zone, areaKm2, rainfallMm, capacityMm, soilSource, annualRechargeMm, basinMeanMm. Runs: period, status, meanAnnualRechargeMm, lowMm, highMm, reasons, loggedAt."
+  - Fill in soil values you have measured and leave the others blank.
+  - "Put the sheet ID, Slack channel, report address and Jira project in Settings, and connect Google Sheets, Slack, Gmail and Jira."
+  - Compare the first figure with a study you trust, then adjust the limits.
+  - "If you already have a GIS script, replace the climate request with a call to it."
+sources:
+  - {title: "Google Earth Engine community tutorial: Thornthwaite-Mather procedure to map groundwater recharge", url: "https://developers.google.com/earth-engine/tutorials/community/groundwater-recharge-estimation", note: "The method, the texture equations and the stated limits on slope, snow and irrigation. Two constants in its printed equations look like typos, so this automation uses 0.015 and 0.02, which give realistic soils"}
+  - {title: "USGS Soil-Water-Balance (SWB) model", url: "https://www.usgs.gov/software/soil-water-balance-swb-estimating-groundwater-recharge", note: "Established gridded alternative that also uses land cover and flow direction"}
+  - {title: "Open-Meteo historical weather API", url: "https://open-meteo.com/en/docs/historical-weather-api", note: Daily rainfall and FAO reference evapotranspiration}
+  - {title: "NASA POWER monthly API", url: "https://power.larc.nasa.gov/docs/services/api/temporal/monthly/", note: Independent rainfall estimate used for the cross-check}
+  - {title: "ISRIC SoilGrids", url: "https://www.isric.org/explore/soilgrids", note: "Clay, sand and organic carbon by depth"}

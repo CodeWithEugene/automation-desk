@@ -1,0 +1,75 @@
+title: Backup restore verification
+summary: Restores the newest PostgreSQL backup into a throwaway cluster every week, compares it with the source as it was at the backup time, records the evidence and removes the copy.
+effort: M
+tags: [backup, disaster-recovery, postgres, digitalocean]
+problem: >
+  A backup job that reports success can still leave nothing to restore. In 2017 GitLab found an empty backup bucket in the middle of an outage.
+  The dump tool had the wrong version, and the failure emails had been rejected. Restore tests catch this, but they are slow and dull, so they are skipped.
+  A quick look at a restored copy also misleads. The source has moved on since the backup, so plain row counts never match, and people get used to ignoring the gap.
+who: [Database owners, Platform and SRE teams, Teams that need restore evidence for an audit]
+bottlenecks:
+  - {before: Restore tests happen once a year or after a scare, after: "One runs every week without anybody starting it"}
+  - {before: Row counts never match because the source keeps changing, after: "The source is counted only up to the backup time, so a gap means something"}
+  - {before: Test copies with production data are forgotten and keep costing money, after: "The copy accepts connections only from the runner and is deleted after the check. Any leftover is named in the next report"}
+  - {before: Nobody can prove when a restore last worked, after: "Each drill stores backup age, restore time, row counts and findings"}
+trigger: {type: schedule, detail: "Weekly, on Tuesday at 06:00. A backup that was already tested is skipped while it is still fresh."}
+inputs:
+  - {name: backup, type: "{createdAt, sizeGb, previousSizeGb, alreadyTested} or null", source: DigitalOcean API, required: false, notes: "Null means that there is no backup, which is a failure"}
+  - {name: restore, type: "{copyId, online, minutes} or null", source: DigitalOcean API, required: false, notes: "Minutes from the create request to the check that found it online"}
+  - {name: source, type: "array of {kind, name, count, newest}", source: Source database, required: true, notes: "Rows up to the backup time, plus counts of tables, indexes, constraints and functions"}
+  - {name: restored, type: "array of {kind, name, count, newest}", source: Restored copy, required: true, notes: The same query}
+  - {name: earlier, type: "array of {startedAt, status}", source: Postgres restore_drills, required: true, notes: Newest first}
+  - {name: leftovers, type: "array of {name, createdAt}", source: DigitalOcean API, required: true, notes: Copies from earlier drills that still exist}
+  - {name: settings, type: object, source: Settings, required: true, notes: Limits and the list of critical tables}
+outputs:
+  - {name: status, type: "pass, degraded or fail", destination: Routing}
+  - {name: findings, type: "array of {level, text}", destination: "Slack, Jira and Postgres"}
+  - {name: tables, type: "array of {name, sourceRows, restoredRows, gapPct}", destination: Postgres restore_drills}
+  - {name: backupAgeHours and restoreMinutes, type: number, destination: Postgres restore_drills, notes: Measured against the recovery targets}
+  - {name: failuresInRow and escalate, type: number and true or false, destination: Slack}
+  - {name: copyId, type: text or null, destination: Clean up}
+  - {name: message, type: text, destination: "Slack, Jira and Gmail"}
+steps:
+  - {name: Weekly schedule, kind: trigger, detail: Starts a drill for one cluster., make: Scheduler, zapier: Schedule by Zapier}
+  - {name: Pick a backup, kind: decision, detail: "Reads the backups, the cluster, earlier drills and old copies. A fresh backup that was already tested ends the run.", make: "HTTP, PostgreSQL and Router", zapier: "Webhooks by Zapier, PostgreSQL and Filter"}
+  - {name: Restore into a new cluster, kind: action, detail: "Creates a one-node copy that only the runner can reach. Checks it after 20 minutes and, if needed, after another 40.", make: HTTP and Sleep, zapier: Webhooks by Zapier and Delay}
+  - {name: Measure both sides, kind: fetch, detail: "Runs one query on the source and on the copy: rows up to the backup time, newest row, and counts of database objects.", make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Judge the backup, kind: logic, detail: "Checks age, size, restore time, rows, newest row and missing objects. Sorts findings into problems and warnings.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Save the evidence, kind: store, detail: Writes the drill to restore_drills before anyone is asked anything., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Tell people, kind: action, detail: "Posts each result. Warnings open a ticket. Failures also email the owner, and a second failure in a row goes to the leads.", make: "Slack, Jira, Gmail", zapier: "Slack, Jira, Gmail"}
+  - {name: Decide about a failed copy, kind: human, detail: A person chooses whether to delete it or keep it to investigate., make: Slack, zapier: Slack}
+  - {name: Clean up, kind: action, detail: "Deletes the copy, then lists copies again and warns if it is still there.", make: HTTP, zapier: Webhooks by Zapier}
+decision_rules:
+  - "No backup, or a newest backup older than 26 hours, is a failure. DigitalOcean takes one a day, so this allows 2 hours of delay."
+  - "Source rows are counted only up to the backup time. A table that lacks more than 0.5% of them, is empty or is missing is a failure."
+  - "The newest row in the copy may be at most 60 minutes older than the newest source row before the backup."
+  - "A copy that is not online at the second check is a failure. A copy that is ready later than the target of 60 minutes is a warning."
+  - "Fewer tables, indexes, constraints or functions than the source is a warning, because a migration after the backup looks the same."
+  - "A backup below 70% of the size of the one before is a warning. Set this limit from your own history."
+  - "Problems make the drill fail. Warnings alone make it degraded. Two failures in a row go to the leads."
+  - "A copy from a passed or degraded drill is deleted. A person decides about a failed one."
+failure_modes:
+  - {what: The run crashes after the copy was made, handling: "The copy keeps running. The next drill finds it by its tag and names it in the report"}
+  - {what: The delete step is given the wrong cluster, handling: "It deletes only the ID that this run created, and refuses if the name lacks the restore-drill prefix or the ID is the source"}
+  - {what: Restores take longer than an hour, handling: Raise the two waits and the restore target. The measured time is an upper bound because it is read only at the checks}
+  - {what: Old rows are edited or deleted after the backup, handling: Deletions show up as extra rows in the copy and raise a warning. Edits are not detected}
+  - {what: The account has reached its cluster limit, handling: The create request fails and so does the run. Set an error workflow so that somebody hears about it}
+  - {what: Nobody answers about a failed copy, handling: It stays after two days and the next report lists it}
+idempotency: Each backup is tested once. The drill is saved under the backup time, and a second run for the same fresh backup only logs a skip. If a run fails before that, the next one makes a new copy, and the unfinished one is listed as a leftover.
+security: "The copy holds production data. It is created with a firewall rule for the runner's address only and removed after the check. The API answers contain its password, so turn off saved execution data in n8n and limit who can open the workflow. Use a read-only user on the source."
+limits: "This proves that one provider backup restores and that chosen tables are complete. It does not check every page, compare values row by row, or test the application on top. It covers one PostgreSQL cluster per copy of the workflow. Exact counts read whole tables, so point the source query at a replica if tables are very large."
+metrics: [Days since the last restore that worked, Backup age at the drill, Minutes until the copy is usable, Failed drills by cause, Test copies older than a day]
+setup:
+  - "Run [schema.sql](schema.sql) in a database that is not on the tested cluster, and connect it to the three restore_drills nodes."
+  - "Create a DigitalOcean token that can read, create and delete databases, view database credentials and create tags. Store it as a Header Auth credential: name Authorization, value Bearer and the token."
+  - "In Settings enter the cluster ID, database name, the public IPv4 address of the runner, channels and limits. List your critical tables, each with a timestamp column that is set once when a row is added."
+  - "Create a read-only user on the source for Measure source."
+  - "For Measure copy, create a Postgres credential whose host, port, user and password are expressions: {{ $json.host }}, {{ $json.port }}, {{ $json.user }} and {{ $json.password }}. Enter the database name and turn SSL on."
+  - "The Python and Rust versions read DIGITALOCEAN_TOKEN, DATABASE_URL and SOURCE_DATABASE_URL, and take the settings from environment variables."
+  - "Run it once by hand. Compare the restore time with your recovery target, then set the waits and limits."
+sources:
+  - {title: "GitLab: postmortem of the database outage of January 31, 2017", url: "https://about.gitlab.com/blog/postmortem-of-database-outage-of-january-31/", note: "Backups had failed unnoticed, and nobody was responsible for testing them"}
+  - {title: "GitLab runbook: CustomersDot backups", url: "https://runbooks.gitlab.com/customersdot/backups/", note: "How one team does this today: a pipeline restores the newest backup, and a verify job queries it"}
+  - {title: "DigitalOcean: restore PostgreSQL from backups", url: "https://docs.digitalocean.com/products/databases/postgresql/how-to/restore-from-backups/", note: "Daily backups kept for seven days. A restore makes a new cluster"}
+  - {title: "DigitalOcean OpenAPI: create a database cluster", url: "https://raw.githubusercontent.com/digitalocean/openapi/main/specification/resources/databases/databases_create_cluster.yml", note: "The backup_restore, rules and tags fields"}
+  - {title: "n8n community: credentials set by expression", url: "https://community.n8n.io/t/credentials-dynamically/292945", note: How one Postgres node can reach a new host in each run}

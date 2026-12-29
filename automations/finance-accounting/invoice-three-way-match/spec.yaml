@@ -1,0 +1,70 @@
+title: Three-way match of supplier invoices
+summary: Compares every draft supplier invoice in ERPNext with its purchase order and goods receipt each hour, posts the ones that agree, and sends each mismatch to the person who can fix it.
+effort: M
+tags: [accounts-payable, erpnext, purchase-orders, controls]
+problem: >
+  A supplier invoice should be paid only when it agrees with what was ordered and what arrived. Checking that by hand means opening three
+  documents for every line. The easy cases hide the hard ones. The invoice arrives before the goods are booked in. Two invoices claim the same delivery.
+  Rejected goods are billed. The supplier invoices in reams what was ordered in boxes. A second copy arrives with its number typed differently.
+  Teams either let these through or hold everything, and suppliers wait.
+who: [Accounts payable teams, Purchasing teams, Finance managers in firms that hold stock]
+bottlenecks:
+  - {before: A clerk opens the order and the receipt for every invoice line, after: "Clean invoices post without a clerk, and people see only the exceptions"}
+  - {before: An invoice that arrives before its goods sits in an inbox, after: "It is matched again every hour. Stores are asked on day 3 and the buyer on day 7"}
+  - {before: "\"Invoice on hold\" with no reason leads to a chain of emails", after: "The buyer who raised the order gets the line, the figures and the amount in dispute"}
+  - {before: Small overcharges pass one line at a time, after: Differences that were let through are added up and capped for each invoice}
+trigger: {type: schedule, detail: "Every hour from 07:00 to 18:00 on weekdays. It reads all draft purchase invoices, so an invoice that waited for goods is tried again without anyone reopening it."}
+inputs:
+  - {name: invoices, type: "array of {name, supplier, billNo, billDate, currency, conversionRate, charges, total, lines}", source: ERPNext Purchase Invoice, required: true, notes: "Quantities and prices are per stock unit, so boxes and pieces compare correctly"}
+  - {name: orderLines, type: "array of {line, order, supplier, currency, status, buyer, itemGroup, qty, price, orderNet, orderCharges}", source: ERPNext Purchase Order, required: true}
+  - {name: receipts, type: "array of {poLine, accepted, rejected}", source: ERPNext Purchase Receipt, required: true, notes: Returns to the supplier are negative}
+  - {name: billed, type: "array of {poLine, qty}", source: Posted purchase invoices, required: true, notes: Quantity already invoiced on the same order lines}
+  - {name: posted, type: "array of {name, supplier, billNo}", source: Posted purchase invoices, required: true, notes: "The last 365 days, for the duplicate check"}
+  - {name: earlier, type: "array of {invoice, status, stage, reasons}", source: Postgres, required: true, notes: Last decision for each invoice}
+  - {name: settings, type: object, source: Settings, required: true, notes: "Tolerances, approval amount, chase days and addresses"}
+outputs:
+  - {name: changes, type: array, destination: "ERPNext, Gmail and Slack", notes: "Invoices with something new to do. Each has a route: post, dispute, block, chase or quiet"}
+  - {name: approvals, type: array, destination: Slack approval, notes: Matched invoices at or above the approval amount}
+  - {name: results, type: array, destination: Audit, notes: "Every invoice with its status, reasons and the money value of tolerated differences"}
+  - {name: approvalText and summary, type: text, destination: Slack}
+steps:
+  - {name: Find draft invoices, kind: trigger, detail: "Lists drafts, oldest first, and reads each one in full. Credit notes are left out.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Collect order and receipt, kind: fetch, detail: "Reads the order lines, accepted and rejected quantities, quantities already billed, and a year of invoice numbers.", make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Recall earlier decisions, kind: store, detail: Reads the last decision for each invoice so that nobody gets the same message every hour., make: PostgreSQL, zapier: PostgreSQL}
+  - {name: Match line by line, kind: logic, detail: "Checks supplier, order state, currency, price, quantity and charges. An invoice that matches uses up its delivery, so the next one cannot claim it.", make: HTTP to serve.py, zapier: Webhooks to serve.py}
+  - {name: Route by outcome, kind: decision, detail: "Match, dispute, block or wait. The worst finding on any line decides for the whole invoice.", make: Router, zapier: Paths}
+  - {name: Post clean invoices, kind: action, detail: Submits the invoice in ERPNext. This books the payable. It does not pay., make: HTTP, zapier: Webhooks by Zapier}
+  - {name: Approve large invoices, kind: human, detail: "Finance sees all large matches in one message. A refusal is remembered. No answer within 45 minutes means the question is asked again in the next run.", make: Slack, zapier: Slack}
+  - {name: Send mismatches to their owner, kind: action, detail: "Puts the invoice on hold with the reason, then writes to the buyer or to accounts payable. Missing receipts go to stores first.", make: "HTTP, Gmail, Slack", zapier: "Webhooks, Gmail, Slack"}
+  - {name: Record the decision, kind: store, detail: Saves status and reasons after the action has worked., make: PostgreSQL, zapier: PostgreSQL}
+decision_rules:
+  - "Block: duplicate or missing invoice number, no order on a line, an order of another supplier, a draft, closed, held or cancelled order, or a different currency."
+  - "Numbers are compared without punctuation or case, so KT/097 and KT-097 are the same document."
+  - "Dispute a price that is more than 2% or more than 500 KES per line above the order. Both limits must hold, because a percentage alone lets a large line drift and an amount alone lets a small line double. A lower price passes."
+  - "Quantity that may be billed is accepted goods, less returns, less what is already billed. Rejected goods never count."
+  - "If the quantity is more than was ordered and not yet billed, dispute. If rejected goods explain the gap, dispute. Otherwise wait for the receipt."
+  - "Item groups listed as services need no receipt and are matched to the order only."
+  - "Tax and charges may exceed the order's own ratio by up to 500 KES. All tolerated differences on one invoice may add up to 1,000 KES."
+  - "A match of 500,000 KES or more needs a person. The limits are starting points. Set your own."
+failure_modes:
+  - {what: The goods arrived but nobody booked the receipt, handling: "The invoice waits. Stores are emailed after 3 days and the buyer after 7"}
+  - {what: ERPNext refuses to post the invoice, handling: "The run stops with ERPNext's message and nothing is logged for that invoice, so it is tried again next hour"}
+  - {what: A lookup returns 1000 rows or more, handling: The run stops. A cut-off list of receipts or invoice numbers could turn a duplicate into a match}
+  - {what: The order was raised by a user without an email address, handling: The message goes to accounts payable}
+  - {what: A dispute is settled, handling: "Correct the order, receipt or invoice. The next run matches it and posts it. Clear On Hold yourself, because this flow never lifts a hold"}
+idempotency: Only drafts are read, so a posted invoice cannot be posted twice. Messages go out only when the status, the reasons or the chase stage changes. If a run dies between a message and its log entry, that message is sent once more.
+security: The ERPNext user needs read access to orders and receipts, and write and submit access to purchase invoices. It must not be able to create payments. Buyers receive only invoices on their own orders.
+limits: "It trusts the lines on the draft. Reading the PDF is a separate job. Credit notes, landed costs, blanket orders and invoices billed by amount are not matched. One run reads the 50 oldest drafts, so a large pile of unresolved drafts must be cleared or the limit raised."
+metrics: [Share of invoices posted without a person, Days from invoice date to posting, Amount disputed and recovered each month, "Invoices waiting for a receipt, by warehouse"]
+setup:
+  - "Create the table: CREATE TABLE ap_match_log (id bigserial PRIMARY KEY, invoice text NOT NULL, status text NOT NULL, stage int NOT NULL, reasons text NOT NULL, decided_at timestamptz NOT NULL)."
+  - "In ERPNext, create an API user with the access described under Security. Store the header Authorization: token KEY:SECRET as a Header Auth credential."
+  - "Create draft purchase invoices from the order or receipt, so that each line keeps its Purchase Order link."
+  - "Put your ERPNext address, Slack channel, tolerances and addresses in Settings. For Python and Rust, MATCH_RULES holds the same rules as JSON."
+  - "Start with the approval amount at 0, so that a person confirms every match. Raise it once you trust the results."
+sources:
+  - {title: "Microsoft Dynamics 365: Accounts payable invoice matching validation", url: "https://learn.microsoft.com/en-us/dynamics365/finance/accounts-payable/tasks/set-up-accounts-payable-invoice-matching-validation", note: "Two-way and three-way matching, charges matching, and limits by percentage and amount across several invoices for one order line"}
+  - {title: "SAP Learning: Entering invoices with variances", url: "https://learning.sap.com/courses/invoice-verification-in-sap-s-4hana/entering-invoices-with-variances-1", note: "Open quantity is delivered less already invoiced. A variance on one item blocks the whole invoice, and a price below the limit only warns"}
+  - {title: "Ramp: SAP 3-way match", url: "https://ramp.com/blog/sap-3-way-match", note: "The usual exceptions and who resolves them"}
+  - {title: "Frappe REST API", url: "https://docs.frappe.io/framework/user/en/api/rest", note: "List, read and update calls, and token authentication"}
+  - {title: "ERPNext: Purchase Invoice", url: "https://docs.frappe.io/erpnext/user/manual/en/purchase-invoice", note: "On Hold keeps an invoice out of payment. Field names were checked against the version 15 source, where the order's received quantity includes rejected goods"}

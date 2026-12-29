@@ -1,0 +1,226 @@
+nodes:
+  - name: Payment confirmation
+    section: 1. Receive and store
+    type: webhook
+    params: {httpMethod: POST, path: c2b/confirmation, responseMode: responseNode}
+    note: Registered as the ConfirmationURL of the paybill
+  - name: Settings
+    type: set
+    json:
+      shortCode: "600638"
+      qboUrl: https://quickbooks.api.intuit.com/v3/company/YOUR_COMPANY_ID
+      slackChannel: "#receivables"
+      rules: {currency: KES, unverifiedAfterMinutes: 120, pageSize: 100, depositAccountId: "35"}
+  - name: Check the call
+    type: code
+    note: Anyone can call this address, so the shape is checked first
+    code: |
+      const b = $('Payment confirmation').first().json.body ?? {};
+      const text = (v) => String(v ?? '').trim();
+      const valid = /^[A-Z0-9]{10}$/.test(text(b.TransID)) && Number(b.TransAmount) > 0 && /^\d{14}$/.test(text(b.TransTime)) && text(b.BusinessShortCode) === $('Settings').first().json.shortCode;
+      return [{ json: { valid, trans_id: text(b.TransID), amount: Number(b.TransAmount), reference: text(b.BillRefNumber), payer: [b.FirstName, b.MiddleName, b.LastName].map(text).filter(Boolean).join(' '), paid_at: text(b.TransTime) } }];
+  - {name: "Well formed?", type: if, when: "$json.valid"}
+  - name: Refuse the call
+    type: respondToWebhook
+    after: "Well formed?:false"
+    params: {respondWith: json, responseBody: '{"ResultCode": 1, "ResultDesc": "Rejected"}', options: {responseCode: 400}}
+  - name: Store payment
+    type: postgres
+    after: "Well formed?:true"
+    always: true
+    note: Returns nothing when the receipt is already known
+    params:
+      operation: executeQuery
+      query: INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status) VALUES ($1, $2::numeric, $3, $4, $5, now(), 'new') ON CONFLICT (trans_id) DO NOTHING RETURNING trans_id
+      options: {queryReplacement: "={{ [$json.trans_id, $json.amount, $json.reference, $json.payer, $json.paid_at] }}"}
+  - name: Acknowledge
+    type: respondToWebhook
+    note: Only after storing. Without this answer Safaricom sends it again
+    params: {respondWith: json, responseBody: '{"ResultCode": 0, "ResultDesc": "Success"}', options: {}}
+  - {name: "First time seen?", type: if, when: "Boolean($('Store payment').first().json.trans_id)"}
+
+  - name: Give M-PESA a minute
+    section: 2. Verify with M-PESA
+    type: wait
+    after: "First time seen?:true"
+    params: {resume: timeInterval, amount: 60, unit: seconds}
+  - name: Load recent payments
+    type: postgres
+    params:
+      operation: executeQuery
+      query: SELECT trans_id, amount::float8 AS amount, reference, payer, paid_at, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS received_at, status FROM mpesa_payments WHERE received_at > now() - interval '47 hours' ORDER BY paid_at
+  - name: Plan the pull
+    type: code
+    note: Reaches back to the last known payment, so nothing in between is missed
+    code: |
+      const now = new Date().toISOString();
+      const rows = $input.all().map((i) => i.json);
+      const current = $('Check the call').first().json.trans_id;
+      // M-PESA times are Nairobi time without an offset. Treating them as UTC on both sides keeps the arithmetic right.
+      const ms = (t) => Date.UTC(t.slice(0, 4), t.slice(4, 6) - 1, t.slice(6, 8), t.slice(8, 10), t.slice(10, 12), t.slice(12, 14));
+      const show = (n) => new Date(n).toISOString().slice(0, 19).replace('T', ' ');
+      const nairobi = Date.parse(now) + 3 * 3600000;
+      const floor = nairobi - 47 * 3600000;
+      const earlier = rows.filter((r) => r.trans_id !== current).map((r) => ms(r.paid_at));
+      const open = rows.filter((r) => r.status === 'new').map((r) => ms(r.paid_at));
+      const start = earlier.length ? Math.max(floor, Math.min(Math.max(...earlier), ...open) - 600000) : floor;
+      return [{ json: { now, start: show(start), end: show(nairobi), since: show(nairobi - 7 * 86400000).slice(0, 10) } }];
+  - name: Get M-PESA token
+    type: httpRequest
+    params:
+      url: https://api.safaricom.co.ke/oauth/v1/generate
+      authentication: genericCredentialType
+      genericAuthType: httpBasicAuth
+      sendQuery: true
+      queryParameters: {parameters: [{name: grant_type, value: client_credentials}]}
+  - name: Pull transactions
+    type: httpRequest
+    note: M-PESA's own list. Only payments on it are booked
+    params:
+      method: POST
+      url: https://api.safaricom.co.ke/pulltransactions/v1/query
+      sendHeaders: true
+      headerParameters: {parameters: [{name: Authorization, value: "=Bearer {{ $json.access_token }}"}]}
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify({ ShortCode: $('Settings').first().json.shortCode, StartDate: $('Plan the pull').first().json.start, EndDate: $('Plan the pull').first().json.end, OffSetValue: '0' }) }}"
+
+  - name: Read open invoices
+    section: 3. Read the ledger
+    type: httpRequest
+    after: Plan the pull
+    params:
+      url: "={{ $('Settings').first().json.qboUrl }}/query"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendQuery: true
+      queryParameters: {parameters: [{name: query, value: "select * from Invoice where Balance > '0' maxresults 1000"}]}
+  - name: Read customers
+    type: httpRequest
+    after: Plan the pull
+    note: Phone numbers link a payer to a customer
+    params:
+      url: "={{ $('Settings').first().json.qboUrl }}/query"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendQuery: true
+      queryParameters: {parameters: [{name: query, value: "select * from Customer where Active = true maxresults 1000"}]}
+  - name: Read booked payments
+    type: httpRequest
+    after: Plan the pull
+    note: Catches receipts that a clerk entered by hand
+    params:
+      url: "={{ $('Settings').first().json.qboUrl }}/query"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendQuery: true
+      queryParameters: {parameters: [{name: query, value: "=select * from Payment where TxnDate >= '{{ $json.since }}' maxresults 1000"}]}
+  - {name: Wait for all sources, type: merge, after: [Pull transactions, Read open invoices, Read customers, Read booked payments], params: {}}
+  - name: Build input
+    type: code
+    code: |
+      const plan = $('Plan the pull').first().json;
+      const rows = $('Load recent payments').all().map((i) => i.json);
+      const list = (name, entity) => {
+        const data = $(name).first().json.QueryResponse[entity] ?? [];
+        if (data.length >= 1000) throw new Error(`${name} returned 1000 records or more. Narrow the query before trusting a match`);
+        return data;
+      };
+      const reply = $('Pull transactions').first().json;
+      const page = Array.isArray(reply.Response) ? reply.Response.flat() : []; // the list is nested twice, and is text when empty
+      const phone = (p) => p?.FreeFormNumber;
+      return [{ json: {
+        now: plan.now, settings: $('Settings').first().json.rules,
+        payments: rows.filter((r) => r.status === 'new').map((r) => ({ transId: r.trans_id, amount: r.amount, reference: r.reference, payer: r.payer, paidAt: r.paid_at, receivedAt: r.received_at })),
+        known: rows.map((r) => r.trans_id),
+        pulled: page.map((t) => ({ transId: t.transactionId, amount: Number(t.amount), reference: String(t.billreference ?? '').trim(), phone: String(t.msisdn ?? ''), payer: t.sender ?? '', paidAt: t.trxDate.replace(/[^0-9]/g, '').slice(0, 14) })),
+        invoices: list('Read open invoices', 'Invoice').map((i) => ({ id: i.Id, number: i.DocNumber ?? '', customerId: i.CustomerRef.value, customerName: i.CustomerRef.name ?? '', balance: i.Balance, dueDate: i.DueDate ?? '', email: i.BillEmail?.Address ?? '' })),
+        customers: list('Read customers', 'Customer').map((c) => ({ id: c.Id, name: c.DisplayName, phones: [c.PrimaryPhone, c.Mobile, c.AlternatePhone].map(phone).filter(Boolean), email: c.PrimaryEmailAddr?.Address ?? '' })),
+        booked: list('Read booked payments', 'Payment').map((p) => p.PaymentRefNum).filter(Boolean),
+      } }];
+
+  - {name: Match payments, section: 4. Decide, type: logic}
+  - {name: "Any sure matches?", type: if, when: "$json.post.length > 0"}
+  - {name: "Any suggestions?", type: if, after: Match payments, when: "$json.suggest.length > 0"}
+  - {name: "Any to close?", type: if, after: Match payments, when: "$json.close.length > 0"}
+  - {name: "Any alerts?", type: if, after: Match payments, when: "$json.alertText !== ''"}
+
+  - name: Mark as asked
+    section: 5. Ask about doubtful payments
+    type: postgres
+    after: "Any suggestions?:true"
+    note: The next callback must not ask about them again
+    params:
+      operation: executeQuery
+      query: &save INSERT INTO mpesa_payments (trans_id, amount, reference, payer, paid_at, received_at, status, note, qbo_id) SELECT trans_id, amount, reference, payer, paid_at, now(), status, note, qbo_id FROM json_to_recordset($1::json) AS r(trans_id text, amount numeric, reference text, payer text, paid_at text, status text, note text, qbo_id text) ON CONFLICT (trans_id) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, qbo_id = EXCLUDED.qbo_id RETURNING trans_id
+      options: {queryReplacement: "={{ [JSON.stringify($json.suggest.map((d) => d.row))] }}"}
+  - name: Reduce to one message
+    type: code
+    code: "return [{ json: { text: $('Match payments').first().json.approvalText } }];"
+  - name: Ask accountant
+    type: slack
+    note: No answer in a day counts as no
+    params:
+      operation: sendAndWait
+      select: channel
+      channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}
+      message: "={{ $json.text }}"
+      approvalOptions: {values: {approvalType: double}}
+      options: {limitWaitTime: {values: {limitType: afterTimeInterval, resumeAmount: 24, resumeUnit: hours}}}
+  - {name: "Approved?", type: if, when: "$json.data?.approved === true"}
+  - name: Park the money
+    type: postgres
+    after: "Approved?:false"
+    params:
+      operation: executeQuery
+      query: *save
+      options: {queryReplacement: "={{ [JSON.stringify($('Match payments').first().json.suggest.map((d) => ({ ...d.row, status: 'suspense' })))] }}"}
+  - name: Confirm parking
+    type: slack
+    after: "Approved?:false"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=Not booked. Book these by hand once the payer is known: {{ $('Match payments').first().json.suggest.map((d) => d.transId).join(', ') }}"}
+
+  - name: Payments to book
+    section: 6. Book and confirm
+    type: code
+    after: ["Any sure matches?:true", "Approved?:true"]
+    code: |
+      const r = $('Match payments').first().json;
+      const approved = $input.first().json.data?.approved === true;
+      return (approved ? r.suggest : r.post).map((json) => ({ json }));
+  - name: Book payment
+    type: httpRequest
+    note: The receipt number is the request ID, so a repeat returns the first result
+    params:
+      method: POST
+      url: "={{ $('Settings').first().json.qboUrl }}/payment?requestid={{ $json.transId }}"
+      authentication: genericCredentialType
+      genericAuthType: oAuth2Api
+      sendBody: true
+      specifyBody: json
+      jsonBody: "={{ JSON.stringify($json.payment) }}"
+  - name: Save booking
+    type: postgres
+    params:
+      operation: executeQuery
+      query: *save
+      options: {queryReplacement: "={{ [JSON.stringify([{ ...$('Payments to book').item.json.row, status: 'settled', qbo_id: $json.Payment.Id }])] }}"}
+  - {name: "Customer has email?", type: if, when: "$('Payments to book').item.json.email !== ''"}
+  - name: Email receipt
+    type: gmail
+    after: "Customer has email?:true"
+    params: {sendTo: "={{ $('Payments to book').item.json.email }}", subject: "=Payment received, {{ $('Payments to book').item.json.transId }}", emailType: text, message: "={{ $('Payments to book').item.json.receipt }}"}
+
+  - name: Save closed payments
+    section: 7. Exceptions
+    type: postgres
+    after: "Any to close?:true"
+    note: Suspense, suspect, wrong amount, or booked by hand
+    params:
+      operation: executeQuery
+      query: *save
+      options: {queryReplacement: "={{ [JSON.stringify($json.close.map((d) => d.row))] }}"}
+  - name: Alert receivables
+    type: slack
+    after: "Any alerts?:true"
+    params: {select: channel, channelId: {__rl: true, mode: name, value: "={{ $('Settings').first().json.slackChannel }}"}, text: "=:warning: {{ $json.alertText }}"}

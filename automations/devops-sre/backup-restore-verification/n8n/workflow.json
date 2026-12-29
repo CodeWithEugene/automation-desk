@@ -1,0 +1,1991 @@
+{
+  "name": "Backup restore verification",
+  "nodes": [
+    {
+      "id": "a1c82e09-abd1-5bf9-aaa1-8bea2cceb4fd",
+      "name": "Read me first",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ],
+      "parameters": {
+        "content": "## Backup restore verification\nRestores the newest PostgreSQL backup into a throwaway cluster every week, compares it with the source as it was at the backup time, records the evidence and removes the copy.\n\n**Try it:** press Execute workflow. Pinned sample data stands in for every outside service.\n\n**Go live**\n1. Run [schema.sql](schema.sql) in a database that is not on the tested cluster, and connect it to the three restore_drills nodes.\n2. Create a DigitalOcean token that can read, create and delete databases, view database credentials and create tags. Store it as a Header Auth credential: name Authorization, value Bearer and the token.\n3. In Settings enter the cluster ID, database name, the public IPv4 address of the runner, channels and limits. List your critical tables, each with a timestamp column that is set once when a row is added.\n4. Create a read-only user on the source for Measure source.\n5. For Measure copy, create a Postgres credential whose host, port, user and password are expressions: {{ $json.host }}, {{ $json.port }}, {{ $json.user }} and {{ $json.password }}. Enter the database name and turn SSL on.\n6. The Python and Rust versions read DIGITALOCEAN_TOKEN, DATABASE_URL and SOURCE_DATABASE_URL, and take the settings from environment variables.\n7. Run it once by hand. Compare the restore time with your recovery target, then set the waits and limits.\n\nThen unpin the nodes and activate the workflow. Set an error workflow in Settings.",
+        "width": 460,
+        "height": 629
+      }
+    },
+    {
+      "id": "5f15169d-16bf-56ca-870a-f86b0865f80e",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -70,
+        -100
+      ],
+      "parameters": {
+        "content": "## 1. Pick a backup",
+        "width": 1660,
+        "height": 890,
+        "color": 2
+      }
+    },
+    {
+      "id": "2f945d29-c0b4-5b6b-a1bb-3d8d453fa9cc",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1670,
+        -100
+      ],
+      "parameters": {
+        "content": "## 2. Restore into a new cluster",
+        "width": 1900,
+        "height": 290,
+        "color": 3
+      }
+    },
+    {
+      "id": "95863c34-396e-557e-b0e7-35bc23b1a535",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3650,
+        -100
+      ],
+      "parameters": {
+        "content": "## 3. Compare with the source",
+        "width": 700,
+        "height": 490,
+        "color": 4
+      }
+    },
+    {
+      "id": "1c1cd3fb-7f62-5d17-bbb4-a48245fb48ab",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4430,
+        -100
+      ],
+      "parameters": {
+        "content": "## 4. Decide and record",
+        "width": 700,
+        "height": 290,
+        "color": 5
+      }
+    },
+    {
+      "id": "99dc491a-6e82-5ab5-9639-fc7f0697ff33",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5210,
+        -100
+      ],
+      "parameters": {
+        "content": "## 5. Tell people",
+        "width": 460,
+        "height": 890,
+        "color": 6
+      }
+    },
+    {
+      "id": "be936a55-8bba-519a-b342-06ba49629724",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5750,
+        -100
+      ],
+      "parameters": {
+        "content": "## 6. Clean up",
+        "width": 2140,
+        "height": 490,
+        "color": 7
+      }
+    },
+    {
+      "id": "2059ef57-b7cd-5c10-849e-3c56134daa6b",
+      "name": "Every week",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                2
+              ],
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ce69ac18-970c-5942-a8fe-ddb362225e1e",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"clusterId\": \"9cc10173-e9ea-4176-9dbc-a4cee4c4ff30\",\n  \"databaseName\": \"shop\",\n  \"runnerIp\": \"203.0.113.10\",\n  \"firstWaitMinutes\": 20,\n  \"secondWaitMinutes\": 40,\n  \"channel\": \"#database\",\n  \"escalationChannel\": \"#engineering-leads\",\n  \"ownerEmail\": \"database-owner@example.com\",\n  \"jiraProjectId\": \"10000\",\n  \"jiraIssueTypeId\": \"10001\",\n  \"rpoHours\": 26,\n  \"rtoMinutes\": 60,\n  \"minSizePct\": 70,\n  \"maxRowGapPct\": 0.5,\n  \"maxLagMinutes\": 60,\n  \"escalateAfter\": 2,\n  \"tables\": [\n    {\n      \"name\": \"public.orders\",\n      \"timeColumn\": \"created_at\"\n    },\n    {\n      \"name\": \"public.customers\",\n      \"timeColumn\": \"created_at\"\n    },\n    {\n      \"name\": \"public.payments\",\n      \"timeColumn\": \"paid_at\"\n    }\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "87bdef68-c64d-5616-99a4-4c0bd97bcb77",
+      "name": "Read earlier drills",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"startedAt\", status, to_char(backup_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"backupAt\", copy_id AS \"copyId\"\nFROM restore_drills WHERE cluster_id = $1 AND status <> 'skipped' ORDER BY started_at DESC LIMIT 20",
+        "options": {
+          "queryReplacement": "={{ [$json.clusterId] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "8876017c-ea48-5485-a7f1-be4d8ae75a31",
+      "name": "List backups",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "url": "=https://api.digitalocean.com/v2/databases/{{ $json.clusterId }}/backups",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "ca93a6fa-6645-5f7d-8183-12ab5625d867",
+      "name": "Read source cluster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        400
+      ],
+      "parameters": {
+        "url": "=https://api.digitalocean.com/v2/databases/{{ $json.clusterId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "8d0e1a53-2555-569e-8f7d-05abbe6407d6",
+      "name": "Find old copies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        600
+      ],
+      "parameters": {
+        "url": "https://api.digitalocean.com/v2/databases?tag_name=restore-drill",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Copies left behind by a crashed or paused drill",
+      "notesInFlow": true
+    },
+    {
+      "id": "e159f170-700d-5877-9e09-215a2954ba29",
+      "name": "Wait for facts",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    },
+    {
+      "id": "43092b75-8324-54d1-8371-7b05cfd79ce4",
+      "name": "Plan drill",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst settings = $('Settings').first().json;\nconst source = $('Read source cluster').first().json.database;\nconst earlier = $('Read earlier drills').all().map((i) => i.json).filter((d) => d.startedAt);\nconst iso = (s) => `${new Date(s).toISOString().slice(0, 19)}Z`;\nconst backups = $('List backups').first().json.backups.map((b) => ({ raw: b.created_at, createdAt: iso(b.created_at), sizeGb: b.size_gigabytes })).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));\nconst [latest, previous] = backups;\nconst alreadyTested = Boolean(latest) && earlier.some((d) => d.backupAt === latest.createdAt);\nconst fresh = Boolean(latest) && Date.parse(now) - Date.parse(latest.createdAt) <= settings.rpoHours * 3600000;\nreturn [{ json: {\n  now, cluster: { id: source.id, name: source.name }, earlier: earlier.map(({ startedAt, status }) => ({ startedAt, status })),\n  backup: latest ? { createdAt: latest.createdAt, sizeGb: latest.sizeGb, previousSizeGb: previous?.sizeGb ?? null, alreadyTested } : null,\n  leftovers: ($('Find old copies').first().json.databases ?? []).map((d) => ({ name: d.name, createdAt: iso(d.created_at) })),\n  // A tested backup is skipped only while it is fresh. If no newer one appeared in time, that is the finding.\n  done: alreadyTested && fresh, restorable: Boolean(latest) && !alreadyTested,\n  request: latest ? {\n    name: `restore-drill-${source.name}-${now.slice(0, 10).replaceAll('-', '')}`.slice(0, 60), engine: source.engine, version: source.version, region: source.region, size: source.size, storage_size_mib: source.storage_size_mib, num_nodes: 1,\n    tags: ['restore-drill'], rules: [{ type: 'ip_addr', value: settings.runnerIp }], backup_restore: { database_name: source.name, backup_created_at: latest.raw },\n  } : null,\n} }];"
+      }
+    },
+    {
+      "id": "e75e6770-638e-5136-9672-2c683614d38b",
+      "name": "Something to test?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "19f8eeaa-1985-5066-9c64-4d659b651fde",
+              "leftValue": "={{ !$json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d001fc21-3c9d-51f6-a32b-ca54e8f274ee",
+      "name": "Log skipped drill",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO restore_drills (cluster_id, started_at, status, backup_at) VALUES ($1, $2::timestamptz, 'skipped', $3::timestamptz) RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$json.cluster.id, $json.now, $json.backup.createdAt] }}"
+        }
+      }
+    },
+    {
+      "id": "635d6f48-ab15-56b4-af6b-57242ec9a14c",
+      "name": "Untested backup?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4efe5da7-ea24-5480-8433-6d81054c60a2",
+              "leftValue": "={{ $json.restorable }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "43f2d764-1bd5-5cf6-8c12-29e8fef8b669",
+      "name": "Create test copy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.digitalocean.com/v2/databases",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request) }}",
+        "options": {}
+      },
+      "notes": "One node, tagged, reachable only from the runner",
+      "notesInFlow": true
+    },
+    {
+      "id": "a9e7334a-18f4-5368-976d-8565289b6b9a",
+      "name": "Wait for restore",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "amount": "={{ $('Settings').first().json.firstWaitMinutes }}",
+        "unit": "minutes"
+      },
+      "webhookId": "633e342b-ba1b-586a-a137-f25143f3fcef"
+    },
+    {
+      "id": "9bdbf82c-82c6-514e-8476-23accd9c6e45",
+      "name": "Check copy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.digitalocean.com/v2/databases/{{ $('Create test copy').first().json.database.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "6ba258be-92a1-59c6-867f-e1f90cc49f5e",
+      "name": "Online?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "34129580-ddf4-5351-be66-8f8d0fb93d6d",
+              "leftValue": "={{ $json.database.status === 'online' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cf5e5e18-3fc1-5c0b-aef7-8536ba35b98b",
+      "name": "Wait longer",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2700,
+        0
+      ],
+      "parameters": {
+        "amount": "={{ $('Settings').first().json.secondWaitMinutes }}",
+        "unit": "minutes"
+      },
+      "webhookId": "192752f6-a1eb-5508-8cd2-0c0551dcdcea"
+    },
+    {
+      "id": "27b5ba6d-1dcb-5076-9097-03f7f8f85564",
+      "name": "Check copy again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2940,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.digitalocean.com/v2/databases/{{ $('Create test copy').first().json.database.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "a0b0c404-5a7e-506c-875d-35dcaa6dc8d6",
+      "name": "Copy details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3180,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const copy = $input.first().json.database;\nconst started = $('Create test copy').first().json.database.created_at;\nconst { host, port, user, password } = copy.connection ?? {};\nreturn [{ json: { copyId: copy.id, online: copy.status === 'online', minutes: Math.floor((Date.parse(new Date().toISOString()) - Date.parse(started)) / 60000), host, port, user, password } }];"
+      },
+      "notes": "Restore time runs from the create request to this check",
+      "notesInFlow": true
+    },
+    {
+      "id": "75772526-42cf-5bef-8ce4-e4276dde3c92",
+      "name": "Copy usable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3420,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b290697c-a69c-5a38-b030-4fd4960ca0cf",
+              "leftValue": "={{ $json.online }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1a8fb6ae-c8c0-5fe2-9022-25b7f92175dc",
+      "name": "Measure source",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH wanted AS (SELECT name, \"timeColumn\", to_regclass(name) AS rel FROM jsonb_to_recordset($1::jsonb) AS t(name text, \"timeColumn\" text)),\nours AS (SELECT oid FROM pg_namespace WHERE nspname <> 'information_schema' AND nspname !~ '^pg_')\nSELECT 'table' AS kind, w.name, (xpath('/row/n/text()', q.x))[1]::text::float8 AS count, (xpath('/row/newest/text()', q.x))[1]::text AS newest\nFROM wanted w LEFT JOIN LATERAL (SELECT query_to_xml(format('SELECT count(*) AS n, to_char(max(%1$I) AT TIME ZONE ''UTC'', ''YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'') AS newest FROM %2$s WHERE %1$I <= %3$L::timestamptz', w.\"timeColumn\", w.rel, $2::text), false, true, '') AS x WHERE w.rel IS NOT NULL) q ON true\nUNION ALL SELECT 'objects', 'tables', count(*)::float8, NULL FROM pg_class WHERE relkind IN ('r', 'p') AND relnamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'indexes', count(*)::float8, NULL FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'constraints', count(*)::float8, NULL FROM pg_constraint WHERE connamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'functions', count(*)::float8, NULL FROM pg_proc WHERE pronamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'invalid indexes', count(*)::float8, NULL FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE NOT i.indisvalid AND c.relnamespace IN (SELECT oid FROM ours)",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Settings').first().json.tables), $('Plan drill').first().json.backup.createdAt] }}"
+        }
+      },
+      "notes": "Read-only user. Counts rows up to the backup time",
+      "notesInFlow": true
+    },
+    {
+      "id": "221f0472-4467-5289-a980-2acdc694fc1a",
+      "name": "Measure copy",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3720,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH wanted AS (SELECT name, \"timeColumn\", to_regclass(name) AS rel FROM jsonb_to_recordset($1::jsonb) AS t(name text, \"timeColumn\" text)),\nours AS (SELECT oid FROM pg_namespace WHERE nspname <> 'information_schema' AND nspname !~ '^pg_')\nSELECT 'table' AS kind, w.name, (xpath('/row/n/text()', q.x))[1]::text::float8 AS count, (xpath('/row/newest/text()', q.x))[1]::text AS newest\nFROM wanted w LEFT JOIN LATERAL (SELECT query_to_xml(format('SELECT count(*) AS n, to_char(max(%1$I) AT TIME ZONE ''UTC'', ''YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'') AS newest FROM %2$s WHERE %1$I <= %3$L::timestamptz', w.\"timeColumn\", w.rel, $2::text), false, true, '') AS x WHERE w.rel IS NOT NULL) q ON true\nUNION ALL SELECT 'objects', 'tables', count(*)::float8, NULL FROM pg_class WHERE relkind IN ('r', 'p') AND relnamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'indexes', count(*)::float8, NULL FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'constraints', count(*)::float8, NULL FROM pg_constraint WHERE connamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'functions', count(*)::float8, NULL FROM pg_proc WHERE pronamespace IN (SELECT oid FROM ours)\nUNION ALL SELECT 'objects', 'invalid indexes', count(*)::float8, NULL FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE NOT i.indisvalid AND c.relnamespace IN (SELECT oid FROM ours)",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Settings').first().json.tables), $('Plan drill').first().json.backup.createdAt] }}"
+        }
+      },
+      "notes": "Credential fields use expressions such as $json.host",
+      "notesInFlow": true
+    },
+    {
+      "id": "33b5c864-a7c5-5b0d-b8a3-63d4b490fb4d",
+      "name": "Wait for both",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "77c26ebf-4c82-5eac-8681-07545e6785c3",
+      "name": "Build input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { now, cluster, backup, earlier, leftovers, restorable } = $('Plan drill').first().json;\nconst { rpoHours, rtoMinutes, minSizePct, maxRowGapPct, maxLagMinutes, escalateAfter, tables } = $('Settings').first().json;\nconst copy = restorable ? $('Copy details').first().json : null;\nconst measured = (name) => (copy?.online ? $(name).all().map((i) => i.json) : []);\nreturn [{ json: {\n  now, cluster, backup, earlier, leftovers, restore: copy && { copyId: copy.copyId, online: copy.online, minutes: copy.minutes },\n  source: measured('Measure source'), restored: measured('Measure copy'), settings: { rpoHours, rtoMinutes, minSizePct, maxRowGapPct, maxLagMinutes, escalateAfter, tables },\n} }];"
+      }
+    },
+    {
+      "id": "483b946c-ce15-562f-9251-5a9bff303c35",
+      "name": "Judge the backup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Same code as n8n/logic.js. Its tests are in cases.json.\nconst module = { exports: {} };\n'use strict';\n\nconst round = (n, d) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;\nconst minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;\n\nfunction checkBackup({ now, backup, settings }) {\n  if (!backup) return [['fail', 'There is no backup to restore']];\n  const found = [];\n  const age = round(minutes(backup.createdAt, now) / 60, 1);\n  if (age > settings.rpoHours) found.push(['fail', `The newest backup is ${age} h old (limit ${settings.rpoHours} h)`]);\n  if (backup.previousSizeGb > 0) {\n    const share = round((backup.sizeGb / backup.previousSizeGb) * 100, 0);\n    if (share < settings.minSizePct) found.push(['warn', `The backup is only ${share}% of the size of the one before (limit ${settings.minSizePct}%)`]);\n  }\n  if (backup.alreadyTested) found.push(['warn', 'This backup was tested in an earlier drill, so no new copy was made']);\n  return found;\n}\n\n// Compares one table. The source was counted only up to the time of the backup, so both sides describe the same moment.\nfunction checkTable(name, source, restored, settings) {\n  const row = { name, sourceRows: source?.count ?? null, restoredRows: restored?.count ?? null, gapPct: null };\n  if (row.sourceRows === null) return [row, ['warn', `${name} is not in the source. Check the table list`]];\n  if (row.restoredRows === null) return [row, ['fail', `${name} is missing from the copy`]];\n  const [want, got] = [row.sourceRows, row.restoredRows];\n  if (want > 0) row.gapPct = round(((want - got) / want) * 100, 2);\n  if (want > 0 && got === 0) return [row, ['fail', `${name} is empty in the copy, but the source has ${want} rows`]];\n  if (row.gapPct > settings.maxRowGapPct) return [row, ['fail', `${name} lacks ${row.gapPct}% of its rows (${got} of ${want})`]];\n  const late = source.newest && restored.newest ? Math.floor(minutes(restored.newest, source.newest)) : 0;\n  if (late > settings.maxLagMinutes) return [row, ['fail', `${name}: the newest row in the copy is ${late} min older than in the source`]];\n  if (row.gapPct < -settings.maxRowGapPct) return [row, ['warn', `${name} has ${-row.gapPct}% more rows than the source has for that time. Rows were probably deleted since`]];\n  return [row, null];\n}\n\nfunction checkObjects(source, restored) {\n  const found = [];\n  for (const { kind, name, count } of source.filter((r) => r.kind === 'objects')) {\n    const got = restored.find((r) => r.kind === kind && r.name === name)?.count ?? 0;\n    if (name === 'invalid indexes') { if (got > count) found.push(['warn', `The copy has ${got} invalid index(es), the source ${count}`]); }\n    else if (got < count) found.push(['warn', `Only ${got} of ${count} ${name} are in the copy`]);\n  }\n  return found;\n}\n\nmodule.exports = function run(input) {\n  const { now, cluster, backup, restore, source, restored, earlier, leftovers, settings } = input;\n  const findings = checkBackup(input);\n  const tables = [];\n  if (restore && !restore.online) findings.push(['fail', `The copy was not usable after ${restore.minutes} min`]);\n  if (restore?.online) {\n    if (restore.minutes > settings.rtoMinutes) findings.push(['warn', `The copy was seen ready after ${restore.minutes} min (target ${settings.rtoMinutes} min)`]);\n    const pick = (rows, name) => rows.find((r) => r.kind === 'table' && r.name === name);\n    for (const { name } of settings.tables) {\n      const [row, finding] = checkTable(name, pick(source, name), pick(restored, name), settings);\n      tables.push(row);\n      if (finding) findings.push(finding);\n    }\n    findings.push(...checkObjects(source, restored));\n  }\n\n  const status = findings.some(([level]) => level === 'fail') ? 'fail' : findings.length ? 'degraded' : 'pass';\n  const streak = earlier.findIndex((d) => d.status !== 'fail');\n  const failuresInRow = status === 'fail' ? 1 + (streak < 0 ? earlier.length : streak) : 0;\n  const lastGood = earlier.find((d) => d.status !== 'fail');\n  const age = backup ? round(minutes(backup.createdAt, now) / 60, 1) : null;\n\n  const title = { pass: 'passed', degraded: 'passed with warnings', fail: 'FAILED' }[status];\n  const lines = [`Restore drill for ${cluster.name} ${title}.`];\n  if (backup) lines.push(`Backup from ${backup.createdAt}, ${age} h old, ${backup.sizeGb} GB.`);\n  if (restore?.online) lines.push(`Copy ready within ${restore.minutes} min. ${tables.length} table(s) compared.`);\n  if (failuresInRow > 1) lines.push(`This is failure ${failuresInRow} in a row.`);\n  if (status === 'fail') lines.push(lastGood ? `Last drill that worked: ${lastGood.startedAt}.` : 'No earlier drill on record has worked.');\n  lines.push(...findings.map(([level, text]) => `- ${level === 'fail' ? 'Problem' : 'Warning'}: ${text}`));\n  if (leftovers.length) lines.push(`Old test copies still cost money: ${leftovers.map((c) => `${c.name} (since ${c.createdAt.slice(0, 10)})`).join(', ')}. Delete them by hand.`);\n\n  return {\n    status, backupAgeHours: age, restoreMinutes: restore?.online ? restore.minutes : null, failuresInRow, escalate: failuresInRow >= settings.escalateAfter,\n    copyId: restore?.copyId ?? null, findings: findings.map(([level, text]) => ({ level, text })), tables, message: lines.join('\\n'),\n  };\n};\n\nreturn $input.all().map((item) => ({ json: module.exports(item.json) }));"
+      }
+    },
+    {
+      "id": "0e0193d3-ce41-5fb6-bdaa-5b9b9564017e",
+      "name": "Save drill",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4740,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO restore_drills (cluster_id, started_at, status, backup_at, backup_age_hours, restore_minutes, copy_id, findings, tables)\nSELECT \"clusterId\", \"startedAt\", status, \"backupAt\", \"backupAgeHours\", \"restoreMinutes\", \"copyId\", findings, tables\nFROM jsonb_to_record($1::jsonb) AS r(\"clusterId\" text, \"startedAt\" timestamptz, status text, \"backupAt\" timestamptz, \"backupAgeHours\" numeric, \"restoreMinutes\" numeric, \"copyId\" text, findings jsonb, tables jsonb)\nRETURNING id",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify({ clusterId: $('Build input').first().json.cluster.id, startedAt: $('Build input').first().json.now, status: $json.status, backupAt: $('Build input').first().json.backup?.createdAt ?? null, backupAgeHours: $json.backupAgeHours, restoreMinutes: $json.restoreMinutes, copyId: $json.copyId, findings: $json.findings, tables: $json.tables })] }}"
+        }
+      },
+      "notes": "Evidence is kept before anyone is asked anything",
+      "notesInFlow": true
+    },
+    {
+      "id": "50eebe91-dd22-5750-9365-ce4de18dd397",
+      "name": "Route by result",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        4980,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ['pass', 'degraded', 'fail'].indexOf($('Judge the backup').first().json.status) }}"
+      }
+    },
+    {
+      "id": "d34ff9d4-9564-5cdc-9cca-b8677b5b0d0d",
+      "name": "Post result",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "={{ $('Judge the backup').first().json.message }}"
+      }
+    },
+    {
+      "id": "54cc117b-39b1-5d3c-b75b-3459f72b4a90",
+      "name": "Open ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5280,
+        200
+      ],
+      "parameters": {
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraProjectId }}"
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Settings').first().json.jiraIssueTypeId }}"
+        },
+        "summary": "=Restore drill for {{ $('Build input').first().json.cluster.name }}: {{ $('Judge the backup').first().json.status }}",
+        "additionalFields": {
+          "description": "={{ $('Judge the backup').first().json.message }}"
+        }
+      }
+    },
+    {
+      "id": "e64692ea-073c-536c-ab09-dcb422b5ef61",
+      "name": "Email data owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        5280,
+        400
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.ownerEmail }}",
+        "subject": "=Backup of {{ $('Build input').first().json.cluster.name }} could not be verified",
+        "emailType": "text",
+        "message": "={{ $('Judge the backup').first().json.message }}"
+      }
+    },
+    {
+      "id": "05735ef9-7682-5136-a1a1-bf3d328d1678",
+      "name": "Failing repeatedly?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5280,
+        600
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "734a3c56-e7c9-598e-9c8f-c26421085763",
+              "leftValue": "={{ $('Judge the backup').first().json.escalate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bf689f9b-54b0-5717-a0f6-53d2de30a182",
+      "name": "Escalate",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5520,
+        600
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.escalationChannel }}"
+        },
+        "text": "=:rotating_light: {{ $('Judge the backup').first().json.message }}"
+      }
+    },
+    {
+      "id": "a41ed567-98f4-53af-b32e-ee09643ad6c0",
+      "name": "Failed copy to keep?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5820,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c26f14c6-a260-5cd7-8fc1-a7d53667bb2d",
+              "leftValue": "={{ Boolean($('Judge the backup').first().json.copyId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "59f7fda9-1fdd-5e52-8703-f65353617ec0",
+      "name": "Ask to delete copy",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6060,
+        0
+      ],
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "message": "=The failed copy {{ $('Plan drill').first().json.request.name }} is still running, so you can look into it. It holds production data and costs money.\n\nDelete it now?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Delete",
+            "disapproveLabel": "Keep"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 2,
+              "resumeUnit": "days"
+            }
+          }
+        }
+      },
+      "notes": "No answer within 2 days keeps the copy, and the next drill lists it",
+      "notesInFlow": true
+    },
+    {
+      "id": "f289c3b5-fe76-50f2-993f-31684006c5ad",
+      "name": "Delete it?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a212bc16-9420-5258-b707-c127859f243b",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d2fa7418-10e3-5f14-b669-a05efd10bfc0",
+      "name": "Say it stays",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        6540,
+        0
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=The copy {{ $('Plan drill').first().json.request.name }} stays. Delete it by hand when you are done."
+      }
+    },
+    {
+      "id": "4dfd5f4d-ad0f-5df5-91a4-f53e746afe14",
+      "name": "Copy made?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5820,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "68729e4d-a33a-587a-b3bf-988a4e87339d",
+              "leftValue": "={{ Boolean($('Judge the backup').first().json.copyId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4155f664-217a-53ae-8d71-2004877288d3",
+      "name": "Confirm target",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6540,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const copy = $('Create test copy').first().json.database;\nif (!copy.name.startsWith('restore-drill-') || copy.id === $('Settings').first().json.clusterId) throw new Error(`Refusing to delete ${copy.name}`);\nreturn [{ json: { copyId: copy.id, name: copy.name } }];"
+      },
+      "notes": "Refuses anything that is not a drill copy",
+      "notesInFlow": true
+    },
+    {
+      "id": "208ef555-f4b9-5625-9f4d-aba4afdcb4aa",
+      "name": "Delete copy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6780,
+        200
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://api.digitalocean.com/v2/databases/{{ $json.copyId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "afe7aa56-1050-5860-a9c4-cae26d0ad58a",
+      "name": "Let deletion finish",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        7020,
+        200
+      ],
+      "parameters": {
+        "amount": 2,
+        "unit": "minutes"
+      },
+      "webhookId": "583eb7b4-39db-5689-aa65-755de88cfd29"
+    },
+    {
+      "id": "1e3f46ae-8787-5efd-a61f-d4f0ebe2096f",
+      "name": "List remaining copies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7260,
+        200
+      ],
+      "parameters": {
+        "url": "https://api.digitalocean.com/v2/databases?tag_name=restore-drill",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "4bf1c1fe-1432-5834-b01d-a55be38d352c",
+      "name": "Still there?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7500,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "32b717ae-05fc-5624-93df-ea0e7efba042",
+              "leftValue": "={{ ($json.databases ?? []).some((d) => d.id === $('Confirm target').first().json.copyId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3b746b51-82cd-56a0-bc96-0437edd8911b",
+      "name": "Warn about copy",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        7740,
+        200
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Settings').first().json.channel }}"
+        },
+        "text": "=:warning: {{ $('Confirm target').first().json.name }} was deleted but is still listed. Check it by hand, because it holds production data."
+      }
+    }
+  ],
+  "connections": {
+    "Every week": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read earlier drills",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List backups",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read source cluster",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find old copies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read earlier drills": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List backups": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Read source cluster": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Find old copies": {
+      "main": [
+        [
+          {
+            "node": "Wait for facts",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Wait for facts": {
+      "main": [
+        [
+          {
+            "node": "Plan drill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan drill": {
+      "main": [
+        [
+          {
+            "node": "Something to test?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Something to test?": {
+      "main": [
+        [
+          {
+            "node": "Untested backup?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log skipped drill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Untested backup?": {
+      "main": [
+        [
+          {
+            "node": "Create test copy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create test copy": {
+      "main": [
+        [
+          {
+            "node": "Wait for restore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for restore": {
+      "main": [
+        [
+          {
+            "node": "Check copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check copy": {
+      "main": [
+        [
+          {
+            "node": "Online?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Online?": {
+      "main": [
+        [
+          {
+            "node": "Copy details",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait longer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait longer": {
+      "main": [
+        [
+          {
+            "node": "Check copy again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check copy again": {
+      "main": [
+        [
+          {
+            "node": "Copy details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy details": {
+      "main": [
+        [
+          {
+            "node": "Copy usable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy usable?": {
+      "main": [
+        [
+          {
+            "node": "Measure source",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Measure copy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure source": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure copy": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both": {
+      "main": [
+        [
+          {
+            "node": "Build input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build input": {
+      "main": [
+        [
+          {
+            "node": "Judge the backup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge the backup": {
+      "main": [
+        [
+          {
+            "node": "Save drill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save drill": {
+      "main": [
+        [
+          {
+            "node": "Route by result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by result": {
+      "main": [
+        [
+          {
+            "node": "Post result",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Copy made?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post result",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Copy made?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post result",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Open ticket",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email data owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Failing repeatedly?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Failed copy to keep?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failing repeatedly?": {
+      "main": [
+        [
+          {
+            "node": "Escalate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failed copy to keep?": {
+      "main": [
+        [
+          {
+            "node": "Ask to delete copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask to delete copy": {
+      "main": [
+        [
+          {
+            "node": "Delete it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete it?": {
+      "main": [
+        [
+          {
+            "node": "Confirm target",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say it stays",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy made?": {
+      "main": [
+        [
+          {
+            "node": "Confirm target",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm target": {
+      "main": [
+        [
+          {
+            "node": "Delete copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete copy": {
+      "main": [
+        [
+          {
+            "node": "Let deletion finish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Let deletion finish": {
+      "main": [
+        [
+          {
+            "node": "List remaining copies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List remaining copies": {
+      "main": [
+        [
+          {
+            "node": "Still there?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still there?": {
+      "main": [
+        [
+          {
+            "node": "Warn about copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Every week": [
+      {
+        "json": {
+          "timestamp": "2026-01-05T06:00:00.000Z"
+        }
+      }
+    ],
+    "Read earlier drills": [
+      {
+        "json": {
+          "startedAt": "2026-05-26T06:00:00Z",
+          "status": "fail",
+          "backupAt": "2026-05-26T00:41:03Z",
+          "copyId": "77aa3c52-0b1d-4d3e-9a41-6f0c2be5d810"
+        }
+      },
+      {
+        "json": {
+          "startedAt": "2026-05-19T06:00:00Z",
+          "status": "pass",
+          "backupAt": "2026-05-19T00:40:30Z",
+          "copyId": "c1d2"
+        }
+      }
+    ],
+    "List backups": [
+      {
+        "json": {
+          "backups": [
+            {
+              "created_at": "2026-06-01T00:40:55Z",
+              "size_gigabytes": 12.3
+            },
+            {
+              "created_at": "2026-06-02T00:40:12Z",
+              "size_gigabytes": 12.4
+            }
+          ],
+          "scheduled_backup_time": {
+            "backup_hour": 0,
+            "backup_minute": 40,
+            "backup_interval_hours": 24
+          }
+        }
+      }
+    ],
+    "Read source cluster": [
+      {
+        "json": {
+          "database": {
+            "id": "9cc10173-e9ea-4176-9dbc-a4cee4c4ff30",
+            "name": "shop-db",
+            "engine": "pg",
+            "version": "17",
+            "region": "fra1",
+            "size": "db-s-2vcpu-4gb",
+            "num_nodes": 2,
+            "storage_size_mib": 61440,
+            "status": "online",
+            "created_at": "2024-03-11T09:12:00Z",
+            "tags": [
+              "production"
+            ],
+            "db_names": [
+              "defaultdb",
+              "shop"
+            ],
+            "connection": {
+              "host": "shop.db.example.com",
+              "port": 25060,
+              "user": "doadmin",
+              "password": "EXAMPLE_TOKEN",
+              "database": "defaultdb",
+              "ssl": true
+            }
+          }
+        }
+      }
+    ],
+    "Find old copies": [
+      {
+        "json": {
+          "databases": [
+            {
+              "id": "77aa3c52-0b1d-4d3e-9a41-6f0c2be5d810",
+              "name": "restore-drill-shop-db-20260526",
+              "engine": "pg",
+              "version": "17",
+              "region": "fra1",
+              "size": "db-s-2vcpu-4gb",
+              "num_nodes": 1,
+              "storage_size_mib": 61440,
+              "status": "online",
+              "created_at": "2026-05-26T06:00:04Z",
+              "tags": [
+                "restore-drill"
+              ],
+              "db_names": [
+                "defaultdb",
+                "shop"
+              ],
+              "connection": {
+                "host": "copy.db.example.com",
+                "port": 25060,
+                "user": "doadmin",
+                "password": "EXAMPLE_TOKEN",
+                "database": "defaultdb",
+                "ssl": true
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Log skipped drill": [
+      {
+        "json": {
+          "id": 41
+        }
+      }
+    ],
+    "Create test copy": [
+      {
+        "json": {
+          "database": {
+            "id": "3f2b7c1e-5d94-4a0b-8a77-2c6f1d0e9b55",
+            "name": "restore-drill-shop-db-20260602",
+            "engine": "pg",
+            "version": "17",
+            "region": "fra1",
+            "size": "db-s-2vcpu-4gb",
+            "num_nodes": 1,
+            "storage_size_mib": 61440,
+            "status": "creating",
+            "created_at": "2026-06-02T04:55:00Z",
+            "tags": [
+              "restore-drill"
+            ],
+            "db_names": [
+              "defaultdb",
+              "shop"
+            ],
+            "connection": {
+              "host": "copy.db.example.com",
+              "port": 25060,
+              "user": "doadmin",
+              "password": "EXAMPLE_TOKEN",
+              "database": "defaultdb",
+              "ssl": true
+            }
+          }
+        }
+      }
+    ],
+    "Wait for restore": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Check copy": [
+      {
+        "json": {
+          "database": {
+            "id": "3f2b7c1e-5d94-4a0b-8a77-2c6f1d0e9b55",
+            "name": "restore-drill-shop-db-20260602",
+            "engine": "pg",
+            "version": "17",
+            "region": "fra1",
+            "size": "db-s-2vcpu-4gb",
+            "num_nodes": 1,
+            "storage_size_mib": 61440,
+            "status": "forking",
+            "created_at": "2026-06-02T04:55:00Z",
+            "tags": [
+              "restore-drill"
+            ],
+            "db_names": [
+              "defaultdb",
+              "shop"
+            ],
+            "connection": {
+              "host": "copy.db.example.com",
+              "port": 25060,
+              "user": "doadmin",
+              "password": "EXAMPLE_TOKEN",
+              "database": "defaultdb",
+              "ssl": true
+            }
+          }
+        }
+      }
+    ],
+    "Wait longer": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Check copy again": [
+      {
+        "json": {
+          "database": {
+            "id": "3f2b7c1e-5d94-4a0b-8a77-2c6f1d0e9b55",
+            "name": "restore-drill-shop-db-20260602",
+            "engine": "pg",
+            "version": "17",
+            "region": "fra1",
+            "size": "db-s-2vcpu-4gb",
+            "num_nodes": 1,
+            "storage_size_mib": 61440,
+            "status": "online",
+            "created_at": "2026-06-02T04:55:00Z",
+            "tags": [
+              "restore-drill"
+            ],
+            "db_names": [
+              "defaultdb",
+              "shop"
+            ],
+            "connection": {
+              "host": "copy.db.example.com",
+              "port": 25060,
+              "user": "doadmin",
+              "password": "EXAMPLE_TOKEN",
+              "database": "defaultdb",
+              "ssl": true
+            }
+          }
+        }
+      }
+    ],
+    "Measure source": [
+      {
+        "json": {
+          "kind": "table",
+          "name": "public.orders",
+          "count": 250000,
+          "newest": "2026-06-02T00:39:58Z"
+        }
+      },
+      {
+        "json": {
+          "kind": "table",
+          "name": "public.customers",
+          "count": 31200,
+          "newest": "2026-06-02T00:31:07Z"
+        }
+      },
+      {
+        "json": {
+          "kind": "table",
+          "name": "public.payments",
+          "count": 18400,
+          "newest": "2026-06-02T00:38:44Z"
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "tables",
+          "count": 18,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "indexes",
+          "count": 42,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "constraints",
+          "count": 61,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "functions",
+          "count": 7,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "invalid indexes",
+          "count": 0,
+          "newest": null
+        }
+      }
+    ],
+    "Measure copy": [
+      {
+        "json": {
+          "kind": "table",
+          "name": "public.orders",
+          "count": 250000,
+          "newest": "2026-06-02T00:39:58Z"
+        }
+      },
+      {
+        "json": {
+          "kind": "table",
+          "name": "public.customers",
+          "count": 31200,
+          "newest": "2026-06-02T00:31:07Z"
+        }
+      },
+      {
+        "json": {
+          "kind": "table",
+          "name": "public.payments",
+          "count": 18398,
+          "newest": "2026-06-02T00:38:44Z"
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "tables",
+          "count": 18,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "indexes",
+          "count": 42,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "constraints",
+          "count": 61,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "functions",
+          "count": 7,
+          "newest": null
+        }
+      },
+      {
+        "json": {
+          "kind": "objects",
+          "name": "invalid indexes",
+          "count": 0,
+          "newest": null
+        }
+      }
+    ],
+    "Save drill": [
+      {
+        "json": {
+          "id": 42
+        }
+      }
+    ],
+    "Post result": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Open ticket": [
+      {
+        "json": {
+          "id": "10042",
+          "key": "DB-42"
+        }
+      }
+    ],
+    "Email data owner": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Escalate": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Ask to delete copy": [
+      {
+        "json": {
+          "data": {
+            "approved": true
+          }
+        }
+      }
+    ],
+    "Say it stays": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Delete copy": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "Let deletion finish": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ],
+    "List remaining copies": [
+      {
+        "json": {
+          "databases": [
+            {
+              "id": "77aa3c52-0b1d-4d3e-9a41-6f0c2be5d810",
+              "name": "restore-drill-shop-db-20260526",
+              "engine": "pg",
+              "version": "17",
+              "region": "fra1",
+              "size": "db-s-2vcpu-4gb",
+              "num_nodes": 1,
+              "storage_size_mib": 61440,
+              "status": "online",
+              "created_at": "2026-05-26T06:00:04Z",
+              "tags": [
+                "restore-drill"
+              ],
+              "db_names": [
+                "defaultdb",
+                "shop"
+              ],
+              "connection": {
+                "host": "copy.db.example.com",
+                "port": 25060,
+                "user": "doadmin",
+                "password": "EXAMPLE_TOKEN",
+                "database": "defaultdb",
+                "ssl": true
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "Warn about copy": [
+      {
+        "json": {
+          "ok": true
+        }
+      }
+    ]
+  },
+  "tags": []
+}
